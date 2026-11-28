@@ -424,12 +424,14 @@ REFLAG Extension::LumenHandle() {
 	if (!lx) return (REFLAG)0;
 	LumenState& S = *lx;
 	static int handleCalls = 0;
-	if (handleCalls < 3) crumb("handle #" + std::to_string(++handleCalls));
+	const bool logIt = handleCalls < 3;
+	if (logIt) crumb("handle #" + std::to_string(++handleCalls));
 	const auto t0 = std::chrono::steady_clock::now();
 #ifdef FUSION_INTERNAL_ACCESS
 	S.winW = rhPtr->rh3.rh3WindowSx;
 	S.winH = rhPtr->rh3.rh3WindowSy;
 	const int fw = rhPtr->rhFrame->hdr.Width, fh = rhPtr->rhFrame->hdr.Height;
+	if (logIt) crumb("handle: window " + std::to_string(S.winW) + "x" + std::to_string(S.winH) + ", frame " + std::to_string(fw) + "x" + std::to_string(fh));
 	if (fw != S.frameW || fh != S.frameH) { S.frameW = fw; S.frameH = fh; S.engine.resizeFrame(fw, fh, cellFor(fw, fh)); }
 #endif
 	if (S.winW != S.objW || S.winH != S.objH) {   // window size changed: keep the object covering it
@@ -442,11 +444,14 @@ REFLAG Extension::LumenHandle() {
 	v.camY = rhPtr->get_WindowY();
 	v.width = S.winW;
 	v.height = S.winH;
+	if (logIt) crumb("handle: camera " + std::to_string(v.camX) + "," + std::to_string(v.camY) + ", lights " + std::to_string(S.engine.lightCount()));
 
 	S.engine.updateAttachments([this](long o, float& x, float& y) { return objPos(*this, o, x, y); });
 	S.engine.updateCasters([this, &S](long o, lumen::CasterInfo& ci) { return objCaster(*this, S, o, ci); });
+	if (logIt) crumb("handle: objects read, rendering");
 
 	const bool changed = S.engine.render(v);
+	if (logIt) crumb("handle: rendered");
 	if (changed) S.maskDirty = true;
 	const bool camMoved = v.camX != S.lastCamX || v.camY != S.lastCamY;
 	if (camMoved) Runtime.SetPosition(v.camX, v.camY);   // keeps Fusion treating the object as on screen
@@ -544,9 +549,13 @@ static const TCHAR* text(LumenState& S, const std::string& s) {
 
 // ------------------------------------------------------------------ actions
 
-void Extension::SetAmbient(float p0) { lx->engine.setAmbient(p0); }
+// The first calls of each action are logged too: a crash between frames lands between their lines.
+#define LUMEN_ACT_CRUMB(name) do { static int calls = 0; if (calls < 2) { ++calls; crumb("action: " name); } } while (0)
+
+void Extension::SetAmbient(float p0) { LUMEN_ACT_CRUMB("SetAmbient"); lx->engine.setAmbient(p0); }
 
 void Extension::CreateLight(int p0, float p1, float p2, float p3, float p4, int p5) {
+	LUMEN_ACT_CRUMB("CreateLight");
 	LumenState& S = *lx;
 	int id = p0;
 	if (id < 0) { while (S.engine.find(S.nextAutoId)) ++S.nextAutoId; id = S.nextAutoId++; }
@@ -559,15 +568,18 @@ void Extension::CreateLight(int p0, float p1, float p2, float p3, float p4, int 
 	l.layer = lyr(p5);
 	if (!S.engine.setLight(l)) { S.lastError = "Light limit reached"; return; }
 	S.lastLightId = id;
-	if (isNew) Runtime.GenerateEvent(0);           // condition 0: On light created
+	// Condition 0, On light created, is queued to run after the current event's actions. Generating it right here
+	// (GenerateEvent) re-entered the event loop from inside an action and crashed the Windows runtime at random when
+	// lights were created at Start of Frame (2026-11-28, before the window showed); DarkEdif calls that unintended use.
+	if (isNew) Runtime.PushEvent(0);
 }
 
 void Extension::DeleteLight(int p0) { if (!lx->engine.removeLight(p0)) fail(*lx, "Delete: no such light", p0); }
 void Extension::DeleteAllLights() { lx->engine.clearLights(); }
-void Extension::SetLightPosition(int p0, float p1, float p2) { if (!lx->engine.setPosition(p0, p1, p2)) fail(*lx, "Move: no such light", p0); }
+void Extension::SetLightPosition(int p0, float p1, float p2) { LUMEN_ACT_CRUMB("SetLightPosition"); if (!lx->engine.setPosition(p0, p1, p2)) fail(*lx, "Move: no such light", p0); }
 void Extension::SetLightRadius(int p0, float p1) { if (!lx->engine.setRadius(p0, p1)) fail(*lx, "Radius: no such light", p0); }
 void Extension::SetLightBrightness(int p0, float p1) { if (!lx->engine.setBrightness(p0, p1)) fail(*lx, "Brightness: no such light", p0); }
-void Extension::SetLightFalloff(int p0, float p1) { if (!lx->engine.setFalloff(p0, p1)) fail(*lx, "Falloff: no such light", p0); }
+void Extension::SetLightFalloff(int p0, float p1) { LUMEN_ACT_CRUMB("SetLightFalloff"); if (!lx->engine.setFalloff(p0, p1)) fail(*lx, "Falloff: no such light", p0); }
 void Extension::SetLightEnabled(int p0, int p1) { if (!lx->engine.setEnabled(p0, p1 != 0)) fail(*lx, "Enable: no such light", p0); }
 
 // Object parameters: Fusion calls these once for every selected instance of the chosen object.
@@ -588,6 +600,7 @@ void Extension::AttachLightToObject(int p0, RunObject* p1, float p2, float p3) {
 void Extension::DetachLight(int p0) { if (!lx->engine.detach(p0)) fail(*lx, "Detach: no such light", p0); }
 
 void Extension::AddObstacleRect(int p0, int p1, int p2, int p3, int p4) {
+	LUMEN_ACT_CRUMB("AddObstacleRect");
 	lx->engine.addObstacle(lyr(p0), lumen::IRect{ p1, p2, p1 + p3, p2 + p4 });
 }
 void Extension::ClearObstacles(int p0) { lx->engine.clearObstacles(lyr(p0)); }
@@ -602,6 +615,7 @@ void Extension::RemoveShadowCasterObject(RunObject* p0) {
 void Extension::SetQuality(int p0) { lx->engine.setDivisor(p0); lx->maskDirty = true; lx->forceRedraw = true; }
 
 void Extension::SetRenderOptions(int p0, int p1, int p2, int p3, int p4, int p5) {
+	LUMEN_ACT_CRUMB("SetRenderOptions");
 	lx->forcedStrategy = (p0 >= 0 && p0 < M_COUNT) ? p0 : -1;
 	lx->strategy = lx->forcedStrategy;               // -1 = choose again automatically
 	lx->strategyConfirmed = lx->forcedStrategy >= 0; // forced methods are not remembered

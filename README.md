@@ -44,8 +44,8 @@ one moving light about 0.8 ms per frame, scrolling about 0.5 ms per frame.
 
 ## What is verified and what is not
 
-Verified here: the core (108 checks), the extension layer against a mock that enforces the real SDK's rules for
-`Point`, `Rect`, `SetPixel` and `CopySection` (564 checks), that the generated declarations match the C++ signatures,
+Verified here: the core (137 checks), the extension layer against a mock that enforces the real SDK's rules for
+`Point`, `Rect`, `SetPixel` and `CopySection` (611 checks), that the generated declarations match the C++ signatures,
 and the assembly script against the real template's `Extension.hpp/.cpp`, `Edittime.cpp` and `DarkExt.json`.
 Verified by a real CI build and a first run in Fusion: assembly, compile, link, `DarkEdifPreBuildTool`, loading in Fusion.
 
@@ -62,6 +62,16 @@ Not verified:
    structures, which the SDK headers do not make safe; use `Add obstacle rectangle` for those, or any object that
    appears in the event editor with `Make object cast shadows`. The `Backdrop obstacles` property is reserved.
 4. Scroll actions apply at the end of the tick, so a light may lag one tick behind a scroll.
+
+Found on a real Windows run (2026-11-28, a small test game on Fusion 2.5 build 296):
+
+* "On light created" is queued (`Runtime.PushEvent`) and runs right after the actions of the event that created the
+  light. Generating it from inside `Create light` crashed the runtime at random when lights were made at Start of Frame.
+* The editor build has no DarkEdif SDK update check (`ci/assemble.py` removes the template's `RunUpdateNotifs` call),
+  which showed an error every time.
+* On that machine the PNG texture method (3) crashed on its first frame, the rectangle method (2) drew solid black with
+  its default flags and blends with the transparent flag on (`Debug: render options` method 2, transparent 1), and
+  lights attached to objects did not show.
 
 ## Diagnosing a crash
 

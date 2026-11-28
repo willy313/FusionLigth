@@ -62,6 +62,7 @@ int main() {
 	e.SetAmbient(0.0f);
 	e.CreateLight(1, 200, 150, 100, 1.0f, 1);
 	CHECK(e.Runtime.events == 1 && e.LastLightID() == 1 && e.LightCount() == 1);
+	CHECK(e.Runtime.generated == 0);   // queued, never generated from inside the action
 	e.CreateLight(1, 210, 150, 100, 1.0f, 1);                 // update: no second event
 	CHECK(e.Runtime.events == 1 && e.LightX(1) == 210.0f);
 	e.CreateLight(-1, 400, 300, 60, 0.5f, 1);                  // auto id

@@ -121,6 +121,7 @@ def run(variant):
         need("short Extension::Display( void )" in rd("Runtime.cpp") and "static_cast<short>(LumenDisplay())" in rd("Runtime.cpp"), "display in other file")
         need("LumenDisplay" not in cpp, "display not duplicated")
     need("#error" not in rd("Edittime.cpp") and "frameSurf.FillImageWith" not in rd("Edittime.cpp"), "#error block removed")
+    need("RunUpdateNotifs(" not in rd("Edittime.cpp"), "SDK update check removed")
     if variant == "A":
         need("CopyToPoint(frameSurf" in rd("Edittime.cpp") and "EditorDisplay" in rd("Edittime.cpp"), "icon drawing kept")
     need("WindowsXPCompatibility = false" in open(os.path.join(tmp, "sdk", "FusionSDKConfig.ini")).read(), "ini in SDK root")

@@ -195,9 +195,11 @@ struct Surface {
 
 namespace Edif {
 struct Runtime {
-	int events = 0; std::map<int, RunObject*> objects;
+	int events = 0, generated = 0; std::map<int, RunObject*> objects;
 	int posX = -1, posY = -1, posCalls = 0;
-	void GenerateEvent(int) { ++events; }
+	// The real runtime crashed when an action generated an event directly; Lumen queues them (PushEvent).
+	void GenerateEvent(int) { ++generated; }
+	void PushEvent(int) { ++events; }
 	void SetPosition(int x, int y) { posX = x; posY = y; ++posCalls; }
 	RunObject* RunObjPtrFromFixed(int f) { auto it = objects.find(f); return it == objects.end() ? nullptr : it->second; }
 	int FixedFromRunObjPtr(RunObject* o) { return o ? o->fixed : 0; }
