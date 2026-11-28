@@ -2,6 +2,7 @@
 // Deliberately free of Fusion/DarkEdif types so it can be included anywhere.
 #pragma once
 #include "lumen.hpp"
+#include <map>
 #include <memory>
 #include <string>
 
@@ -24,12 +25,22 @@ struct LumenState {
 	int strategy = -1;               // how darkness reaches the screen; -1 = not chosen yet (see LumenExt.cpp)
 	int forcedStrategy = -1;         // set by the debug action; -1 = automatic
 	bool strategyConfirmed = false;  // the first complete draw with this strategy has finished
+	// Shadow shapes: casters follow the object's transparency when possible (see LumenExt.cpp)
+	int shapeMode = 1;                 // 1 = silhouette from the object's image, 0 = bounding box
+	int shapeState = 0;                // 0 not used yet, 1 in use (awaiting confirmation), 2 confirmed, 3 disabled after a crash
+	bool shapeExtracted = false;       // at least one image mask has been read
+	bool maskLsbFirst = false;         // layout of Fusion's 1-bit collision masks: false = leftmost pixel is the high bit
+	bool maskInvert = false;           // true = a set bit means transparent
+	int shapeVersion = 0;              // bumped when the layout options change, so casters are stamped again
+	int shapeMasks = 0;                // number of distinct image masks built
+	std::map<int, std::shared_ptr<const lumen::PixelMask>> maskCache;   // by image bank ID; null = use the box
 	int levels = 16;                 // rectangles method: number of darkness steps (fewer = fewer blits)
 	int runCount = 0;                // rectangles strategy: number of blits per draw
 	int lastLightId = 0, nextAutoId = 1;
 	std::string lastError;
 	std::wstring scratchW;           // backing store for text expressions
 	double lastRenderMs = 0, lastMaskMs = 0;
+	std::string pngTag;              // unique per object and process, so temp PNG files never collide
 	int pngSerial = 0;               // PNG method: alternates two temp file names
 	int alphaPitch = 0;
 

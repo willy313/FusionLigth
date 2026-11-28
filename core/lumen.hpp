@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <unordered_map>
 #include <vector>
 
@@ -36,11 +37,15 @@ struct Light {
 class ObstacleGrid {
 public:
 	ObstacleGrid(int frameW = 1, int frameH = 1, int cell = 8);
-	void reset(int frameW, int frameH);              // drops everything
+	void reset(int frameW, int frameH, int cell = 0);   // drops everything; cell > 0 also changes the cell size
 	int cell() const { return cell_; }
 	void addRect(int layer, const IRect& worldRect);
 	void removeRect(int layer, const IRect& worldRect);
 	void clearLayer(int layer);
+	void addCells(int layer, const std::vector<std::pair<int, int>>& cells, const IRect& dirtyWorldRect);
+	void removeCells(int layer, const std::vector<std::pair<int, int>>& cells, const IRect& dirtyWorldRect);
+	int cellsWide() const { return cw_; }
+	int cellsHigh() const { return ch_; }
 	bool hasLayer(int layer) const { return layers_.count(layer) != 0; }
 	bool solid(int layer, int cx, int cy) const;
 	struct Dirty { int layer; IRect rect; };
@@ -50,6 +55,20 @@ private:
 	int cell_, w_ = 0, h_ = 0, cw_ = 0, ch_ = 0;
 	std::map<int, std::vector<uint16_t>> layers_;
 	std::vector<Dirty> dirty_;
+};
+
+// An object's silhouette: one byte per image pixel, 1 = opaque.
+struct PixelMask {
+	int w = 0, h = 0;
+	std::vector<std::uint8_t> opaque;
+	bool at(int x, int y) const { return x >= 0 && y >= 0 && x < w && y < h && opaque[(size_t)y * w + x] != 0; }
+};
+// What a shadow-casting object looks like right now. mask == nullptr means "the whole rectangle".
+// The mask is stretched over `rect`, so scaled objects work; shapeKey must change whenever the shape changes.
+struct CasterInfo {
+	IRect rect;
+	std::shared_ptr<const PixelMask> mask;
+	std::uint64_t shapeKey = 0;
 };
 
 struct View { int camX = 0, camY = 0, width = 640, height = 480; };
@@ -93,14 +112,16 @@ public:
 	float ambient() const { return ambient_; }
 
 	// --- obstacles ---
-	void resizeFrame(int frameW, int frameH);   // clears obstacles; registered casters are re-applied by updateCasters()
+	void resizeFrame(int frameW, int frameH, int cell = 0);   // cell > 0 also changes the obstacle cell size   // clears obstacles; registered casters are re-applied by updateCasters()
 	void addObstacle(int layer, const IRect& worldRect) { grid_.addRect(layer, worldRect); }
 	void clearObstacles(int layer);
 	// Dynamic casters, keyed by Fusion object id. rectResolver returns the world rect or false if gone.
 	void addCaster(long obj, int layer);
 	void removeCaster(long obj);
 	using RectResolver = std::function<bool(long obj, IRect& rect)>;
-	void updateCasters(const RectResolver& r);
+	void updateCastersRects(const RectResolver& r);              // rectangle-only casters
+	using ShapeResolver = std::function<bool(long obj, CasterInfo& info)>;
+	void updateCasters(const ShapeResolver& r);                  // casters with an optional silhouette
 	const ObstacleGrid& grid() const { return grid_; }
 
 	// --- per-frame ---
@@ -127,7 +148,14 @@ private:
 		float x = 0, y = 0, radius = 0, brightness = 0, falloff = 0;
 		int layer = 0;
 	};
-	struct Caster { int layer; IRect rect; bool has; };
+	struct Caster {
+		int layer = 0; IRect rect; bool has = false;
+		std::uint64_t key = 0;                       // shape key of the stamped silhouette
+		bool usesCells = false;                      // stamped as individual cells (silhouette) rather than a rectangle
+		std::vector<std::pair<int, int>> cells;
+	};
+	void unstamp(Caster& c);
+	void stamp(Caster& c, const CasterInfo& ci);
 	void computeLight(const Light& L, Cache& c, const IRect& region);
 	float castRay(int layer, float ox, float oy, float dx, float dy, float maxDist) const;
 	static bool sameShape(const Light& a, const Light& b);

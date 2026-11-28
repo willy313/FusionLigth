@@ -1,5 +1,7 @@
 #include "Common.hpp"
 #include <cmath>
+#include <map>
+#include <vector>
 #include <cstdlib>
 #include <filesystem>
 #include <sstream>
@@ -10,7 +12,8 @@
 #include <iterator>
 #include <string>
 
-namespace DarkEdif { std::vector<Blit> g_blits; int g_negViolations = 0; bool g_blitWhileLocked = false; int g_pngLoads = 0; std::wstring g_lastPngPath; const Surface* g_lastBlitSource = nullptr; }
+namespace DarkEdif { std::vector<Blit> g_blits; int g_negViolations = 0; bool g_blitWhileLocked = false; int g_pngLoads = 0; std::wstring g_lastPngPath;
+	std::map<int, std::vector<std::string>> g_imageBank; int g_imageBankLoads = 0; bool g_maskLsbFirst = false, g_maskInverted = false; bool g_failPngLoad = false; const Surface* g_lastBlitSource = nullptr; }
 using DarkEdif::g_blits;
 using DarkEdif::BlitOperation;
 using DarkEdif::BlitOptions;
@@ -25,6 +28,21 @@ static std::string slurp(const std::string& p) { std::ifstream f(p); return std:
 static std::string makeDir(const char* name) {
 	std::string d = (std::filesystem::temp_directory_path() / name).string();
 	std::filesystem::remove_all(d); std::filesystem::create_directories(d); return d;
+}
+
+static std::vector<std::string> diamondRows(int n) {
+	std::vector<std::string> rows(n, std::string(n, '.')); const int c = n / 2;
+	for (int y = 0; y < n; ++y) for (int x = 0; x < n; ++x) if (std::abs(x - c) + std::abs(y - c) <= c) rows[y][x] = 'X';
+	return rows;
+}
+static std::vector<std::string> triangleRows(int n) {               // asymmetric: lower-left half filled
+	std::vector<std::string> rows(n, std::string(n, '.'));
+	for (int y = 0; y < n; ++y) for (int x = 0; x <= y; ++x) rows[y][x] = 'X';
+	return rows;
+}
+static RunObject makeActive(int fixed, int x, int y, int w, int h, int image) {
+	RunObject o = makeObj(fixed, x, y, w, h, w / 2, h / 2);
+	o.ho.hoType = (short)OBJ::ACTIVE; o.hasRoc = true; o.roc.image = image; return o;
 }
 
 int main() {
@@ -137,7 +155,7 @@ int main() {
 	e.Runtime.objects[wall.fixed] = &wall;
 	e.AddShadowCasterObject(&wall, 1);
 	e.LumenHandle();
-	CHECK(e.lx->engine.grid().solid(0, 410 / 8 + 1, 200 / 8));  // object bounds became obstacle cells
+	CHECK(e.lx->engine.grid().solid(0, 410 / 4 + 1, 200 / 4));  // object bounds became obstacle cells
 	e.CreateLight(6, 380, 200, 120, 1.0f, 1);                  // light left of the wall
 	e.LumenHandle();
 	CHECK(e.lx->engine.darknessAtWorld(480, 200) == 255);       // shadow behind the wall
@@ -145,7 +163,7 @@ int main() {
 	wall.ho.y = 800; e.LumenHandle();                           // wall moves away: caster follows
 	CHECK(e.lx->engine.darknessAtWorld(480, 200) < 255);
 	e.RemoveShadowCasterObject(&wall); e.LumenHandle();
-	CHECK(!e.lx->engine.grid().solid(0, 410 / 8 + 1, 800 / 8));
+	CHECK(!e.lx->engine.grid().solid(0, 410 / 4 + 1, 800 / 4));
 	e.Runtime.objects.erase(player.fixed); e.LumenHandle();
 	CHECK(!e.LightExists(5));                                  // deleted with the object
 	e.AttachLightToObject(6, &player, 0, 0);                   // attach (object registered again below)
@@ -237,6 +255,152 @@ int main() {
 		CHECK(launch("lumen_t7", "build some other build\ntried 3\ntried 2\n").first == 3);     // old build's verdicts are forgotten
 		auto r = launch("lumen_t8", header + "tried 3\n");
 		CHECK(r.second.find("tried 2\n") != std::string::npos && r.second.find("ok 2\n") != std::string::npos);
+		setenv("TMPDIR", dir1.c_str(), 1);
+	}
+	// ---- shadow shapes: casters follow the object's transparency
+	{
+		const std::string dirS = makeDir("lumen_shape");
+		setenv("TMPDIR", dirS.c_str(), 1);
+		Frame fr; RunHeader r3; r3.rhFrame = &fr; EDITDATA ed3; RunObject self3;
+		Extension x(&r3, &self3, &ed3);
+		CHECK(x.lx->engine.grid().cell() == 4);
+		DarkEdif::g_imageBank[5] = diamondRows(21);
+		DarkEdif::g_imageBank[6] = triangleRows(16);
+		RunObject obj = makeActive(0x20001, 300, 200, 21, 21, 5);       // rect x 290..311, y 190..211
+		x.Runtime.objects[obj.fixed] = &obj;
+		x.AddShadowCasterObject(&obj, 1);
+		const int loads0 = DarkEdif::g_imageBankLoads;
+		x.LumenHandle();
+		const auto& g = x.lx->engine.grid();
+		CHECK(g.solid(0, 300 / 4, 200 / 4));                                   // centre
+		CHECK(!g.solid(0, 291 / 4, 191 / 4) && !g.solid(0, 309 / 4, 209 / 4)); // corners of the bounding box are see-through
+		CHECK(g.solid(0, 300 / 4, 192 / 4) && g.solid(0, 292 / 4, 200 / 4));   // the diamond's tips
+		CHECK(DarkEdif::g_imageBankLoads == loads0 + 1 && x.lx->shapeState == 1);
+		x.LumenHandle(); x.LumenHandle();
+		CHECK(DarkEdif::g_imageBankLoads == loads0 + 1);                       // the mask is cached per image
+		x.LumenDisplay();
+		{
+			const std::string st = slurp(dirS + "/Lumen-method.txt");
+			CHECK(st.find("shape tried\n") != std::string::npos && st.find("shape ok\n") != std::string::npos && x.lx->shapeState == 2);
+		}
+		// box mode and back
+		x.SetShadowShape(0); x.LumenHandle();
+		CHECK(g.solid(0, 291 / 4, 191 / 4));
+		x.SetShadowShape(1); x.LumenHandle();
+		CHECK(!g.solid(0, 291 / 4, 191 / 4) && DarkEdif::g_imageBankLoads == loads0 + 1);
+		// moving: the silhouette moves with the object
+		obj.ho.x = 400; x.LumenHandle();
+		CHECK(g.solid(0, 400 / 4, 200 / 4) && !g.solid(0, 300 / 4, 200 / 4));
+		obj.ho.x = 300; x.LumenHandle();
+		// scaled 2x: the mask is stretched over the bigger rectangle
+		obj.roc.scaleX = obj.roc.scaleY = 2; obj.ho.imgW = obj.ho.imgH = 42; obj.ho.spotX = obj.ho.spotY = 21;   // rect 279..321
+		x.LumenHandle();
+		CHECK(g.solid(0, 300 / 4, 200 / 4) && !g.solid(0, 282 / 4, 182 / 4) && g.solid(0, 300 / 4, 183 / 4));
+		obj.roc.scaleX = obj.roc.scaleY = 1; obj.ho.imgW = obj.ho.imgH = 21; obj.ho.spotX = obj.ho.spotY = 10; x.LumenHandle();
+		// fall back to the box for rotated, mirrored, non-Active objects and objects without rCom
+		obj.roc.rcAngle = 30; x.LumenHandle();
+		CHECK(g.solid(0, 291 / 4, 191 / 4));
+		obj.roc.rcAngle = 0; obj.roc.scaleX = -1; x.LumenHandle();
+		CHECK(g.solid(0, 291 / 4, 191 / 4));
+		obj.roc.scaleX = 1; obj.hasRoc = false; x.LumenHandle();
+		CHECK(g.solid(0, 291 / 4, 191 / 4));
+		obj.hasRoc = true; obj.ho.hoType = 3; x.LumenHandle();
+		CHECK(g.solid(0, 291 / 4, 191 / 4));
+		obj.ho.hoType = (short)OBJ::ACTIVE; x.LumenHandle();
+		CHECK(!g.solid(0, 291 / 4, 191 / 4));
+		// an image without a mask (missing in the bank) falls back to the box
+		obj.roc.image = 99; x.LumenHandle();
+		CHECK(g.solid(0, 291 / 4, 191 / 4));
+		obj.roc.image = 5; x.LumenHandle();
+
+		// mask bit layout options: a lower-left triangle must stay lower-left whatever the (unknown) layout is
+		RunObject tri = makeActive(0x20002, 500, 100, 16, 16, 6);        // rect 492..508, 92..108
+		x.Runtime.objects[tri.fixed] = &tri; x.AddShadowCasterObject(&tri, 1);
+		auto lowerLeft = [&] { return g.solid(0, 494 / 4, 106 / 4) && !g.solid(0, 506 / 4, 94 / 4) && !g.solid(0, 506 / 4, 106 / 4 - 0 * 1) == false; };
+		(void)lowerLeft;
+		auto isTriangleOk = [&] { return g.solid(0, 493 / 4, 106 / 4) && !g.solid(0, 506 / 4, 94 / 4) && !g.solid(0, 506 / 4, 98 / 4); };
+		x.LumenHandle(); CHECK(isTriangleOk());                            // default assumption (high bit first) matches the mock
+		DarkEdif::g_maskLsbFirst = true;                                   // Fusion actually uses the low bit: the shape is mirrored...
+		x.DebugShadowMask(0, 0); x.LumenHandle();
+		CHECK(!isTriangleOk());
+		x.DebugShadowMask(1, 0); x.LumenHandle();                          // ...until the layout option is set
+		CHECK(isTriangleOk());
+		DarkEdif::g_maskLsbFirst = false; DarkEdif::g_maskInverted = true; // a set bit means transparent
+		x.DebugShadowMask(0, 0); x.LumenHandle(); CHECK(!isTriangleOk());
+		x.DebugShadowMask(0, 1); x.LumenHandle(); CHECK(isTriangleOk());
+		DarkEdif::g_maskInverted = false; x.DebugShadowMask(0, 0); x.LumenHandle();
+		CHECK(isTriangleOk() && std::wcsstr(x.DebugInfo(), L"shadow shape mode 1 state 2") != nullptr);
+
+		// removed object: silhouette dropped
+		x.Runtime.objects.erase(obj.fixed); x.LumenHandle();
+		CHECK(!g.solid(0, 300 / 4, 200 / 4));
+
+		// a crash while shapes were in use (tried, never confirmed) turns shapes off on the next launch
+		const std::string header = slurp(dirS + "/Lumen-method.txt").substr(0, slurp(dirS + "/Lumen-method.txt").find('\n') + 1);
+		const std::string dirC = makeDir("lumen_shape_crash");
+		std::ofstream(dirC + "/Lumen-method.txt") << header << "shape tried\n";
+		setenv("TMPDIR", dirC.c_str(), 1);
+		Frame fr2; RunHeader r4; r4.rhFrame = &fr2; EDITDATA ed4; RunObject self4;
+		Extension y(&r4, &self4, &ed4);
+		RunObject obj2 = makeActive(0x20003, 300, 200, 21, 21, 5);
+		y.Runtime.objects[obj2.fixed] = &obj2; y.AddShadowCasterObject(&obj2, 1);
+		const int loads1 = DarkEdif::g_imageBankLoads;
+		y.LumenHandle();
+		CHECK(y.lx->shapeState == 3 && DarkEdif::g_imageBankLoads == loads1);   // no image-bank access at all
+		CHECK(y.lx->engine.grid().solid(0, 291 / 4, 191 / 4));                  // box instead
+		// ...and once shapes were confirmed ("shape ok") they stay on
+		const std::string dirK = makeDir("lumen_shape_ok");
+		std::ofstream(dirK + "/Lumen-method.txt") << header << "shape tried\nshape ok\n";
+		setenv("TMPDIR", dirK.c_str(), 1);
+		Frame fr3; RunHeader r5; r5.rhFrame = &fr3; EDITDATA ed5; RunObject self5;
+		Extension z(&r5, &self5, &ed5);
+		z.Runtime.objects[obj2.fixed] = &obj2; z.AddShadowCasterObject(&obj2, 1); z.LumenHandle();
+		CHECK(z.lx->shapeState != 3 && !z.lx->engine.grid().solid(0, 291 / 4, 191 / 4));
+		setenv("TMPDIR", dir1.c_str(), 1);
+	}
+	// ---- review fixes
+	{
+		// 1. temp PNG files are unique per object: two objects (or two running copies) never share or delete each other's file
+		const std::string dirU = makeDir("lumen_unique"); setenv("TMPDIR", dirU.c_str(), 1);
+		std::wstring pathA, pathB;
+		{
+			Frame fa, fb; RunHeader ra, rb; ra.rhFrame = &fa; rb.rhFrame = &fb; EDITDATA ea, eb; RunObject sa, sb;
+			Extension a(&ra, &sa, &ea), b(&rb, &sb, &eb);
+			a.CreateLight(1, 100, 100, 60, 1.0f, 1); b.CreateLight(1, 100, 100, 60, 1.0f, 1);
+			a.LumenHandle(); a.LumenDisplay(); pathA = DarkEdif::g_lastPngPath;
+			b.LumenHandle(); b.LumenDisplay(); pathB = DarkEdif::g_lastPngPath;
+			CHECK(!pathA.empty() && pathA != pathB);
+			const std::string pa(pathA.begin(), pathA.end()), pb(pathB.begin(), pathB.end());
+			CHECK(std::filesystem::exists(pa) && std::filesystem::exists(pb));
+			{ Extension c(&ra, &sa, &ea); c.CreateLight(1, 50, 50, 40, 1.0f, 1); c.LumenHandle(); c.LumenDisplay(); }   // a third object comes and goes
+			CHECK(std::filesystem::exists(pa) && std::filesystem::exists(pb));       // ...and takes nobody else's file with it
+		}
+		const std::string pa(pathA.begin(), pathA.end()), pb(pathB.begin(), pathB.end());
+		CHECK(!std::filesystem::exists(pa) && !std::filesystem::exists(pb));          // each object removed its own on destruction
+
+		// 2. the obstacle grid cell size adapts to the frame (4 px, growing so that a huge frame stays near 4 million cells)
+		Frame small; small.hdr.Width = 1280; small.hdr.Height = 768;
+		Frame huge; huge.hdr.Width = 20000; huge.hdr.Height = 20000;
+		RunHeader rs, rh2; rs.rhFrame = &small; rh2.rhFrame = &huge; EDITDATA es, eh; RunObject os, oh;
+		Extension xs(&rs, &os, &es), xh(&rh2, &oh, &eh);
+		CHECK(xs.lx->engine.grid().cell() == 4 && xh.lx->engine.grid().cell() == 10);
+		CHECK((size_t)xh.lx->engine.grid().cellsWide() * xh.lx->engine.grid().cellsHigh() <= 4100000);
+		small.hdr.Width = 20000; small.hdr.Height = 20000; xs.LumenHandle();         // the frame is resized at run time
+		CHECK(xs.lx->engine.grid().cell() == 10);
+
+		// 3. no PNG texture (e.g. not in a Direct3D display mode): never leave the screen undarkened; fall back to rectangles
+		const std::string dirF = makeDir("lumen_pngfail"); setenv("TMPDIR", dirF.c_str(), 1);
+		DarkEdif::g_failPngLoad = true;
+		Frame ff; RunHeader rf; rf.rhFrame = &ff; EDITDATA ef; RunObject sf;
+		Extension f(&rf, &sf, &ef);
+		f.CreateLight(1, 200, 150, 100, 1.0f, 1); f.LumenHandle(); g_blits.clear(); f.LumenDisplay();
+		CHECK(f.lx->strategy == 2 && !g_blits.empty() && g_blits[0].srcW == 1 && g_blits[0].op == BlitOperation::Blend);
+		{
+			const std::string st = slurp(dirF + "/Lumen-method.txt");
+			CHECK(st.find("tried 3\n") != std::string::npos && st.find("ok 3\n") == std::string::npos);   // next launch skips PNG too
+			CHECK(st.find("tried 2\n") != std::string::npos && st.find("ok 2\n") != std::string::npos);
+		}
+		DarkEdif::g_failPngLoad = false;
 		setenv("TMPDIR", dir1.c_str(), 1);
 	}
 	{   // breadcrumb log written for diagnosing hard crashes

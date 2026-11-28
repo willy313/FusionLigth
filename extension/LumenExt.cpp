@@ -13,6 +13,9 @@
 #include <map>
 #include <string>
 #include <vector>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 static_assert(sizeof(TCHAR) == sizeof(wchar_t), "Lumen is built for the Unicode configurations only");
 
@@ -46,28 +49,52 @@ static const char* methodName(int m) {
 }
 static const std::string kBuildId = std::string(__DATE__) + " " + __TIME__;   // a new build forgets old verdicts
 
+// The method file always starts with "build <id>"; a different build (or a missing header) starts it again.
+static void ensureStateHeader() {
+	std::string first;
+	{
+		std::ifstream f(tempDir() / "Lumen-method.txt");
+		std::getline(f, first);
+	}
+	if (first != "build " + kBuildId) {
+		std::ofstream o(tempDir() / "Lumen-method.txt", std::ios::trunc);
+		if (o) o << "build " << kBuildId << "\n";
+	}
+}
 static void markMethod(const char* what, int m) {
+	ensureStateHeader();
 	std::ofstream f(tempDir() / "Lumen-method.txt", std::ios::app);
 	if (f) { f << what << " " << m << "\n"; f.flush(); }
+}
+// Shadow-shape extraction reads Fusion's image bank and mask generator: unverified code, so it is guarded the same way as
+// the drawing methods: "shape tried" is written before the first use and "shape ok" after the first complete draw. A tried
+// but unconfirmed shape feature means the app died while using it, and shapes stay off (boxes are used instead).
+static bool shapeDisabledByFile() {
+	ensureStateHeader();
+	std::ifstream f(tempDir() / "Lumen-method.txt");
+	std::string line; bool tried = false, ok = false;
+	while (std::getline(f, line)) { if (line == "shape tried") tried = true; else if (line == "shape ok") ok = true; }
+	return tried && !ok;
+}
+static void markShape(const char* what) {
+	ensureStateHeader();
+	std::ofstream f(tempDir() / "Lumen-method.txt", std::ios::app);
+	if (f) { f << "shape " << what << "\n"; f.flush(); }
 }
 // A method is "bad" when it was tried but never confirmed (the app died while using it).
 static int chooseMethod() {
 	bool tried[M_COUNT] = { false }, ok[M_COUNT] = { false };
 	{
+		ensureStateHeader();
 		std::ifstream f(tempDir() / "Lumen-method.txt");
 		std::string line;
-		bool sameBuild = false;
-		if (std::getline(f, line) && line == "build " + kBuildId) sameBuild = true;
-		while (sameBuild && std::getline(f, line)) {
+		std::getline(f, line);                                   // header
+		while (std::getline(f, line)) {
 			char w[16] = { 0 }; int m = -1;
 			if (std::sscanf(line.c_str(), "%15s %d", w, &m) == 2 && m >= 0 && m < M_COUNT) {
 				if (std::string(w) == "tried") tried[m] = true;
 				else if (std::string(w) == "ok") ok[m] = true;
 			}
-		}
-		if (!sameBuild) {
-			std::ofstream o(tempDir() / "Lumen-method.txt", std::ios::trunc);
-			if (o) o << "build " << kBuildId << "\n";
 		}
 	}
 	// Preference order: the PNG texture first (a Direct3D texture with real per-pixel alpha, the route the field notes confirm
@@ -100,11 +127,33 @@ struct LumenGfx {
 	std::vector<Run> runs;               // method 2
 };
 
+static std::string pngTagFor() {
+	static int serial = 0;
+#ifdef _WIN32
+	const unsigned long pid = (unsigned long)GetCurrentProcessId();
+#else
+	const unsigned long pid = (unsigned long)getpid();
+#endif
+	return std::to_string(pid) + "-" + std::to_string(++serial);
+}
+static std::filesystem::path pngPath(const std::string& tag, int which) {
+	return tempDir() / ("Lumen-mask-" + tag + "-" + std::to_string(which) + ".png");
+}
+
 LumenState::~LumenState() {
 	delete gfx;
-	std::error_code ec;
-	std::filesystem::remove(tempDir() / "Lumen-mask-0.png", ec);
-	std::filesystem::remove(tempDir() / "Lumen-mask-1.png", ec);
+	if (!pngTag.empty()) {                           // only this object's files: other objects and other running copies keep theirs
+		std::error_code ec;
+		std::filesystem::remove(pngPath(pngTag, 0), ec);
+		std::filesystem::remove(pngPath(pngTag, 1), ec);
+	}
+}
+
+// Obstacle grid cell size: 4 px is fine enough for silhouettes, but a huge frame would need hundreds of megabytes per layer,
+// so the cell grows to keep the grid at about 4 million cells.
+static int cellFor(int frameW, int frameH) {
+	const double area = (double)(std::max)(1, frameW) * (double)(std::max)(1, frameH);
+	return (std::max)(4, (int)std::ceil(std::sqrt(area / 4.0e6)));
 }
 
 // Resolved blit options: the debug action's value, or the method's default.
@@ -212,7 +261,8 @@ static void writeMaskPng(Extension& e, LumenState& S) {
 	const bool logIt = logged < 3;
 	if (logIt) { ++logged; crumb("png: encode " + std::to_string(mw) + "x" + std::to_string(mh)); }
 	const std::vector<std::uint8_t> bytes = lumen::encodeAlphaPng(px.data(), mw, mh);
-	const std::filesystem::path path = tempDir() / (S.pngSerial++ % 2 ? "Lumen-mask-1.png" : "Lumen-mask-0.png");
+	if (S.pngTag.empty()) S.pngTag = pngTagFor();
+	const std::filesystem::path path = pngPath(S.pngTag, S.pngSerial++ % 2);
 	{
 		std::ofstream f(path, std::ios::binary | std::ios::trunc);
 		if (!f) { S.lastError = "Lumen could not write its temp PNG"; return; }
@@ -234,6 +284,18 @@ static void rebuildMask(Extension& e, LumenState& S) {
 	if (S.strategy == M_PNG) {
 		if (!S.gfx) S.gfx = new LumenGfx();
 		writeMaskPng(e, S);
+		if (!S.gfx->tex) {
+			// No texture (not in a Direct3D display mode, the file could not be written or loaded): never leave the screen
+			// undarkened. Use rectangles for this run; PNG stays "tried" without "ok", so the next launch skips it too.
+			crumb("png: no texture, falling back to the rectangles method");
+			S.strategy = M_RECTS;
+			S.strategyConfirmed = false;
+			S.forcedStrategy = -1;
+			markMethod("tried", M_RECTS);
+		}
+	}
+	if (S.strategy == M_PNG) {
+		// the texture was written above
 	} else if (S.strategy == M_RECTS) {
 		ensureDot(e, S);
 		buildRuns(S);
@@ -256,12 +318,78 @@ static bool objPos(Extension& e, long fixed, float& x, float& y) {
 	return true;
 }
 
-static bool objRect(Extension& e, long fixed, lumen::IRect& r) {
+// The silhouette of an image: Fusion generates the collision mask from the image's transparency; its bits are copied into a
+// byte-per-pixel mask. Rows are padded to 16 bits. Which end of a 16-bit word holds the leftmost pixel, and whether a set bit
+// means opaque, is not documented, so both are options (DebugShadowMask) with the usual guess as default. Null result =
+// "use the box" (no mask, empty or completely full mask, or anything unexpected).
+static std::shared_ptr<const lumen::PixelMask> maskForImage(Extension& e, LumenState& S, int imageId) {
+	auto it = S.maskCache.find(imageId);
+	if (it != S.maskCache.end()) return it->second;
+	static int logged = 0;
+	const bool logIt = logged < 4;
+	if (logIt) { ++logged; crumb("shape: image " + std::to_string(imageId) + ": create from image bank"); }
+	std::shared_ptr<const lumen::PixelMask> result;
+	std::unique_ptr<Surface> surf = Surface::CreateFromImageBankID(e.rhPtr, (std::uint16_t)imageId, true, false);
+	if (logIt) crumb(surf ? "shape: surface created, generating collision mask" : "shape: no surface for that image");
+	CollisionMask* cm = surf ? surf->GetCollisionMask(0) : nullptr;      // 0 = full mask
+	if (logIt) crumb(cm ? "shape: collision mask ready" : "shape: no collision mask");
+	if (cm) {
+		const int w = (int)cm->get_width(), h = (int)cm->get_height();
+		const std::uint16_t* data = cm->get_data();
+		if (data && w > 0 && h > 0 && w <= 4096 && h <= 4096) {
+			const int lineWords = (w + 15) / 16;
+			auto m = std::make_shared<lumen::PixelMask>();
+			m->w = w; m->h = h; m->opaque.assign((size_t)w * h, 0);
+			size_t count = 0;
+			for (int y = 0; y < h; ++y)
+				for (int x = 0; x < w; ++x) {
+					const std::uint16_t word = data[(size_t)y * lineWords + (x >> 4)];
+					const std::uint16_t bit = S.maskLsbFirst ? (std::uint16_t)(1u << (x & 15)) : (std::uint16_t)(0x8000u >> (x & 15));
+					bool opaque = (word & bit) != 0;
+					if (S.maskInvert) opaque = !opaque;
+					m->opaque[(size_t)y * w + x] = opaque ? 1 : 0;
+					count += opaque ? 1 : 0;
+				}
+			if (count > 0 && count < (size_t)w * h) result = m;           // empty or full: the box is exactly as good
+			if (logIt) crumb("shape: mask " + std::to_string(w) + "x" + std::to_string(h) + ", opaque pixels " + std::to_string(count));
+		}
+	}
+	S.maskCache[imageId] = result;
+	S.shapeExtracted = true;
+	++S.shapeMasks;
+	return result;
+}
+
+// Whether silhouettes may be used in this run (see shapeDisabledByFile).
+static bool shapeUsable(LumenState& S) {
+	if (S.shapeMode == 0 || S.shapeState == 3) return false;
+	if (S.shapeState == 0) {
+		if (shapeDisabledByFile()) { S.shapeState = 3; crumb("shape: disabled (an earlier run died while using it)"); return false; }
+		markShape("tried");
+		S.shapeState = 1;
+		crumb("shape: first use");
+	}
+	return true;
+}
+
+static bool objCaster(Extension& e, LumenState& S, long fixed, lumen::CasterInfo& ci) {
 	RunObject* ro = e.Runtime.RunObjPtrFromFixed((int)fixed);
 	if (!ro) return false;
 	HeaderObject* h = ro->get_rHo();
 	const int left = h->get_X() - h->get_ImgXSpot(), top = h->get_Y() - h->get_ImgYSpot();
-	r = { left, top, left + h->get_ImgWidth(), top + h->get_ImgHeight() };
+	ci.rect = { left, top, left + h->get_ImgWidth(), top + h->get_ImgHeight() };
+	ci.mask = nullptr; ci.shapeKey = 0;
+	// Silhouette only for plain Active objects: not rotated, not mirrored, and with a current image.
+	if (h->hoType == (short)OBJ::ACTIVE && shapeUsable(S)) {
+		rCom* roc = ro->get_roc();
+		if (roc && roc->get_scaleX() > 0 && roc->get_scaleY() > 0 && std::fabs(roc->rcAngle) < 0.01f) {
+			const int img = (int)roc->get_image();
+			if (img > 0 && img <= 65535) {
+				ci.mask = maskForImage(e, S, img);
+				if (ci.mask) ci.shapeKey = ((std::uint64_t)img << 16) | (std::uint64_t)(S.shapeVersion & 0xFFFF);
+			}
+		}
+	}
 	return true;
 }
 
@@ -278,6 +406,7 @@ void Extension::LumenInit(bool backdropObstacles, const std::wstring& pixelSize,
 	fh = rhPtr->rhFrame->hdr.Height;
 #endif
 	crumb("init: frame " + std::to_string(fw) + "x" + std::to_string(fh) + ", pixel size " + std::to_string(st.divisor));
+	st.cell = cellFor(fw, fh);
 	lx = std::make_unique<LumenState>(fw, fh, st);
 	lx->backdropObstacles = backdropObstacles;
 	int ow = objW, oh = objH;
@@ -301,7 +430,7 @@ REFLAG Extension::LumenHandle() {
 	S.winW = rhPtr->rh3.rh3WindowSx;
 	S.winH = rhPtr->rh3.rh3WindowSy;
 	const int fw = rhPtr->rhFrame->hdr.Width, fh = rhPtr->rhFrame->hdr.Height;
-	if (fw != S.frameW || fh != S.frameH) { S.frameW = fw; S.frameH = fh; S.engine.resizeFrame(fw, fh); }
+	if (fw != S.frameW || fh != S.frameH) { S.frameW = fw; S.frameH = fh; S.engine.resizeFrame(fw, fh, cellFor(fw, fh)); }
 #endif
 	if (S.winW != S.objW || S.winH != S.objH) {   // window size changed: keep the object covering it
 		rdPtr->get_rHo()->SetSize(S.winW, S.winH);
@@ -315,7 +444,7 @@ REFLAG Extension::LumenHandle() {
 	v.height = S.winH;
 
 	S.engine.updateAttachments([this](long o, float& x, float& y) { return objPos(*this, o, x, y); });
-	S.engine.updateCasters([this](long o, lumen::IRect& r) { return objRect(*this, o, r); });
+	S.engine.updateCasters([this, &S](long o, lumen::CasterInfo& ci) { return objCaster(*this, S, o, ci); });
 
 	const bool changed = S.engine.render(v);
 	if (changed) S.maskDirty = true;
@@ -393,6 +522,7 @@ REFLAG Extension::LumenDisplay() {
 		G.mask->CopySection(src, D, dst, true, flags, BlitOperation::Copy, 0);
 	}
 	if (logIt) crumb("display: draw done");
+	if (S.shapeState == 1 && S.shapeExtracted) { markShape("ok"); S.shapeState = 2; crumb("shape: confirmed"); }
 	if (!S.strategyConfirmed) {   // the method survived a complete draw: remember it
 		S.strategyConfirmed = true;
 		if (S.forcedStrategy < 0) markMethod("ok", S.strategy);
@@ -484,6 +614,18 @@ void Extension::SetRenderOptions(int p0, int p1, int p2, int p3, int p4, int p5)
 	lx->forceRedraw = true;
 }
 
+void Extension::SetShadowShape(int p0) {
+	lx->shapeMode = p0 != 0 ? 1 : 0;
+	++lx->shapeVersion;                          // casters are stamped again with or without silhouettes
+}
+
+void Extension::DebugShadowMask(int p0, int p1) {
+	lx->maskLsbFirst = p0 != 0;
+	lx->maskInvert = p1 != 0;
+	lx->maskCache.clear();                       // masks are read again with the new layout
+	++lx->shapeVersion;
+}
+
 void Extension::ShowBlendTest(int p0) {
 	lx->testPattern = p0 != 0;
 	lx->forceRedraw = true;
@@ -507,14 +649,16 @@ float Extension::Ambient() { return lx->engine.ambient(); }
 const TCHAR* Extension::DebugInfo() {
 	LumenState& S = *lx;
 	const lumen::Stats& st = S.engine.stats();
-	char b[520];
+	char b[600];
 	std::snprintf(b, sizeof b,
 		"lights %d (visible %d, rebuilt %d), rays %ld, composes %d, lightmap %dx%d at pixel size %d, "
-		"window %dx%d, handle %.2f ms, mask write %.2f ms, method %s%s (blits %d, levels %d), transparent %d, copyalpha %d, smooth %d",
+		"window %dx%d, handle %.2f ms, mask write %.2f ms, method %s%s (blits %d, levels %d), transparent %d, copyalpha %d, smooth %d, "
+		"shadow shape mode %d state %d masks %d",
 		st.lightsTotal, st.lightsVisible, st.lightsRecomputed, st.raysCast, st.composes,
 		S.engine.mapWidth(), S.engine.mapHeight(), S.engine.settings().divisor,
 		S.winW, S.winH, S.lastRenderMs, S.lastMaskMs, methodName(S.strategy), S.strategyConfirmed ? " (confirmed)" : "",
-		S.runCount, S.levels, optTransparent(S) ? 1 : 0, optCopyAlpha(S) ? 1 : 0, optSmooth(S) ? 1 : 0);
+		S.runCount, S.levels, optTransparent(S) ? 1 : 0, optCopyAlpha(S) ? 1 : 0, optSmooth(S) ? 1 : 0,
+		S.shapeMode, S.shapeState, S.shapeMasks);
 	return text(S, b);
 }
 

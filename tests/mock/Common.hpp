@@ -16,7 +16,13 @@ using TCHAR = wchar_t;
 enum class REFLAG { NONE = 0, ONE_SHOT = 1, DISPLAY = 2 };
 struct RECT { long left, top, right, bottom; };
 
+enum class OBJ : short { ACTIVE = 2 };
+struct rCom {                       // fields of the real rCom that Lumen reads (public: FUSION_INTERNAL_ACCESS)
+	int image = 0; float scaleX = 1, scaleY = 1; float rcAngle = 0;
+	int get_image() const { return image; } float get_scaleX() const { return scaleX; } float get_scaleY() const { return scaleY; }
+};
 struct HeaderObject {
+	short hoType = 0;
 	int x = 0, y = 0; RECT hoRect{ 0, 0, 0, 0 }; int sizeW = 0, sizeH = 0, setSizeCalls = 0;
 	int imgW = 0, imgH = 0, spotX = 0, spotY = 0;
 	int get_X() const { return x; } int get_Y() const { return y; }
@@ -24,7 +30,7 @@ struct HeaderObject {
 	int get_ImgXSpot() const { return spotX; } int get_ImgYSpot() const { return spotY; }
 	void SetSize(int w, int h) { sizeW = w; sizeH = h; ++setSizeCalls; }
 };
-struct RunObject { HeaderObject ho; int fixed = 0; HeaderObject* get_rHo() { return &ho; } };
+struct RunObject { HeaderObject ho; int fixed = 0; rCom roc; bool hasRoc = false; HeaderObject* get_rHo() { return &ho; } rCom* get_roc() { return hasRoc ? &roc : nullptr; } };
 struct RunObjectMultiPlatPtr { RunObject* ro; RunObject* operator->() { return ro; } };   // real one is used as rdPtr->get_rHo()
 struct FrameHdr { int Width = 2000, Height = 1500; };
 struct Frame { FrameHdr hdr; };
@@ -63,6 +69,10 @@ enum class BlitOperation { Copy, Blend };
 struct Blit { int srcW, srcH, dl, dt, dr, db; BlitOperation op; int coef; BlitOptions flags; bool transparent; };
 extern std::vector<Blit> g_blits;
 extern bool g_blitWhileLocked;
+extern std::map<int, std::vector<std::string>> g_imageBank;   // image id -> rows of 'X' (opaque) and '.'
+extern int g_imageBankLoads;
+extern bool g_failPngLoad;                                     // CreateFromFilePath returns null (e.g. not in a Direct3D display mode)
+extern bool g_maskLsbFirst, g_maskInverted;                    // how the mock "Fusion" lays out its 1-bit masks
 extern int g_pngLoads;
 extern std::wstring g_lastPngPath;
 struct Surface;
@@ -78,7 +88,33 @@ public:
 	Holder(const Holder&) = delete;
 	~Holder() { deleter(clazz, ptr); ptr = nullptr; }
 };
+struct CollisionMask {
+	int w = 0, h = 0; std::vector<std::uint16_t> bits;
+	std::int32_t get_width() const { return w; } std::int32_t get_height() const { return h; }
+	std::uint32_t get_widthBytes() const { return (std::uint32_t)((w + 15) / 16 * 2); }
+	std::uint16_t* get_data() { return bits.data(); }
+};
 struct Surface {
+	std::vector<std::string> bankRows; std::unique_ptr<CollisionMask> platMask;
+	CollisionMask* GetCollisionMask(std::uint32_t) {                  // built from the bank image, like Fusion would
+		if (bankRows.empty()) return nullptr;
+		platMask = std::make_unique<CollisionMask>();
+		platMask->h = (int)bankRows.size(); platMask->w = (int)bankRows[0].size();
+		const int lineWords = (platMask->w + 15) / 16;
+		platMask->bits.assign((size_t)lineWords * platMask->h, 0);
+		for (int y = 0; y < platMask->h; ++y)
+			for (int x = 0; x < platMask->w; ++x) {
+				bool set = bankRows[y][x] == 'X'; if (g_maskInverted) set = !set;
+				if (set) platMask->bits[(size_t)y * lineWords + (x >> 4)] |= g_maskLsbFirst ? (1u << (x & 15)) : (0x8000u >> (x & 15));
+			}
+		return platMask.get();
+	}
+	static std::unique_ptr<Surface> CreateFromImageBankID(RunHeader*, std::uint16_t id, bool, bool) {
+		auto it = g_imageBank.find(id); if (it == g_imageBank.end()) return nullptr;
+		++g_imageBankLoads;
+		auto s = std::make_unique<Surface>(nullptr, true, false, it->second[0].size(), it->second.size(), false);
+		s->bankRows = it->second; return s;
+	}
 	std::size_t w, h; bool hasAlpha; long pixelsSet = 0; std::vector<std::uint32_t> pix;
 	std::vector<std::uint8_t> alphaPlane; int alphaPitch = 0; bool lockedAlpha = false; int alphaLocks = 0; bool transparencyFromAlpha = false;
 	std::uint32_t lastFill = 0;
@@ -130,6 +166,7 @@ struct Surface {
 	// tests/check_png.py does that with a real decoder).
 	static std::unique_ptr<Surface> CreateFromFilePath(Extension*, std::wstring path, bool needBitmapFuncs, bool needTextFuncs, bool alpha) {
 		++g_pngLoads; g_lastPngPath = path;
+		if (g_failPngLoad) return nullptr;
 		std::string p(path.begin(), path.end());
 		std::ifstream f(p, std::ios::binary);
 		std::vector<std::uint8_t> d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());

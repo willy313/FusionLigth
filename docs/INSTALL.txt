@@ -61,12 +61,27 @@ This only matters for method 2; method 3 (below) should not need it.
 
 Shadows
 -------
-  * Objects that appear in the event editor (active objects, ...) cast shadows with "Make object cast shadows".
-  * Backdrop objects CANNOT cast shadows yet (they are not objects Fusion lets an extension see). Use one of these:
+  * "Make object cast shadows" works for objects that appear in the event editor. For ACTIVE objects the shadow follows the
+    object's transparency (a diamond casts a diamond-shaped shadow). Lumen asks Fusion for the collision mask of the
+    object's current image and marks the covered 4x4 pixel cells. It follows moving objects, animations and scaling.
+    It uses the plain bounding box instead for rotated or mirrored objects, objects that are not Active objects, and images
+    that are completely solid or completely transparent.
+  * "Set shadow shape mode": 1 = follow transparency (default), 0 = bounding box (a little cheaper).
+  * Backdrops (Insert > Backdrop) CANNOT cast shadows: Fusion does not give an extension any access to them. Options:
+      - use a QUICK BACKDROP object instead (Insert > Quick Backdrop): it appears in the event editor, so
+        "Make object cast shadows" works (bounding box), or
       - change the backdrop into an Active object, or
       - "Add obstacle rectangle" with the backdrop's position and size.
   * Radius is in pixels. A radius of 100 to 400 is typical; very large radii are clipped to what is on screen, but
     large lights are still slower than small ones.
+
+Shadow shapes use Fusion's image bank and mask generator, which could not be tested without Fusion. If the application
+crashes while a shape is first used, Lumen remembers it ("shape tried" without "shape ok" in %TEMP%\Lumen-method.txt) and
+uses bounding boxes from then on. DebugInfo$( shows "shadow shape mode M state S masks N" (state 1 = in use, 2 = confirmed,
+3 = switched off after a crash).
+If a shaped shadow looks MIRRORED left-right or INVERTED (the object's solid part is see-through and the empty part casts
+a shadow), the layout of Fusion's 1-bit masks is different from the assumed one: use "Debug: shadow mask bit layout" with
+bit order 1 and/or invert 1 and tell me which setting fixed it.
 
 If the application crashes without any message
 ----------------------------------------------
@@ -98,7 +113,8 @@ What to report back
 -------------------
  * It works / it crashes / it is not visible. For a crash, the exact text of the error box.
  * The text of  Lumen.DebugInfo$(  shown in a String object (timings and counts).
- * Does the shadow appear behind the walls? Is the edge of the light smooth or blocky?
+ * Does the shadow of an Active object have the object's shape (for example a diamond)? Is it mirrored or inverted?
+ * Does a Quick Backdrop cast a shadow with "Make object cast shadows"?
  * Try the "Pixel size" property (1, 2, 4) or the action "Set lightmap pixel size". 1 is sharpest; larger values
    are faster and are smoothed when stretched.
  * If the picture looks wrong (all black, or a tint), try "Debug: render options" with smooth edges 1, copy-alpha 0,

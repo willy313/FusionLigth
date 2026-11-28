@@ -69,6 +69,10 @@ ACTIONS = [
       (I, "Anti-alias (smooth) blit flag (-1 = method default, 0, 1)")], "Settings"),
  Act("ShowBlendTest", "Debug: show blend test pattern", "Debug: show blend test pattern %0 (1 = on, 0 = off)",
      [(I, "On (1) or off (0)")], "Settings"),
+ Act("SetShadowShape", "Set shadow shape mode", "Set shadow shape mode to %0 (1 = follow the object's transparency, 0 = bounding box)",
+     [(I, "Mode (1 = shape, 0 = box)")], "Shadows"),
+ Act("DebugShadowMask", "Debug: shadow mask bit layout", "Debug: shadow mask bit order %0 (0 = leftmost pixel is the high bit, 1 = the low bit), invert %1 (1/0)",
+     [(I, "Bit order (0 = high bit first, 1 = low bit first)"), (I, "Invert (1/0)")], "Settings"),
 ]
 
 CONDITIONS = [

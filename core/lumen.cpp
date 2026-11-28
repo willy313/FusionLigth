@@ -14,7 +14,8 @@ static int ceilDiv(int a, int b) { return -floorDiv(-a, b); }
 
 ObstacleGrid::ObstacleGrid(int frameW, int frameH, int cell) : cell_(cell < 1 ? 1 : cell) { reset(frameW, frameH); }
 
-void ObstacleGrid::reset(int frameW, int frameH) {
+void ObstacleGrid::reset(int frameW, int frameH, int cell) {
+	if (cell > 0) cell_ = cell;
 	w_ = std::max(1, frameW); h_ = std::max(1, frameH);
 	cw_ = ceilDiv(w_, cell_); ch_ = ceilDiv(h_, cell_);
 	layers_.clear();
@@ -40,6 +41,29 @@ void ObstacleGrid::apply(int layer, const IRect& r, int delta) {
 
 void ObstacleGrid::addRect(int layer, const IRect& r) { apply(layer, r, +1); }
 void ObstacleGrid::removeRect(int layer, const IRect& r) { apply(layer, r, -1); }
+
+void ObstacleGrid::addCells(int layer, const std::vector<std::pair<int, int>>& cells, const IRect& dirty) {
+	if (cells.empty()) return;
+	auto it = layers_.find(layer);
+	if (it == layers_.end()) it = layers_.emplace(layer, std::vector<uint16_t>((size_t)cw_ * ch_, 0)).first;
+	for (auto& c : cells)
+		if (c.first >= 0 && c.second >= 0 && c.first < cw_ && c.second < ch_) {
+			uint16_t& v = it->second[(size_t)c.second * cw_ + c.first];
+			if (v < 65535) ++v;
+		}
+	dirty_.push_back({ layer, dirty });
+}
+
+void ObstacleGrid::removeCells(int layer, const std::vector<std::pair<int, int>>& cells, const IRect& dirty) {
+	auto it = layers_.find(layer);
+	if (it == layers_.end() || cells.empty()) return;
+	for (auto& c : cells)
+		if (c.first >= 0 && c.second >= 0 && c.first < cw_ && c.second < ch_) {
+			uint16_t& v = it->second[(size_t)c.second * cw_ + c.first];
+			if (v > 0) --v;
+		}
+	dirty_.push_back({ layer, dirty });
+}
 
 void ObstacleGrid::clearLayer(int layer) {
 	if (layers_.erase(layer)) dirty_.push_back({ layer, IRect{ -1000000, -1000000, 1000000, 1000000 } });
@@ -134,49 +158,95 @@ void Engine::setDivisor(int d) {
 	dirty_ = true;
 }
 
-void Engine::resizeFrame(int w, int h) {
-	grid_.reset(w, h);
-	for (auto& kv : casters_) kv.second.has = false;
+void Engine::resizeFrame(int w, int h, int cell) {
+	if (cell > 0) s_.cell = cell;
+	grid_.reset(w, h, cell);
+	for (auto& kv : casters_) { kv.second.has = false; kv.second.usesCells = false; kv.second.cells.clear(); }
 	for (auto& kv : caches_) kv.second.valid = false;
 	dirty_ = true;
 }
 
 void Engine::clearObstacles(int layer) {
 	grid_.clearLayer(layer);
-	for (auto& kv : casters_) if (kv.second.layer == layer) kv.second.has = false;
+	for (auto& kv : casters_) if (kv.second.layer == layer) { kv.second.has = false; kv.second.usesCells = false; kv.second.cells.clear(); }
+}
+
+void Engine::unstamp(Caster& c) {
+	if (!c.has) return;
+	if (c.usesCells) grid_.removeCells(c.layer, c.cells, c.rect);
+	else grid_.removeRect(c.layer, c.rect);
+	c.has = false; c.usesCells = false; c.cells.clear();
+}
+
+// Marks the grid cells that the caster covers. With a mask a cell is solid when any of 3x3 sample points inside it
+// (and inside the caster's rectangle) hits an opaque pixel; without one the whole rectangle is solid.
+void Engine::stamp(Caster& c, const CasterInfo& ci) {
+	c.rect = ci.rect; c.key = ci.shapeKey; c.has = true;
+	const int w = ci.rect.r - ci.rect.l, h = ci.rect.b - ci.rect.t;
+	if (!ci.mask || ci.mask->w <= 0 || ci.mask->h <= 0 || w <= 0 || h <= 0) {
+		c.usesCells = false;
+		grid_.addRect(c.layer, ci.rect);
+		return;
+	}
+	c.usesCells = true;
+	const int C = grid_.cell();
+	const int cx0 = std::max(0, floorDiv(ci.rect.l, C)), cx1 = std::min(grid_.cellsWide(), ceilDiv(ci.rect.r, C));
+	const int cy0 = std::max(0, floorDiv(ci.rect.t, C)), cy1 = std::min(grid_.cellsHigh(), ceilDiv(ci.rect.b, C));
+	const PixelMask& m = *ci.mask;
+	for (int cy = cy0; cy < cy1; ++cy)
+		for (int cx = cx0; cx < cx1; ++cx) {
+			const int x0 = std::max(ci.rect.l, cx * C), x1 = std::min(ci.rect.r, (cx + 1) * C);
+			const int y0 = std::max(ci.rect.t, cy * C), y1 = std::min(ci.rect.b, (cy + 1) * C);
+			if (x1 <= x0 || y1 <= y0) continue;
+			bool hit = false;
+			for (int sy = 0; sy < 3 && !hit; ++sy) {
+				const int wy = y0 + ((y1 - y0 - 1) * sy) / 2;
+				const int my = (int)(((std::int64_t)(wy - ci.rect.t) * m.h) / h);
+				for (int sx = 0; sx < 3 && !hit; ++sx) {
+					const int wx = x0 + ((x1 - x0 - 1) * sx) / 2;
+					const int mx = (int)(((std::int64_t)(wx - ci.rect.l) * m.w) / w);
+					if (m.at(mx, my)) hit = true;
+				}
+			}
+			if (hit) c.cells.push_back({ cx, cy });
+		}
+	grid_.addCells(c.layer, c.cells, ci.rect);
 }
 
 void Engine::addCaster(long obj, int layer) {
 	auto it = casters_.find(obj);
 	if (it != casters_.end()) {
-		if (it->second.has) grid_.removeRect(it->second.layer, it->second.rect);
-		it->second = { layer, IRect(), false };
-	} else casters_[obj] = { layer, IRect(), false };
+		unstamp(it->second);
+		it->second = Caster(); it->second.layer = layer;
+	} else { Caster nc; nc.layer = layer; casters_[obj] = nc; }
 }
 
 void Engine::removeCaster(long obj) {
 	auto it = casters_.find(obj);
 	if (it == casters_.end()) return;
-	if (it->second.has) grid_.removeRect(it->second.layer, it->second.rect);
+	unstamp(it->second);
 	casters_.erase(it);
 }
 
-void Engine::updateCasters(const RectResolver& resolve) {
+void Engine::updateCasters(const ShapeResolver& resolve) {
 	for (auto it = casters_.begin(); it != casters_.end();) {
 		Caster& c = it->second;
-		IRect r;
-		if (!resolve(it->first, r)) {
-			if (c.has) grid_.removeRect(c.layer, c.rect);
+		CasterInfo ci;
+		if (!resolve(it->first, ci)) {
+			unstamp(c);
 			it = casters_.erase(it);
 			continue;
 		}
-		if (!c.has || !(r == c.rect)) {
-			if (c.has) grid_.removeRect(c.layer, c.rect);
-			grid_.addRect(c.layer, r);
-			c.rect = r; c.has = true;
+		if (!c.has || !(ci.rect == c.rect) || ci.shapeKey != c.key) {
+			unstamp(c);
+			stamp(c, ci);
 		}
 		++it;
 	}
+}
+
+void Engine::updateCastersRects(const RectResolver& resolve) {
+	updateCasters([&](long obj, CasterInfo& ci) { return resolve(obj, ci.rect); });
 }
 
 // Amanatides-Woo grid traversal. Solid cells at the very start (a light inside its own

@@ -207,21 +207,21 @@ static void test_dynamic_caster() {
 	bool alive = true;
 	auto res = [&](long, IRect& r) { if (!alive) return false; r = box; return true; };
 	e.addCaster(5, 0);
-	e.updateCasters(res);
+	e.updateCastersRects(res);
 	e.render(V);
 	CHECK(e.darknessAtWorld(240, 200) == 255);               // shadowed by the caster
 	box = { 80, 300, 120, 340 };                             // caster moves below the light
-	e.updateCasters(res);
+	e.updateCastersRects(res);
 	CHECK(e.render(V) && e.stats().lightsRecomputed == 1);
 	CHECK(e.darknessAtWorld(240, 200) < 255);
 	CHECK(e.darknessAtWorld(100, 380) == 255);               // and shades the area behind its new spot
 	e.addObstacle(0, { 80, 300, 120, 340 });                 // static wall overlapping the caster
 	box = { 0, 0, 8, 8 };
-	e.updateCasters(res);
+	e.updateCastersRects(res);
 	e.render(V);
 	CHECK(e.grid().solid(0, 12, 40));                        // static cell survived caster removal
 	alive = false;
-	e.updateCasters(res);                                    // object destroyed: caster dropped
+	e.updateCastersRects(res);                                    // object destroyed: caster dropped
 	e.removeCaster(5);                                       // idempotent
 	e.render(V);
 	CHECK(!e.grid().solid(0, 0, 0));
@@ -296,6 +296,92 @@ static void test_huge_radius() {
 	CHECK(e.stats().lightsRecomputed == 0);
 }
 
+static std::shared_ptr<PixelMask> diamond(int n) {          // n x n silhouette: |x-c| + |y-c| <= c
+	auto m = std::make_shared<PixelMask>(); m->w = n; m->h = n; m->opaque.assign((size_t)n * n, 0);
+	const int c = n / 2;
+	for (int y = 0; y < n; ++y) for (int x = 0; x < n; ++x) if (std::abs(x - c) + std::abs(y - c) <= c) m->opaque[(size_t)y * n + x] = 1;
+	return m;
+}
+
+static void test_shaped_casters() {
+	Engine::Settings st = S(2); st.cell = 2;                         // fine grid: a 41 px diamond needs it
+	const int C = 2;
+	Engine e(400, 400, st);
+	auto m = diamond(41);
+	CasterInfo ci; ci.rect = { 180, 180, 221, 221 }; ci.mask = m; ci.shapeKey = 1;     // 41x41 diamond centred on (200,200)
+	e.addCaster(7, 0);
+	e.updateCasters([&](long, CasterInfo& out) { out = ci; return true; });
+	// the centre is solid, the corners of the bounding box are not
+	CHECK(e.grid().solid(0, 200 / C, 200 / C));
+	CHECK(!e.grid().solid(0, 182 / C, 182 / C));
+	CHECK(!e.grid().solid(0, 218 / C, 182 / C));
+	CHECK(!e.grid().solid(0, 182 / C, 218 / C));
+	// the diamond's tips are solid
+	CHECK(e.grid().solid(0, 200 / C, 182 / C) && e.grid().solid(0, 182 / C, 200 / C) && e.grid().solid(0, 218 / C, 200 / C));
+	// a light to the left: a rectangle would shadow the whole band behind it; the diamond leaves the band's edges lit
+	e.setLight(mk(1, 100, 200, 300));
+	e.render(V);
+	const int shadowCentre = e.darknessAtWorld(260, 200);
+	// light at (100,200): a box's top-left corner (180,180) shades up to y=160 at x=260; the diamond's top tip (200,180) only to y=168
+	const int besideCorner = e.darknessAtWorld(260, 164);
+	CHECK(shadowCentre == 255);
+	CHECK(besideCorner < 255);
+	Engine box(400, 400, st);                                   // same scene with a plain rectangle shadows the corner region too
+	box.addCaster(7, 0);
+	box.updateCastersRects([&](long, IRect& r) { r = ci.rect; return true; });
+	box.setLight(mk(1, 100, 200, 300));
+	box.render(V);
+	CHECK(box.darknessAtWorld(260, 164) == 255);                  // the rectangle shades that point, the silhouette does not
+
+	// unchanged shape/rect: no re-stamp, no light work; a new shapeKey (animation frame) re-stamps
+	e.render(V);
+	e.updateCasters([&](long, CasterInfo& out) { out = ci; return true; });
+	CHECK(!e.render(V) && e.stats().lightsRecomputed == 0);
+	auto m2 = diamond(21); CasterInfo cj = ci; cj.mask = m2; cj.shapeKey = 2;   // other image, stretched over the same rect
+	e.updateCasters([&](long, CasterInfo& out) { out = cj; return true; });
+	CHECK(e.render(V) && e.stats().lightsRecomputed == 1);
+	CHECK(e.grid().solid(0, 200 / C, 200 / C) && !e.grid().solid(0, 182 / C, 182 / C));
+
+	// moving the object moves the silhouette, nothing is left behind
+	cj.rect = { 280, 280, 321, 321 }; cj.shapeKey = 3;
+	e.updateCasters([&](long, CasterInfo& out) { out = cj; return true; });
+	CHECK(!e.grid().solid(0, 200 / C, 200 / C) && e.grid().solid(0, 300 / C, 300 / C));
+	// scaling: the same 21x21 mask over a 84x84 rect covers the same relative shape
+	CasterInfo big; big.rect = { 100, 100, 184, 184 }; big.mask = m2; big.shapeKey = 4;
+	e.updateCasters([&](long, CasterInfo& out) { out = big; return true; });
+	CHECK(e.grid().solid(0, 142 / C, 142 / C) && !e.grid().solid(0, 104 / C, 104 / C));
+	// overlapping a static obstacle: removing the caster keeps the static cells
+	e.addObstacle(0, { 136, 136, 150, 150 });
+	e.removeCaster(7);
+	CHECK(e.grid().solid(0, 140 / C, 140 / C) && !e.grid().solid(0, 100 / C + 1, 100 / C + 1));
+	// resolver says the object is gone: silhouette dropped
+	e.addCaster(8, 0);
+	e.updateCasters([&](long o, CasterInfo& out) { if (o == 8) { out = ci; return true; } return false; });
+	CHECK(e.grid().solid(0, 200 / C, 200 / C));
+	e.updateCasters([&](long, CasterInfo&) { return false; });
+	CHECK(!e.grid().solid(0, 200 / C, 200 / C));
+	// an empty / null mask falls back to the rectangle
+	e.addCaster(9, 0);
+	CasterInfo none; none.rect = { 20, 20, 60, 60 };
+	e.updateCasters([&](long, CasterInfo& out) { out = none; return true; });
+	CHECK(e.grid().solid(0, 22 / C, 22 / C) && e.grid().solid(0, 58 / C, 58 / C));
+}
+
+static void test_resize_changes_cell() {
+	Engine e(400, 400, S(2));
+	CHECK(e.grid().cell() == 8);
+	CasterInfo ci; ci.rect = { 100, 100, 140, 140 };
+	e.addCaster(1, 0);
+	e.updateCasters([&](long, CasterInfo& out) { out = ci; return true; });
+	CHECK(e.grid().solid(0, 100 / 8, 100 / 8));
+	e.resizeFrame(4000, 4000, 16);
+	CHECK(e.grid().cell() == 16 && e.settings().cell == 16 && e.grid().cellsWide() == 250);
+	e.updateCasters([&](long, CasterInfo& out) { out = ci; return true; });     // casters are stamped again at the new size
+	CHECK(e.grid().solid(0, 100 / 16, 100 / 16) && !e.grid().solid(0, 200 / 16, 200 / 16));
+	e.resizeFrame(4000, 4000);                                                  // no cell argument: unchanged
+	CHECK(e.grid().cell() == 16);
+}
+
 static void bench() {
 	Engine::Settings s; s.divisor = 4; s.cell = 8; s.maxLights = 500;
 	Engine e(4000, 4000, s);
@@ -326,7 +412,7 @@ int main() {
 	test_grid_counting(); test_open_light(); test_ambient(); test_shadow(); test_layers();
 	test_light_inside_caster(); test_culling_and_cache(); test_selective_invalidation();
 	test_upsert_and_limits(); test_brightness_sum_clamps(); test_attachment(); test_dynamic_caster();
-	test_clear_obstacles_and_resize(); test_divisors(); test_set_divisor(); test_huge_radius();
+	test_clear_obstacles_and_resize(); test_divisors(); test_set_divisor(); test_huge_radius(); test_shaped_casters(); test_resize_changes_cell();
 	std::printf("%d checks, %d failed\n", g_checks, g_fail);
 	bench();
 	return g_fail ? 1 : 0;

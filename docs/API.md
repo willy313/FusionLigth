@@ -68,6 +68,8 @@ Object parameters make Fusion run the action once for every selected instance of
   - Integer: Shadow layer (Fusion layer number)
 - **Stop object casting shadows**: Stop <Object> casting shadows
   - Object: Object
+- **Set shadow shape mode**: Set shadow shape mode to <Mode> (1 = follow the object's transparency, 0 = bounding box)
+  - Integer: Mode (1 = shape, 0 = box)
 
 ### Settings
 - **Set lightmap pixel size**: Set lightmap pixel size to <Pixel size> (1 = sharpest, 4 = fastest)
@@ -81,6 +83,9 @@ Object parameters make Fusion run the action once for every selected instance of
   - Integer: Anti-alias (smooth) blit flag (-1 = method default, 0, 1)
 - **Debug: show blend test pattern**: Debug: show blend test pattern <On> (1 = on, 0 = off)
   - Integer: On (1) or off (0)
+- **Debug: shadow mask bit layout**: Debug: shadow mask bit order <Bit order> (0 = leftmost pixel is the high bit, 1 = the low bit), invert <Invert> (1/0)
+  - Integer: Bit order (0 = high bit first, 1 = low bit first)
+  - Integer: Invert (1/0)
 
 ## Conditions
 
