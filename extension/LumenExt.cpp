@@ -1,6 +1,8 @@
 // Lumen: the Fusion-facing layer. Every SDK call here was checked against the SDK headers uploaded from a CI run
 // (SurfaceMultiPlat.hpp, MMFWindowsMasterHeader.hpp, Edif.hpp).
 #include "Common.hpp"
+#include "LumenGfx.hpp"
+#include "lumen_mask.hpp"
 #include "lumen_png.hpp"
 #include <algorithm>
 #include <chrono>
@@ -12,6 +14,7 @@
 #include <fstream>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 #ifndef _WIN32
 #include <unistd.h>
@@ -117,15 +120,7 @@ static int chooseMethod() {
 //  2 rectangles     no alpha plane: runs of equal darkness are drawn as stretched 1x1 black blits with a Blend
 //                   coefficient (a 1x1 surface stretched with CopySection is confirmed to fill a rectangle on the frame)
 // SetPixel moves colour only, never alpha, and SetAlpha() crashed in testing, so neither is used.
-struct Run { int x0, x1, y0, y1, q; };   // lightmap cells [x0,x1) x [y0,y1), darkness level q (1..levels)
-
-struct LumenGfx {
-	std::unique_ptr<Surface> mask;       // methods 0 and 1
-	std::unique_ptr<Surface> dot;        // method 2: 1x1 black
-	std::unique_ptr<Surface> tex;        // method 3: GPU texture loaded from the PNG
-	int mw = 0, mh = 0;
-	std::vector<Run> runs;               // method 2
-};
+static const int kDefaultTile = 128;   // PNG method: texture tile size in lightmap pixels (0 = one texture)
 
 static std::string pngTagFor() {
 	static int serial = 0;
@@ -253,26 +248,129 @@ static void writeAlphaSurface(LumenState& S) {
 	if (logged <= 2) crumb("alpha surface: written");
 }
 
-static void writeMaskPng(Extension& e, LumenState& S) {
-	LumenGfx& G = *S.gfx;
-	const std::vector<uint32_t>& px = S.engine.pixels();
-	const int mw = S.engine.mapWidth(), mh = S.engine.mapHeight();
+// Encodes alpha (w x h, rows `stride` apart) as a PNG, writes it to this object's temp file and loads it as a GPU texture.
+static bool uploadPng(Extension& e, LumenState& S, const std::uint8_t* alpha, int w, int h, int stride, std::unique_ptr<Surface>& out) {
+	using clk = std::chrono::steady_clock;
 	static int logged = 0;
 	const bool logIt = logged < 3;
-	if (logIt) { ++logged; crumb("png: encode " + std::to_string(mw) + "x" + std::to_string(mh)); }
-	const std::vector<std::uint8_t> bytes = lumen::encodeAlphaPng(px.data(), mw, mh);
+	if (logIt) { ++logged; crumb("png: encode " + std::to_string(w) + "x" + std::to_string(h) + " format " + std::to_string(S.pngFormat)); }
+	const auto t0 = clk::now();
+	const std::vector<std::uint8_t> bytes = lumen::encodeAlphaPng8(alpha, w, h, stride, S.pngFormat);
+	const auto t1 = clk::now();
 	if (S.pngTag.empty()) S.pngTag = pngTagFor();
 	const std::filesystem::path path = pngPath(S.pngTag, S.pngSerial++ % 2);
 	{
 		std::ofstream f(path, std::ios::binary | std::ios::trunc);
-		if (!f) { S.lastError = "Lumen could not write its temp PNG"; return; }
+		if (!f) { S.lastError = "Lumen could not write its temp PNG"; return false; }
 		f.write(reinterpret_cast<const char*>(bytes.data()), (std::streamsize)bytes.size());
 	}
+	const auto t2 = clk::now();
 	if (logIt) crumb("png: written " + std::to_string(bytes.size()) + " bytes, loading as GPU texture");
-	G.tex = Surface::CreateFromFilePath(&e, path.wstring(), false, false, true);   // no bitmap/text funcs: a hardware texture with alpha
-	G.mw = mw; G.mh = mh;
-	if (logIt) crumb(G.tex ? "png: texture loaded" : "png: CreateFromFilePath returned null");
-	if (!G.tex) S.lastError = "Lumen could not load its PNG texture";
+	out = Surface::CreateFromFilePath(&e, path.wstring(), false, false, true);   // no bitmap/text funcs: a hardware texture with alpha
+	const auto t3 = clk::now();
+	if (logIt) crumb(out ? "png: texture loaded" : "png: CreateFromFilePath returned null");
+	S.encodeMs += std::chrono::duration<double, std::milli>(t1 - t0).count();
+	S.writeMs += std::chrono::duration<double, std::milli>(t2 - t1).count();
+	S.loadMs += std::chrono::duration<double, std::milli>(t3 - t2).count();
+	++S.uploads;
+	S.uploadedPixels += (long)w * h;
+	if (!out) { S.lastError = "Lumen could not load its PNG texture"; return false; }
+	return true;
+}
+
+static bool pngFull(Extension& e, LumenState& S) {
+	LumenGfx& G = *S.gfx;
+	const int mw = S.engine.mapWidth(), mh = S.engine.mapHeight();
+	const int ox = S.engine.originPxX(), oy = S.engine.originPxY();
+	if (G.tex && G.fullMode && G.lastFull == G.alpha && G.mw == mw && G.mh == mh && G.texOriginX == ox && G.texOriginY == oy) {
+		++S.uploadsSkipped;                              // the lightmap was recomposed but came out identical
+		return true;
+	}
+	if (!uploadPng(e, S, G.alpha.data(), mw, mh, mw, G.tex)) return false;
+	G.lastFull = G.alpha;
+	G.mw = mw; G.mh = mh; G.texOriginX = ox; G.texOriginY = oy;
+	G.fullMode = true;
+	for (auto& kv : G.tiles) kv.second.tex.reset();     // tile textures are stale now (their recorded content stays)
+	return true;
+}
+
+static void tileContent(const LumenGfx& G, int mw, int mh, int T, int i, int j, std::vector<std::uint8_t>& out) {
+	const int W = T + 2;
+	out.resize((size_t)W * W);
+	for (int y = 0; y < W; ++y) {
+		const int sy = (std::max)(0, (std::min)(mh - 1, j * T + y - 1));
+		const std::uint8_t* row = &G.alpha[(size_t)sy * mw];
+		std::uint8_t* dst = &out[(size_t)y * W];
+		for (int x = 0; x < W; ++x) dst[x] = row[(std::max)(0, (std::min)(mw - 1, i * T + x - 1))];
+	}
+}
+
+static bool pngTiles(Extension& e, LumenState& S) {
+	LumenGfx& G = *S.gfx;
+	const int T = S.tileSize, d = S.engine.settings().divisor;
+	const int mw = S.engine.mapWidth(), mh = S.engine.mapHeight();
+	const int ox = S.engine.originPxX() / d, oy = S.engine.originPxY() / d;   // lightmap pixels (the origin is a multiple of d)
+	if (T <= 0 || mw % T || mh % T || ox % T || oy % T) return pngFull(e, S); // not tile-aligned (yet)
+	const int nx = mw / T, ny = mh / T, total = nx * ny;
+	std::map<std::pair<int, int>, TileTex> next;
+	std::vector<std::uint8_t> c;
+	int changed = 0;
+	for (int j = 0; j < ny; ++j)
+		for (int i = 0; i < nx; ++i) {
+			const std::pair<int, int> key(ox / T + i, oy / T + j);
+			tileContent(G, mw, mh, T, i, j, c);
+			auto it = G.tiles.find(key);
+			TileTex& t = next[key];
+			if (it != G.tiles.end() && it->second.alpha == c) { t = std::move(it->second); continue; }
+			t.alpha = c; t.tex.reset();
+			++changed;
+		}
+	G.tiles.swap(next);                                  // tiles that left the lightmap are dropped
+	const bool sameWindow = G.lastOriginX == S.engine.originPxX() && G.lastOriginY == S.engine.originPxY() && G.lastMw == mw && G.lastMh == mh;
+	S.lastTilesChanged = changed; S.tilesTotal = total;
+	if (G.fullMode) {
+		if (changed == 0 && sameWindow && G.tex) { ++S.uploadsSkipped; return true; }
+		if (changed * 10 >= total * 6 || ++G.smallStreak < 3) {
+			if (changed * 10 >= total * 6) G.smallStreak = 0;
+			return pngFull(e, S);
+		}
+		G.fullMode = false;                              // three small updates in a row: switch to tiles
+		G.tex.reset();
+	} else if (total > 1 && changed * 10 >= total * 6) {
+		G.smallStreak = 0;
+		return pngFull(e, S);
+	}
+	G.smallStreak = 0;
+	int uploaded = 0;
+	for (auto& kv : G.tiles) {
+		if (kv.second.tex) continue;
+		if (!uploadPng(e, S, kv.second.alpha.data(), T + 2, T + 2, T + 2, kv.second.tex)) return false;
+		++uploaded;
+	}
+	if (!uploaded) ++S.uploadsSkipped;
+	return true;
+}
+
+static bool writeMaskPng(Extension& e, LumenState& S) {
+	LumenGfx& G = *S.gfx;
+	const std::vector<uint32_t>& px = S.engine.pixels();
+	S.encodeMs = S.writeMs = S.loadMs = 0;
+	const long uploads0 = S.uploads;
+	G.alpha.resize(px.size());
+	for (size_t i = 0; i < px.size(); ++i) G.alpha[i] = (std::uint8_t)(px[i] >> 24);
+	const bool ok = S.tileSize > 0 ? pngTiles(e, S) : pngFull(e, S);
+	G.lastOriginX = S.engine.originPxX(); G.lastOriginY = S.engine.originPxY();
+	G.lastMw = S.engine.mapWidth(); G.lastMh = S.engine.mapHeight();
+	G.uploaded = ok;
+	S.lastUploads = (int)(S.uploads - uploads0);
+	return ok;
+}
+
+// Drops every texture of the PNG method (pixel size or tile size changed: tile keys and textures no longer apply).
+static void resetPngTextures(LumenState& S) {
+	if (!S.gfx) return;
+	S.gfx->tex.reset(); S.gfx->tiles.clear(); S.gfx->lastFull.clear();
+	S.gfx->fullMode = true; S.gfx->smallStreak = 0; S.gfx->uploaded = false;
 }
 
 static void rebuildMask(Extension& e, LumenState& S) {
@@ -283,8 +381,7 @@ static void rebuildMask(Extension& e, LumenState& S) {
 	if (S.strategy < 0) S.strategy = S.forcedStrategy >= 0 ? S.forcedStrategy : chooseMethod();
 	if (S.strategy == M_PNG) {
 		if (!S.gfx) S.gfx = new LumenGfx();
-		writeMaskPng(e, S);
-		if (!S.gfx->tex) {
+		if (!writeMaskPng(e, S)) {
 			// No texture (not in a Direct3D display mode, the file could not be written or loaded): never leave the screen
 			// undarkened. Use rectangles for this run; PNG stays "tried" without "ok", so the next launch skips it too.
 			crumb("png: no texture, falling back to the rectangles method");
@@ -318,42 +415,61 @@ static bool objPos(Extension& e, long fixed, float& x, float& y) {
 	return true;
 }
 
-// The silhouette of an image: Fusion generates the collision mask from the image's transparency; its bits are copied into a
-// byte-per-pixel mask. Rows are padded to 16 bits. Which end of a 16-bit word holds the leftmost pixel, and whether a set bit
-// means opaque, is not documented, so both are options (DebugShadowMask) with the usual guess as default. Null result =
-// "use the box" (no mask, empty or completely full mask, or anything unexpected).
+// The silhouette of an image, read straight from Fusion's image bank.
+// DarkEdif's Surface::CreateFromImageBankID cannot be used: it copies the image into a surface whose alpha plane it has
+// filled opaque and blits without copying alpha, so the transparency is gone before any mask is made; and its CollisionMask
+// getters are swapped (get_width() returns the height, get_height() the byte size). So the bank image is locked directly
+// (LockImageSurface, the call CreateFromImageBankID itself uses) and read in one of two ways:
+//  1. its alpha plane (LockAlpha / GetAlphaPitch), when it has one and is a memory surface: exact, no layout guessing
+//  2. otherwise Fusion's own collision mask of the image (cSurface::CreateMask, the sMask header Fusion defines followed by
+//     rows of mkWidthBytes bytes). The bit order is the documented guess; DebugShadowMask flips it if shapes look wrong.
+// Null result = "use the box" (no image, empty or completely opaque, or anything unexpected).
 static std::shared_ptr<const lumen::PixelMask> maskForImage(Extension& e, LumenState& S, int imageId) {
 	auto it = S.maskCache.find(imageId);
 	if (it != S.maskCache.end()) return it->second;
 	static int logged = 0;
-	const bool logIt = logged < 4;
-	if (logIt) { ++logged; crumb("shape: image " + std::to_string(imageId) + ": create from image bank"); }
+	const bool logIt = logged < 6;
+	if (logIt) { ++logged; crumb("shape: image " + std::to_string(imageId) + ": lock image bank"); }
 	std::shared_ptr<const lumen::PixelMask> result;
-	std::unique_ptr<Surface> surf = Surface::CreateFromImageBankID(e.rhPtr, (std::uint16_t)imageId, true, false);
-	if (logIt) crumb(surf ? "shape: surface created, generating collision mask" : "shape: no surface for that image");
-	CollisionMask* cm = surf ? surf->GetCollisionMask(0) : nullptr;      // 0 = full mask
-	if (logIt) crumb(cm ? "shape: collision mask ready" : "shape: no collision mask");
-	if (cm) {
-		const int w = (int)cm->get_width(), h = (int)cm->get_height();
-		const std::uint16_t* data = cm->get_data();
-		if (data && w > 0 && h > 0 && w <= 4096 && h <= 4096) {
-			const int lineWords = (w + 15) / 16;
-			auto m = std::make_shared<lumen::PixelMask>();
-			m->w = w; m->h = h; m->opaque.assign((size_t)w * h, 0);
-			size_t count = 0;
-			for (int y = 0; y < h; ++y)
-				for (int x = 0; x < w; ++x) {
-					const std::uint16_t word = data[(size_t)y * lineWords + (x >> 4)];
-					const std::uint16_t bit = S.maskLsbFirst ? (std::uint16_t)(1u << (x & 15)) : (std::uint16_t)(0x8000u >> (x & 15));
-					bool opaque = (word & bit) != 0;
-					if (S.maskInvert) opaque = !opaque;
-					m->opaque[(size_t)y * w + x] = opaque ? 1 : 0;
-					count += opaque ? 1 : 0;
-				}
-			if (count > 0 && count < (size_t)w * h) result = m;           // empty or full: the box is exactly as good
-			if (logIt) crumb("shape: mask " + std::to_string(w) + "x" + std::to_string(h) + ", opaque pixels " + std::to_string(count));
+	int source = 0;                                       // 0 box, 1 alpha plane, 2 collision mask
+#ifdef FUSION_INTERNAL_ACCESS
+	cSurface bank;
+	if (LockImageSurface(e.rhPtr->rhIdAppli, (ULONG)imageId, bank, (int)LockImageSurfaceMode::ReadBlitOnly)) {
+		const int w = bank.GetWidth(), h = bank.GetHeight(), type = bank.GetType();
+		const bool memory = type >= 0 && type <= (int)SurfaceType::Memory_PermanentDeviceContext;
+		const bool hasAlpha = bank.HasAlpha() != FALSE;
+		if (logIt) crumb("shape: locked " + std::to_string(w) + "x" + std::to_string(h) + " type " + std::to_string(type) + " alpha " + (hasAlpha ? "1" : "0"));
+		bool read = false;
+		if (S.shapeSource != 2 && hasAlpha && memory && w > 0 && h > 0) {
+			std::uint8_t* a = bank.LockAlpha();
+			if (a) {
+				result = lumen::maskFromAlpha(a, bank.GetAlphaPitch(), w, h, 1);
+				bank.UnlockAlpha();
+				read = true; source = 1;
+				if (logIt) crumb(std::string("shape: alpha plane read, ") + (result ? "silhouette" : "empty or opaque: box"));
+			}
 		}
-	}
+		if (!read && S.shapeSource != 1) {
+			const ULONG n = bank.CreateMask(nullptr, 0);   // first call: the size in bytes
+			if (logIt) crumb("shape: collision mask needs " + std::to_string((unsigned long)n) + " bytes");
+			if (n > sizeof(sMask) && n < (64u << 20)) {
+				std::vector<std::uint32_t> buf(n / 4 + 16, 0);
+				sMask* m = reinterpret_cast<sMask*>(buf.data());
+				if (bank.CreateMask(m, 0) == n) {
+					const int mw = m->mkWidth, mh = m->mkHeight;
+					int stride = (int)m->mkWidthBytes;
+					if (mw > 0 && stride < (mw + 7) / 8 && stride * 2 >= (mw + 15) / 16 * 2) stride *= 2;   // a count of 16-bit words
+					const std::uint8_t* bits = reinterpret_cast<const std::uint8_t*>(m) + sizeof(sMask);
+					result = lumen::maskFromBits(bits, (size_t)n - sizeof(sMask), mw, mh, stride, S.maskLsbFirst, S.maskInvert);
+					read = true; source = 2;
+					if (logIt) crumb("shape: mask " + std::to_string(mw) + "x" + std::to_string(mh) + " stride " + std::to_string(stride) + (result ? ": silhouette" : ": empty, opaque or invalid: box"));
+				}
+			}
+		}
+		UnlockImageSurface(bank);
+	} else if (logIt) crumb("shape: LockImageSurface failed");
+#endif
+	if (result) ++S.shapeFrom[source]; else ++S.shapeFrom[0];
 	S.maskCache[imageId] = result;
 	S.shapeExtracted = true;
 	++S.shapeMasks;
@@ -393,6 +509,42 @@ static bool objCaster(Extension& e, LumenState& S, long fixed, lumen::CasterInfo
 	return true;
 }
 
+// ------------------------------------------------------------------ backdrops
+// Backdrop obstacles come from Fusion's own background collision mask, through the run header's rh4ColMaskTestRect
+// (the routine behind "test position against backdrop"): it answers whether a frame rectangle touches an obstacle on a
+// layer (-1 = all layers) in the obstacle (0) or platform (1) plane. BackdropScanner turns those answers into grid cells.
+// Unless the frame has "Total collision mask" set, Fusion keeps the mask only around the window, so only tiles completely
+// inside the window are read; scrolling reveals and reads more. Backdrops that appear later need RescanBackdrops.
+static void scanBackdrops(Extension& e, LumenState& S, const lumen::View& v) {
+	if (!S.backdropObstacles) return;
+	if (S.backdropReset) {
+		S.engine.clearBackdrops();
+		S.scanner.reset(S.frameW, S.frameH, S.engine.grid().cell());
+		S.backdropReset = false;
+	}
+#ifdef FUSION_INTERNAL_ACCESS
+	auto test = e.rhPtr->rh4.rh4ColMaskTestRect;
+	if (!test) { S.backdropStatus = "no mask test routine"; return; }
+	const bool total = (e.rhPtr->rhFrame->hdr.Flags & LEF_TOTALCOLMASK) != 0;
+	S.scanner.request(total ? lumen::IRect{ 0, 0, S.frameW, S.frameH } : lumen::IRect{ v.camX, v.camY, v.camX + v.width, v.camY + v.height });
+	if (S.scanner.idle()) return;
+	static int logged = 0;
+	if (logged < 2) { ++logged; crumb("backdrops: scanning, " + std::to_string(S.scanner.tilesQueued()) + " tiles queued, total mask " + (total ? "1" : "0")); }
+	HeaderObject* ho = e.rdPtr->get_rHo();
+	const int layer = S.backdropFusionLayer;
+	const bool platforms = S.backdropPlatforms;
+	S.scanner.step(S.engine, [&](int x, int y, int w, int h) {
+		if (test(ho, x, y, w, h, layer, 0)) return true;
+		return platforms && test(ho, x, y, w, h, layer, 1) != FALSE;
+	}, S.backdropBudget);
+	S.backdropStatus = S.scanner.idle() ? "ok" : "scanning";
+	if (logged < 3 && S.scanner.idle()) { ++logged; crumb("backdrops: done, cells " + std::to_string(S.scanner.cellsFound()) + ", tests " + std::to_string(S.scanner.tests())); }
+#else
+	(void)e; (void)v;
+	S.backdropStatus = "not available in this build";
+#endif
+}
+
 // ------------------------------------------------------------------ frame loop
 
 void Extension::LumenInit(bool backdropObstacles, const std::wstring& pixelSize, int objW, int objH) {
@@ -407,8 +559,11 @@ void Extension::LumenInit(bool backdropObstacles, const std::wstring& pixelSize,
 #endif
 	crumb("init: frame " + std::to_string(fw) + "x" + std::to_string(fh) + ", pixel size " + std::to_string(st.divisor));
 	st.cell = cellFor(fw, fh);
+	st.align = kDefaultTile;               // texture tiles of the PNG method (see pngTiles)
 	lx = std::make_unique<LumenState>(fw, fh, st);
+	lx->tileSize = kDefaultTile;
 	lx->backdropObstacles = backdropObstacles;
+	lx->scanner.reset(fw, fh, st.cell);
 	int ow = objW, oh = objH;
 #ifdef FUSION_INTERNAL_ACCESS
 	lx->winW = rhPtr->rh3.rh3WindowSx;
@@ -430,7 +585,11 @@ REFLAG Extension::LumenHandle() {
 	S.winW = rhPtr->rh3.rh3WindowSx;
 	S.winH = rhPtr->rh3.rh3WindowSy;
 	const int fw = rhPtr->rhFrame->hdr.Width, fh = rhPtr->rhFrame->hdr.Height;
-	if (fw != S.frameW || fh != S.frameH) { S.frameW = fw; S.frameH = fh; S.engine.resizeFrame(fw, fh, cellFor(fw, fh)); }
+	if (fw != S.frameW || fh != S.frameH) {
+		S.frameW = fw; S.frameH = fh;
+		S.engine.resizeFrame(fw, fh, cellFor(fw, fh));
+		S.backdropReset = true;                          // the grid was cleared, backdrops included
+	}
 #endif
 	if (S.winW != S.objW || S.winH != S.objH) {   // window size changed: keep the object covering it
 		rdPtr->get_rHo()->SetSize(S.winW, S.winH);
@@ -445,6 +604,7 @@ REFLAG Extension::LumenHandle() {
 
 	S.engine.updateAttachments([this](long o, float& x, float& y) { return objPos(*this, o, x, y); });
 	S.engine.updateCasters([this, &S](long o, lumen::CasterInfo& ci) { return objCaster(*this, S, o, ci); });
+	scanBackdrops(*this, S, v);
 
 	const bool changed = S.engine.render(v);
 	if (changed) S.maskDirty = true;
@@ -485,8 +645,21 @@ REFLAG Extension::LumenDisplay() {
 	const bool logIt = displayCalls < 3;
 	if (logIt) { ++displayCalls; crumb("display #" + std::to_string(displayCalls) + ": begin"); }
 	if (S.engine.pixels().empty()) return (REFLAG)0;
-	if (S.maskDirty) { rebuildMask(*this, S); S.maskDirty = false; }
-	if (!S.gfx || (S.strategy == M_RECTS ? !S.gfx->dot : S.strategy == M_PNG ? !S.gfx->tex : !S.gfx->mask)) return (REFLAG)0;
+	if (S.maskDirty) {
+		// Optional cap on texture uploads per second (PNG method). A deferred upload keeps the old textures, which are
+		// positioned by their own frame coordinates, so it is only deferred while the lightmap window has not moved.
+		const auto now = std::chrono::steady_clock::now();
+		bool defer = false;
+		if (S.maxUploadsPerSec > 0 && S.strategy == M_PNG && S.gfx && S.gfx->uploaded) {
+			const LumenGfx& G0 = *S.gfx;
+			const bool sameWindow = G0.lastOriginX == S.engine.originPxX() && G0.lastOriginY == S.engine.originPxY() &&
+				G0.lastMw == S.engine.mapWidth() && G0.lastMh == S.engine.mapHeight();
+			defer = sameWindow && std::chrono::duration<double>(now - S.lastUpload).count() < 1.0 / S.maxUploadsPerSec;
+		}
+		if (defer) { S.forceRedraw = true; ++S.uploadsDeferred; }
+		else { rebuildMask(*this, S); S.maskDirty = false; S.lastUpload = now; }
+	}
+	if (!S.gfx || (S.strategy == M_RECTS ? !S.gfx->dot : S.strategy == M_PNG ? !S.gfx->uploaded : !S.gfx->mask)) return (REFLAG)0;
 	LumenGfx& G = *S.gfx;
 
 	if (logIt) crumb("display: getting frame surface");
@@ -499,10 +672,25 @@ REFLAG Extension::LumenDisplay() {
 	if (optCopyAlpha(S)) flags = flags | BlitOptions::CopyAlpha;
 	if (optSmooth(S)) flags = flags | BlitOptions::AntiAliasing;
 	if (S.strategy == M_PNG) {
-		const Rect src(0, 0, G.mw, G.mh);
-		const Rect dst(ox, oy, ox + S.engine.blitWidth(), oy + S.engine.blitHeight(), true);
-		if (logIt) crumb("display: png texture blit " + std::to_string(G.mw) + "x" + std::to_string(G.mh) + " -> (" + std::to_string(ox) + "," + std::to_string(oy) + ") flags " + std::to_string((int)flags));
-		G.tex->CopySection(src, D, dst, optTransparent(S), flags, BlitOperation::Copy, 0);
+		const int wx = rhPtr->get_WindowX(), wy = rhPtr->get_WindowY();
+		if (G.fullMode || S.tileSize <= 0) {
+			const int tx = G.texOriginX - wx, ty = G.texOriginY - wy;
+			const Rect src(0, 0, G.mw, G.mh);
+			const Rect dst(tx, ty, tx + G.mw * d, ty + G.mh * d, true);
+			if (logIt) crumb("display: png texture blit " + std::to_string(G.mw) + "x" + std::to_string(G.mh) + " -> (" + std::to_string(tx) + "," + std::to_string(ty) + ") flags " + std::to_string((int)flags));
+			if (G.tex) G.tex->CopySection(src, D, dst, optTransparent(S), flags, BlitOperation::Copy, 0);
+		} else {
+			// Each tile texture is (T+2) x (T+2) with a border from its neighbours; the inner T x T is stretched to the screen.
+			const int T = S.tileSize, span = T * d;
+			const Rect src(1, 1, T + 1, T + 1);
+			if (logIt) crumb("display: png tiles " + std::to_string(G.tiles.size()));
+			for (const auto& kv : G.tiles) {
+				if (!kv.second.tex) continue;
+				const int tx = kv.first.first * span - wx, ty = kv.first.second * span - wy;
+				if (tx >= S.winW || ty >= S.winH || tx + span <= 0 || ty + span <= 0) continue;   // off screen
+				kv.second.tex->CopySection(src, D, Rect(tx, ty, tx + span, ty + span, true), optTransparent(S), flags, BlitOperation::Copy, 0);
+			}
+		}
 	} else if (S.strategy == M_RECTS) {
 		if (logIt) crumb("display: rectangles " + std::to_string(G.runs.size()));
 		const Rect one(0, 0, 1, 1);
@@ -599,7 +787,7 @@ void Extension::RemoveShadowCasterObject(RunObject* p0) {
 	if (p0) lx->engine.removeCaster(Runtime.FixedFromRunObjPtr(p0));
 }
 
-void Extension::SetQuality(int p0) { lx->engine.setDivisor(p0); lx->maskDirty = true; lx->forceRedraw = true; }
+void Extension::SetQuality(int p0) { lx->engine.setDivisor(p0); resetPngTextures(*lx); lx->maskDirty = true; lx->forceRedraw = true; }
 
 void Extension::SetRenderOptions(int p0, int p1, int p2, int p3, int p4, int p5) {
 	lx->forcedStrategy = (p0 >= 0 && p0 < M_COUNT) ? p0 : -1;
@@ -626,6 +814,40 @@ void Extension::DebugShadowMask(int p0, int p1) {
 	++lx->shapeVersion;
 }
 
+void Extension::SetBackdropShadows(int p0, int p1, int p2, int p3) {
+	LumenState& S = *lx;
+	S.backdropObstacles = p0 != 0;
+	S.backdropFusionLayer = p1 > 0 ? p1 - 1 : -1;       // Fusion layers are 1-based here; 0 = all layers
+	S.backdropPlatforms = p3 != 0;
+	S.engine.setBackdropTarget(p2 > 0 ? lyr(p2) : -1);  // 0 = lights of every shadow layer
+	S.backdropReset = true;                              // read again with the new settings
+	if (!S.backdropObstacles) { S.engine.clearBackdrops(); S.backdropStatus = "off"; }
+}
+
+void Extension::RescanBackdrops() { lx->backdropReset = true; }
+
+void Extension::SetTextureTiles(int p0) {
+	LumenState& S = *lx;
+	S.tileSize = p0 <= 0 ? 0 : (std::max)(16, (std::min)(1024, p0));
+	S.engine.setAlign(S.tileSize > 0 ? S.tileSize : 1);
+	resetPngTextures(S);
+	S.maskDirty = true; S.forceRedraw = true;
+}
+
+void Extension::SetTextureFormat(int p0) {
+	lx->pngFormat = (p0 >= lumen::PNG_RGBA && p0 <= lumen::PNG_PALETTE) ? p0 : lumen::PNG_RGBA;
+	resetPngTextures(*lx);
+	lx->maskDirty = true; lx->forceRedraw = true;
+}
+
+void Extension::SetMaxTextureUpdates(int p0) { lx->maxUploadsPerSec = (std::max)(0, p0); }
+
+void Extension::DebugShadowSource(int p0) {
+	lx->shapeSource = (p0 >= 0 && p0 <= 2) ? p0 : 0;
+	lx->maskCache.clear();
+	++lx->shapeVersion;
+}
+
 void Extension::ShowBlendTest(int p0) {
 	lx->testPattern = p0 != 0;
 	lx->forceRedraw = true;
@@ -649,16 +871,26 @@ float Extension::Ambient() { return lx->engine.ambient(); }
 const TCHAR* Extension::DebugInfo() {
 	LumenState& S = *lx;
 	const lumen::Stats& st = S.engine.stats();
-	char b[600];
+	const LumenGfx* G = S.gfx;
+	static const char* fmtName[] = { "rgba", "grey+alpha", "palette" };
+	char b[1100];
 	std::snprintf(b, sizeof b,
 		"lights %d (visible %d, rebuilt %d), rays %ld, composes %d, lightmap %dx%d at pixel size %d, "
 		"window %dx%d, handle %.2f ms, mask write %.2f ms, method %s%s (blits %d, levels %d), transparent %d, copyalpha %d, smooth %d, "
-		"shadow shape mode %d state %d masks %d",
+		"shadow shape mode %d state %d masks %d (alpha %d, mask %d, box %d), "
+		"textures %s tile %d format %s: last update %d uploads (%d of %d tiles changed), encode %.2f write %.2f load %.2f ms, "
+		"uploads %ld skipped %ld deferred %ld, "
+		"backdrops %s (%s): tiles %d queued %d, cells %ld, tests %ld",
 		st.lightsTotal, st.lightsVisible, st.lightsRecomputed, st.raysCast, st.composes,
 		S.engine.mapWidth(), S.engine.mapHeight(), S.engine.settings().divisor,
 		S.winW, S.winH, S.lastRenderMs, S.lastMaskMs, methodName(S.strategy), S.strategyConfirmed ? " (confirmed)" : "",
 		S.runCount, S.levels, optTransparent(S) ? 1 : 0, optCopyAlpha(S) ? 1 : 0, optSmooth(S) ? 1 : 0,
-		S.shapeMode, S.shapeState, S.shapeMasks);
+		S.shapeMode, S.shapeState, S.shapeMasks, S.shapeFrom[1], S.shapeFrom[2], S.shapeFrom[0],
+		(G && !G->fullMode && S.tileSize > 0) ? "tiles" : "full", S.tileSize, fmtName[S.pngFormat],
+		S.lastUploads, S.lastTilesChanged, S.tilesTotal, S.encodeMs, S.writeMs, S.loadMs,
+		S.uploads, S.uploadsSkipped, S.uploadsDeferred,
+		S.backdropObstacles ? "on" : "off", S.backdropStatus.c_str(), S.scanner.tilesDone(), S.scanner.tilesQueued(),
+		S.scanner.cellsFound(), S.scanner.tests());
 	return text(S, b);
 }
 

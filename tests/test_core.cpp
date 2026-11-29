@@ -1,5 +1,7 @@
 #include "../core/lumen.hpp"
+#include "../core/lumen_mask.hpp"
 #include <chrono>
+#include <vector>
 #include <cstdio>
 #include <cmath>
 #include <cstdlib>
@@ -408,11 +410,136 @@ static void bench() {
 	std::printf("  scrolling (all cached): %.2f ms/frame\n", ms(t2, t3) / 20);
 }
 
+
+// ---- backdrops: quadtree scan over a hit test, a shared grid layer, targeting
+struct BdRect { int l, t, r, b; };
+static bool bdHit(const std::vector<BdRect>& rs, int x, int y, int w, int h, long* calls) {
+	if (calls) ++*calls;
+	for (auto& r : rs) if (x < r.r && r.l < x + w && y < r.b && r.t < y + h) return true;
+	return false;
+}
+
+static void test_backdrop_scanner_matches_brute_force() {
+	const std::vector<BdRect> rs = { { 100, 100, 140, 180 }, { 3, 5, 4, 6 }, { 250, 0, 400, 12 }, { 390, 290, 400, 300 } };
+	Engine e(400, 300, S(2));                 // cell 8
+	BackdropScanner sc; sc.reset(400, 300, e.grid().cell());
+	CHECK(sc.tileSize() == 128);
+	sc.request(IRect{ 0, 0, 400, 300 });
+	long calls = 0;
+	while (!sc.idle()) sc.step(e, [&](int x, int y, int w, int h) { return bdHit(rs, x, y, w, h, &calls); }, 50);
+	bool same = true;
+	const int C = e.grid().cell();
+	for (int cy = 0; cy < e.grid().cellsHigh(); ++cy)
+		for (int cx = 0; cx < e.grid().cellsWide(); ++cx) {
+			const bool want = bdHit(rs, cx * C, cy * C, std::min(C, 400 - cx * C), std::min(C, 300 - cy * C), nullptr);
+			if (want != e.grid().solid(kBackdropLayer, cx, cy)) same = false;
+		}
+	CHECK(same);
+	CHECK(calls == sc.tests() && calls < 50L * 38 / 2);      // far fewer tests than one per cell (50 x 38 cells)
+	CHECK(sc.tilesDone() == 12 && sc.cellsFound() > 0);
+	sc.request(IRect{ 0, 0, 400, 300 }); CHECK(sc.idle());  // scanned tiles are never queued again
+}
+
+static void test_backdrop_scanner_window_only() {
+	Engine e(1000, 1000, S(2));
+	BackdropScanner sc; sc.reset(1000, 1000, 8);
+	sc.request(IRect{ 10, 10, 400, 300 });                     // only tiles completely inside the window
+	CHECK(sc.tilesQueued() == 2);                             // tiles (1,1) and (2,1)... x 128..384, y 128..256
+	const std::vector<BdRect> rs = { { 600, 600, 700, 700 }, { 200, 200, 220, 220 } };
+	sc.step(e, [&](int x, int y, int w, int h) { return bdHit(rs, x, y, w, h, nullptr); }, 1000000);
+	CHECK(e.grid().solid(kBackdropLayer, 210 / 8, 210 / 8) && !e.grid().solid(kBackdropLayer, 650 / 8, 650 / 8));
+	sc.request(IRect{ 512, 512, 1000, 1000 });                // scrolled there
+	sc.step(e, [&](int x, int y, int w, int h) { return bdHit(rs, x, y, w, h, nullptr); }, 1000000);
+	CHECK(e.grid().solid(kBackdropLayer, 650 / 8, 650 / 8));
+	// the budget: one tile per step when each tile costs more than the budget
+	BackdropScanner s2; s2.reset(1000, 1000, 8); s2.request(IRect{ 0, 0, 1000, 1000 });
+	const int q = s2.tilesQueued();
+	s2.step(e, [](int, int, int, int) { return true; }, 1);
+	CHECK(s2.tilesQueued() == q - 1);
+}
+
+static void test_backdrop_layer_blocks_lights() {
+	Engine e(400, 400, S(2));
+	e.setLight(mk(1, 200, 200, 150, 0));
+	e.setLight(mk(2, 200, 200, 150, 1));
+	e.render(V);
+	CHECK(e.darknessAtWorld(300, 200) < 255);
+	std::vector<std::pair<int, int>> cells;
+	for (int cy = 160 / 8; cy < 240 / 8; ++cy) cells.push_back({ 240 / 8, cy });   // a wall at x 240..248
+	e.addBackdropCells(cells, IRect{ 240, 160, 248, 240 });
+	CHECK(e.render(V));
+	CHECK(e.darknessAtWorld(300, 200) == 255);               // both lights (layers 0 and 1) are blocked
+	e.removeLight(2); e.render(V);
+	CHECK(e.darknessAtWorld(300, 200) == 255);
+	e.setBackdropTarget(1);                                   // backdrops only block shadow layer 1 now
+	CHECK(e.render(V) && e.darknessAtWorld(300, 200) < 255);
+	e.setBackdropTarget(0);
+	CHECK(e.render(V) && e.darknessAtWorld(300, 200) == 255);
+	e.clearBackdrops();
+	CHECK(e.render(V) && e.darknessAtWorld(300, 200) < 255);
+	e.clearObstacles(0);                                      // user obstacles and backdrops are separate
+	e.setBackdropTarget(-1);
+	e.addBackdropCells(cells, IRect{ 240, 160, 248, 240 }); e.clearObstacles(0); e.render(V);
+	CHECK(e.darknessAtWorld(300, 200) == 255);
+}
+
+static void test_align() {
+	Engine::Settings st = S(2); st.align = 64;
+	Engine e(5000, 5000, st);
+	for (int camX : { 0, 1, 127, 128, 129, 1000 }) {
+		View v{ camX, 37, 640, 480 };
+		e.render(v);
+		CHECK(e.mapWidth() % 64 == 0 && e.mapHeight() % 64 == 0);
+		CHECK((e.originPxX() / 2) % 64 == 0 && (e.originPxY() / 2) % 64 == 0);
+		CHECK(e.originPxX() <= camX && e.originPxX() + e.blitWidth() >= camX + 640 + 2);   // the view is covered
+		CHECK(e.originPxY() <= 37 && e.originPxY() + e.blitHeight() >= 37 + 480 + 2);
+	}
+	View a{ 0, 0, 640, 480 }, b{ 10, 0, 640, 480 };
+	e.render(a); const int ox = e.originPxX(), w = e.mapWidth();
+	e.render(b); CHECK(e.originPxX() == ox && e.mapWidth() == w);   // a small scroll keeps the same tile-aligned window
+}
+
+static void test_mask_decoders() {
+	// alpha plane with padded rows
+	const int w = 5, h = 3, pitch = 8;
+	std::vector<std::uint8_t> a((size_t)pitch * h, 77);
+	const char* rows[3] = { "X....", ".X.X.", "....X" };
+	for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) a[(size_t)y * pitch + x] = rows[y][x] == 'X' ? 200 : 0;
+	auto m = maskFromAlpha(a.data(), pitch, w, h, 1);
+	CHECK(m && m->w == 5 && m->h == 3 && m->at(0, 0) && !m->at(1, 0) && m->at(3, 1) && m->at(4, 2) && !m->at(4, 1));
+	CHECK(!maskFromAlpha(a.data(), pitch, w, h, 201));        // nothing reaches the threshold: empty -> box
+	std::vector<std::uint8_t> full((size_t)pitch * h, 255);
+	CHECK(!maskFromAlpha(full.data(), pitch, w, h));          // fully opaque -> box
+	CHECK(!maskFromAlpha(a.data(), 4, w, h));                 // pitch smaller than the width: refused
+	// 1-bit masks: 20 pixels wide -> 2 words (4 bytes) per row
+	const int bw = 20, bh = 2, stride = 4;
+	std::vector<std::uint8_t> bits((size_t)stride * bh, 0);
+	auto setBit = [&](int x, int y, bool lsb) {
+		const unsigned bit = lsb ? (1u << (x & 15)) : (0x8000u >> (x & 15));
+		bits[(size_t)y * stride + (x >> 4) * 2] |= (std::uint8_t)(bit & 0xFF);
+		bits[(size_t)y * stride + (x >> 4) * 2 + 1] |= (std::uint8_t)(bit >> 8);
+	};
+	setBit(0, 0, false); setBit(17, 1, false);
+	auto b = maskFromBits(bits.data(), bits.size(), bw, bh, stride);
+	CHECK(b && b->at(0, 0) && b->at(17, 1) && !b->at(1, 0) && !b->at(15, 0) && !b->at(16, 1));
+	auto bl = maskFromBits(bits.data(), bits.size(), bw, bh, stride, true);   // read with the other bit order: mirrored per word
+	CHECK(bl && bl->at(15, 0) && !bl->at(0, 0));
+	auto bi = maskFromBits(bits.data(), bits.size(), bw, bh, stride, false, true);
+	CHECK(bi && !bi->at(0, 0) && bi->at(1, 0));
+	CHECK(!maskFromBits(bits.data(), bits.size() - 1, bw, bh, stride));      // data shorter than stride x height: refused
+	CHECK(!maskFromBits(bits.data(), bits.size(), bw, bh, 2));               // stride too small for the width
+	// byte-packed rows (stride between w/8 and 2 words): leftmost pixel is the high bit of its byte
+	std::vector<std::uint8_t> bytes = { 0x80, 0x00, 0x01, 0x00, 0x00, 0x00 };   // 3 bytes per row: (0,0) and (23,0)
+	auto bb = maskFromBits(bytes.data(), bytes.size(), 24, 2, 3);
+	CHECK(bb && bb->at(0, 0) && bb->at(23, 0) && !bb->at(7, 0));
+}
+
 int main() {
 	test_grid_counting(); test_open_light(); test_ambient(); test_shadow(); test_layers();
 	test_light_inside_caster(); test_culling_and_cache(); test_selective_invalidation();
 	test_upsert_and_limits(); test_brightness_sum_clamps(); test_attachment(); test_dynamic_caster();
 	test_clear_obstacles_and_resize(); test_divisors(); test_set_divisor(); test_huge_radius(); test_shaped_casters(); test_resize_changes_cell();
+	test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_align(); test_mask_decoders();
 	std::printf("%d checks, %d failed\n", g_checks, g_fail);
 	bench();
 	return g_fail ? 1 : 0;

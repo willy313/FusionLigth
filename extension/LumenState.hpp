@@ -2,6 +2,7 @@
 // Deliberately free of Fusion/DarkEdif types so it can be included anywhere.
 #pragma once
 #include "lumen.hpp"
+#include <chrono>
 #include <map>
 #include <memory>
 #include <string>
@@ -11,7 +12,14 @@ struct LumenGfx;   // Fusion surfaces; defined in LumenExt.cpp
 struct LumenState {
 	lumen::Engine engine;
 	LumenGfx* gfx = nullptr;
-	bool backdropObstacles = true;   // reserved: backdrops cannot be read safely yet
+	// Backdrop obstacles, read from Fusion's background collision mask (see scanBackdrops in LumenExt.cpp)
+	bool backdropObstacles = true;   // the "Backdrop obstacles" property, or SetBackdropShadows
+	bool backdropReset = true;       // clear and read again on the next Handle
+	int backdropFusionLayer = -1;    // Fusion layer index, -1 = all layers
+	bool backdropPlatforms = true;   // platform backdrops cast shadows too
+	long backdropBudget = 20000;     // collision tests per tick at most
+	std::string backdropStatus = "waiting";
+	lumen::BackdropScanner scanner;
 	bool maskDirty = true;           // lightmap changed; rewrite the alpha surface before drawing
 	bool forceRedraw = true;
 	int winW = 640, winH = 480;
@@ -33,6 +41,8 @@ struct LumenState {
 	bool maskInvert = false;           // true = a set bit means transparent
 	int shapeVersion = 0;              // bumped when the layout options change, so casters are stamped again
 	int shapeMasks = 0;                // number of distinct image masks built
+	int shapeSource = 0;               // 0 = alpha plane, else collision mask; 1 = alpha plane only; 2 = collision mask only
+	int shapeFrom[3] = { 0, 0, 0 };    // silhouettes found by source: [0] none (box), [1] alpha plane, [2] collision mask
 	std::map<int, std::shared_ptr<const lumen::PixelMask>> maskCache;   // by image bank ID; null = use the box
 	int levels = 16;                 // rectangles method: number of darkness steps (fewer = fewer blits)
 	int runCount = 0;                // rectangles strategy: number of blits per draw
@@ -42,6 +52,13 @@ struct LumenState {
 	double lastRenderMs = 0, lastMaskMs = 0;
 	std::string pngTag;              // unique per object and process, so temp PNG files never collide
 	int pngSerial = 0;               // PNG method: alternates two temp file names
+	int pngFormat = 0;               // lumen::PNG_RGBA, PNG_GREY_ALPHA or PNG_PALETTE
+	int tileSize = 0;                // PNG method: texture tile size in lightmap pixels, 0 = one texture
+	int maxUploadsPerSec = 0;        // 0 = no cap
+	std::chrono::steady_clock::time_point lastUpload{};
+	double encodeMs = 0, writeMs = 0, loadMs = 0;   // last lightmap update, summed over its uploads
+	long uploads = 0, uploadsSkipped = 0, uploadsDeferred = 0, uploadedPixels = 0;
+	int lastUploads = 0, lastTilesChanged = 0, tilesTotal = 0;
 	int alphaPitch = 0;
 
 	LumenState(int fw, int fh, const lumen::Engine::Settings& s) : engine(fw, fh, s), frameW(fw), frameH(fh) {}

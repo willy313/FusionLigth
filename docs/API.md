@@ -70,6 +70,12 @@ Object parameters make Fusion run the action once for every selected instance of
   - Object: Object
 - **Set shadow shape mode**: Set shadow shape mode to <Mode> (1 = follow the object's transparency, 0 = bounding box)
   - Integer: Mode (1 = shape, 0 = box)
+- **Set backdrop shadows**: Backdrop shadows <On> (1 = on, 0 = off) from Fusion layer <Fusion layer the backdrops are on> (0 = all) onto shadow layer <Shadow layer whose lights they block> (0 = all), platforms too <Platform backdrops cast shadows too> (1/0)
+  - Integer: On (1) or off (0)
+  - Integer: Fusion layer the backdrops are on (0 = all layers)
+  - Integer: Shadow layer whose lights they block (0 = all shadow layers)
+  - Integer: Platform backdrops cast shadows too (1/0)
+- **Read backdrops again**: Read backdrop obstacles again (after adding or removing backdrops)
 
 ### Settings
 - **Set lightmap pixel size**: Set lightmap pixel size to <Pixel size> (1 = sharpest, 4 = fastest)
@@ -86,6 +92,14 @@ Object parameters make Fusion run the action once for every selected instance of
 - **Debug: shadow mask bit layout**: Debug: shadow mask bit order <Bit order> (0 = leftmost pixel is the high bit, 1 = the low bit), invert <Invert> (1/0)
   - Integer: Bit order (0 = high bit first, 1 = low bit first)
   - Integer: Invert (1/0)
+- **Set texture tile size**: Set texture tile size to <Tile size> lightmap pixels (0 = one texture for the whole lightmap)
+  - Integer: Tile size (0 = one texture, 16 to 1024)
+- **Debug: texture format**: Debug: texture format <Format> (0 = RGBA, 1 = grey + alpha, 2 = palette)
+  - Integer: Format (0 = RGBA, 1 = grey + alpha, 2 = palette)
+- **Set maximum lightmap updates per second**: Set maximum lightmap updates to <Updates per second> per second (0 = no limit)
+  - Integer: Updates per second (0 = no limit)
+- **Debug: shadow shape source**: Debug: read shadow shapes from <Source> (0 = automatic, 1 = alpha plane only, 2 = collision mask only)
+  - Integer: Source (0 = automatic, 1 = alpha plane, 2 = collision mask)
 
 ## Conditions
 
@@ -106,5 +120,5 @@ Object parameters make Fusion run the action once for every selected instance of
 
 ## Editor properties
 
-- **Backdrop obstacles**: Reserved for a later version: backdrops cannot cast shadows yet. Use Add obstacle rectangle or Make object cast shadows (default: True)
+- **Backdrop obstacles**: Backdrops whose obstacle type is Obstacle or Platform cast shadows (read from Fusion's collision mask). See also Set backdrop shadows (default: True)
 - **Pixel size**: Lightmap pixel size in screen pixels (1-8). 1 is sharpest and slowest, 4 is a good fast setting (default: 2)

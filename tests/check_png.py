@@ -16,16 +16,20 @@ def check(path):
         pos += 12 + n
     assert chunks[0] == b"IHDR" and chunks[-1] == b"IEND" and b"IDAT" in chunks, chunks
     w, h, depth, ctype, comp, filt, inter = ihdr
-    assert (depth, ctype, comp, filt, inter) == (8, 6, 0, 0, 0), ihdr
+    assert (depth, comp, filt, inter) == (8, 0, 0, 0) and ctype in (6, 4, 3), ihdr
+    bpp = {6: 4, 4: 2, 3: 1}[ctype]
     raw = zlib.decompress(idat)                       # also checks the zlib header and the Adler-32
-    assert len(raw) == h * (1 + 4 * w), "wrong decoded size"
+    assert len(raw) == h * (1 + bpp * w), "wrong decoded size"
     alpha = open(path[:-4] + ".alpha", "rb").read()
+    if ctype == 3:
+        assert chunks.index(b"PLTE") < chunks.index(b"tRNS") < chunks.index(b"IDAT"), chunks
     for y in range(h):
-        row = raw[y * (1 + 4 * w):(y + 1) * (1 + 4 * w)]
+        row = raw[y * (1 + bpp * w):(y + 1) * (1 + bpp * w)]
         assert row[0] == 0, "filter byte"
         px = row[1:]
-        assert px[0::4] == b"\x00" * w and px[1::4] == b"\x00" * w and px[2::4] == b"\x00" * w, "rgb must be 0"
-        assert px[3::4] == alpha[y * w:(y + 1) * w], "alpha mismatch in row %d" % y
+        for c in range(bpp - 1):
+            assert px[c::bpp] == b"\x00" * w, "colour must be 0"
+        assert px[bpp - 1::bpp] == alpha[y * w:(y + 1) * w], "alpha (or palette index) mismatch in row %d" % y
     try:                                              # optional second opinion from a real image library
         from PIL import Image
         im = Image.open(path).convert("RGBA")

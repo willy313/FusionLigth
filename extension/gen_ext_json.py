@@ -73,6 +73,19 @@ ACTIONS = [
      [(I, "Mode (1 = shape, 0 = box)")], "Shadows"),
  Act("DebugShadowMask", "Debug: shadow mask bit layout", "Debug: shadow mask bit order %0 (0 = leftmost pixel is the high bit, 1 = the low bit), invert %1 (1/0)",
      [(I, "Bit order (0 = high bit first, 1 = low bit first)"), (I, "Invert (1/0)")], "Settings"),
+ Act("SetBackdropShadows", "Set backdrop shadows",
+     "Backdrop shadows %0 (1 = on, 0 = off) from Fusion layer %1 (0 = all) onto shadow layer %2 (0 = all), platforms too %3 (1/0)",
+     [(I, "On (1) or off (0)"), (I, "Fusion layer the backdrops are on (0 = all layers)"),
+      (I, "Shadow layer whose lights they block (0 = all shadow layers)"), (I, "Platform backdrops cast shadows too (1/0)")], "Shadows"),
+ Act("RescanBackdrops", "Read backdrops again", "Read backdrop obstacles again (after adding or removing backdrops)", [], "Shadows"),
+ Act("SetTextureTiles", "Set texture tile size", "Set texture tile size to %0 lightmap pixels (0 = one texture for the whole lightmap)",
+     [(I, "Tile size (0 = one texture, 16 to 1024)")], "Settings"),
+ Act("SetTextureFormat", "Debug: texture format", "Debug: texture format %0 (0 = RGBA, 1 = grey + alpha, 2 = palette)",
+     [(I, "Format (0 = RGBA, 1 = grey + alpha, 2 = palette)")], "Settings"),
+ Act("SetMaxTextureUpdates", "Set maximum lightmap updates per second", "Set maximum lightmap updates to %0 per second (0 = no limit)",
+     [(I, "Updates per second (0 = no limit)")], "Settings"),
+ Act("DebugShadowSource", "Debug: shadow shape source", "Debug: read shadow shapes from %0 (0 = automatic, 1 = alpha plane only, 2 = collision mask only)",
+     [(I, "Source (0 = automatic, 1 = alpha plane, 2 = collision mask)")], "Settings"),
 ]
 
 CONDITIONS = [
@@ -94,7 +107,7 @@ EXPRESSIONS = [
 
 PROPERTIES = [   # kinds below exist in the template's own example properties ("Checkbox", "Editbox String")
  # (kind, title, info, default, items)
- ("checkbox", "Backdrop obstacles", "Reserved for a later version: backdrops cannot cast shadows yet. Use Add obstacle rectangle or Make object cast shadows", True, None),
+ ("checkbox", "Backdrop obstacles", "Backdrops whose obstacle type is Obstacle or Platform cast shadows (read from Fusion's collision mask). See also Set backdrop shadows", True, None),
  ("string", "Pixel size", "Lightmap pixel size in screen pixels (1-8). 1 is sharpest and slowest, 4 is a good fast setting", "2", None),
 ]
 

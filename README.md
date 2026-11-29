@@ -14,16 +14,21 @@ run shaders, so this is the efficient design it allows. Cost control:
 * lights outside the window are skipped; each light's lightmap is cached and only rebuilt if it or an obstacle in
   its range changed; scrolling reuses the caches (the lightmap is aligned to the world, not the screen)
 * shadows come from angular ray casting over a coarse obstacle grid, so cost does not grow with obstacle count
+* the lightmap reaches the GPU as world-aligned texture tiles: only changed tiles are uploaded, scrolling uploads only
+  newly visible ones, and a mostly-changed picture goes up as one texture
+* shadow casters: Active objects follow their image's transparency (read from Fusion's image bank); backdrops with
+  obstacle type Obstacle or Platform are read from Fusion's background collision mask
 
-Benchmark (core only, 1280x720, pixel size 4, 100 lights of radius 200, 300 obstacles): full rebuild about 35 ms,
-one moving light about 0.8 ms per frame, scrolling about 0.5 ms per frame.
+Benchmark (core only, 1280x720, pixel size 4, 100 lights of radius 200, 300 obstacles): full rebuild about 21 ms
+(was 38 ms), one moving light about 0.8 ms per frame, scrolling about 0.5 ms per frame. Encoding a 642x386 lightmap
+PNG takes about 1.2 ms (was 5 ms).
 
 ## Repository layout
 
 | Path | Contents |
 | --- | --- |
-| `core/` | portable C++17 lighting math, no Fusion dependencies (`lumen.hpp/.cpp`) |
-| `extension/` | the Fusion layer: `LumenExt.cpp`, `LumenState.hpp`, and `gen_ext_json.py`, the single source of truth for actions, conditions, expressions, menus and properties |
+| `core/` | portable C++17, no Fusion dependencies: lighting and backdrop scanning (`lumen.hpp/.cpp`), mask decoding (`lumen_mask.hpp`), PNG writer (`lumen_png.hpp`) |
+| `extension/` | the Fusion layer: `LumenExt.cpp`, `LumenState.hpp`, `LumenGfx.hpp`, and `gen_ext_json.py`, the single source of truth for actions, conditions, expressions, menus and properties |
 | `ci/assemble.py` | copies the DarkEdif template, overlays our code and patches what the template needs |
 | `.github/workflows/build.yml` | tests on Linux, builds the `.mfx` files on `windows-2022`, uploads them as an artifact |
 | `tests/` | core tests and a mock of the DarkEdif API used to test the extension layer |
@@ -44,8 +49,8 @@ one moving light about 0.8 ms per frame, scrolling about 0.5 ms per frame.
 
 ## What is verified and what is not
 
-Verified here: the core (108 checks), the extension layer against a mock that enforces the real SDK's rules for
-`Point`, `Rect`, `SetPixel` and `CopySection` (564 checks), that the generated declarations match the C++ signatures,
+Verified here: the core (189 checks), the extension layer against a mock that enforces the real SDK's rules for
+`Point`, `Rect`, `SetPixel` and `CopySection` and mirrors the image-bank, `sMask` and collision-mask-test declarations (181 checks), that the generated declarations match the C++ signatures,
 and the assembly script against the real template's `Extension.hpp/.cpp`, `Edittime.cpp` and `DarkExt.json`.
 Verified by a real CI build and a first run in Fusion: assembly, compile, link, `DarkEdifPreBuildTool`, loading in Fusion.
 
@@ -58,10 +63,16 @@ Not verified:
 
 1. Whether stretching a small alpha surface over the window works on the Direct3D frame (pixel size 2 and above).
 2. Whether `DarkExt.json` accepts the parameter type spelled `"Object"` (the SDK's pre-build tool will say).
-3. Backdrop objects cannot cast shadows. Reading them means following the runtime's object-info and image-bank
-   structures, which the SDK headers do not make safe; use `Add obstacle rectangle` for those, or any object that
-   appears in the event editor with `Make object cast shadows`. The `Backdrop obstacles` property is reserved.
-4. Scroll actions apply at the end of the tick, so a light may lag one tick behind a scroll.
+3. Backdrop shadows use the run header's `rh4ColMaskTestRect` (Fusion's background collision mask test; the
+   argument meanings layer -1 = all, plane 0 = obstacle / 1 = platform are from the Fusion SDK documentation, not
+   from running it). Without "Total collision mask" only what has been in the window is read.
+4. Shadow shapes lock the bank image with `LockImageSurface` and read its alpha plane, or Fusion's `CreateMask`
+   output for images without alpha (bit order assumed: leftmost pixel = high bit of a little-endian 16-bit word).
+   DarkEdif's own `CreateFromImageBankID` + `GetCollisionMask` is not used: it loses the alpha (its copy starts with
+   an opaque alpha plane and is blitted without copy-alpha) and its `CollisionMask::get_width/get_height` return the
+   height and the byte size.
+5. Texture tiles, grey+alpha and palette PNGs: encoder output checked with zlib and PIL, not yet loaded in Fusion.
+6. Scroll actions apply at the end of the tick, so a light may lag one tick behind a scroll.
 
 ## Diagnosing a crash
 
@@ -73,8 +84,8 @@ restarting the application a couple of times finds one that works. See `docs/INS
 ## Stages
 
 1. **Done:** overlay, ambient, lights, obstacle rectangles, object-attached lights, object shadow casters.
-2. Backdrop import, if a safe way is found. Performance pass from real numbers (`DebugInfo$(`). Coloured and spot
-   lights if wanted.
+2. **Now:** shapes from the image bank, backdrop shadows, texture tiles and a first performance pass.
+3. Tune from real numbers (`DebugInfo$(`). Coloured and spot lights if wanted.
 
-Editor properties (`Backdrop obstacles`, `Pixel size`) are fixed now: adding one after release breaks existing objects.
+Editor properties (`Backdrop obstacles`, `Pixel size`) are fixed now (only the `Backdrop obstacles` help text changed): adding one after release breaks existing objects.
 Identifier `LUMN` and all action, condition and expression IDs are stable from the first release; only append.

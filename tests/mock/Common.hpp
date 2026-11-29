@@ -2,6 +2,7 @@
 // the generated .inc files agree with the C++; it does NOT prove the real SDK has these signatures.
 #pragma once
 #include <cstdint>
+#include <cstring>
 #include <cwchar>
 #include <map>
 #include <memory>
@@ -13,8 +14,13 @@
 #include <vector>
 
 using TCHAR = wchar_t;
+using ULONG = std::uint32_t;
+using BOOL = int;
+#define FALSE 0
+#define TRUE 1
 enum class REFLAG { NONE = 0, ONE_SHOT = 1, DISPLAY = 2 };
 struct RECT { long left, top, right, bottom; };
+#define LEF_TOTALCOLMASK 0x00000020
 
 enum class OBJ : short { ACTIVE = 2 };
 struct rCom {                       // fields of the real rCom that Lumen reads (public: FUSION_INTERNAL_ACCESS)
@@ -32,15 +38,74 @@ struct HeaderObject {
 };
 struct RunObject { HeaderObject ho; int fixed = 0; rCom roc; bool hasRoc = false; HeaderObject* get_rHo() { return &ho; } rCom* get_roc() { return hasRoc ? &roc : nullptr; } };
 struct RunObjectMultiPlatPtr { RunObject* ro; RunObject* operator->() { return ro; } };   // real one is used as rdPtr->get_rHo()
-struct FrameHdr { int Width = 2000, Height = 1500; };
+struct FrameHdr { int Width = 2000, Height = 1500; unsigned Flags = 0; };
 struct Frame { FrameHdr hdr; };
+// Fusion's background collision mask test (RunHeader4::rh4ColMaskTestRect): frame rectangle x, y, size sx, sy; layer -1 = all.
+using ColMaskTestRectFn = BOOL (*)(HeaderObject*, int x, int y, int sx, int sy, int nLayer, int plan);
 struct RunHeader {
 	struct { int rh3WindowSx = 640, rh3WindowSy = 480; } rh3;
+	struct { ColMaskTestRectFn rh4ColMaskTestRect = nullptr; } rh4;
+	void* rhIdAppli = nullptr;
 	Frame* rhFrame = nullptr;
 	int winX = 0, winY = 0;
 	int get_WindowX() { return winX; }
 	int get_WindowY() { return winY; }
 };
+
+// ---- Fusion's own image bank and cSurface, as declared in WindowsSurface.hpp (only the members Lumen uses).
+// Bank images are rows of 'X' (opaque) and '.' (transparent), with an alpha plane or with a transparent colour.
+struct MockBankImage { std::vector<std::string> rows; bool alpha = true; int type = 0; };
+extern std::map<int, MockBankImage> g_bank;
+extern int g_bankLocks, g_bankOpen, g_alphaOpen, g_maskCalls;
+extern bool g_maskLsbFirst, g_maskInverted;                    // how the mock "Fusion" lays out its 1-bit masks
+enum class LockImageSurfaceMode : int { ReadBlitOnly, AllReadAccess, HWACompatible };
+enum class SurfaceType : int { Memory, Memory_DeviceContext, Memory_PermanentDeviceContext, DirectDraw_SystemMemory, HWA_Screen,
+	HWA_RenderTargetTexture, HWA_UnmanagedTexture, HWA_ManagedTexture };
+struct sMask {                       // header of a Fusion collision mask; rows of mkWidthBytes bytes follow it
+	int mkSize; int mkWidth; int mkHeight; std::uint32_t mkWidthBytes; int mkXSpot; int mkYSpot; std::uint32_t mkFlags; RECT mkRect;
+};
+class cSurface {
+public:
+	const MockBankImage* img = nullptr;
+	std::vector<std::uint8_t> alphaPlane; int alphaPitch = 0;
+	int GetWidth() const { return img ? (int)img->rows[0].size() : 0; }
+	int GetHeight() const { return img ? (int)img->rows.size() : 0; }
+	int GetType() { return img ? img->type : 0; }
+	BOOL HasAlpha() { return img && img->alpha; }
+	std::uint8_t* LockAlpha() {
+		if (!HasAlpha()) return nullptr;
+		alphaPitch = (GetWidth() + 3) / 4 * 4 + 4;               // padded rows, like the real plane
+		alphaPlane.assign((size_t)alphaPitch * GetHeight(), 0xEE);   // padding bytes must never be read as pixels
+		for (int y = 0; y < GetHeight(); ++y)
+			for (int x = 0; x < GetWidth(); ++x) alphaPlane[(size_t)y * alphaPitch + x] = img->rows[y][x] == 'X' ? 255 : 0;
+		++g_alphaOpen; return alphaPlane.data();
+	}
+	void UnlockAlpha() { --g_alphaOpen; }
+	int GetAlphaPitch() { return alphaPitch; }
+	ULONG CreateMask(sMask* m, unsigned flags) {               // pass null to get the size, like the real one
+		(void)flags; ++g_maskCalls;
+		const int w = GetWidth(), h = GetHeight(), wb = (w + 15) / 16 * 2;
+		const ULONG size = (ULONG)(sizeof(sMask) + (size_t)wb * h);
+		if (!m) return size;
+		std::memset((void*)m, 0, size);
+		m->mkSize = (int)size; m->mkWidth = w; m->mkHeight = h; m->mkWidthBytes = (std::uint32_t)wb;
+		std::uint8_t* bits = reinterpret_cast<std::uint8_t*>(m) + sizeof(sMask);
+		for (int y = 0; y < h; ++y)
+			for (int x = 0; x < w; ++x) {
+				bool set = img->rows[y][x] == 'X'; if (g_maskInverted) set = !set;
+				if (!set) continue;
+				const unsigned bit = g_maskLsbFirst ? (1u << (x & 15)) : (0x8000u >> (x & 15));   // in a little-endian 16-bit word
+				bits[(size_t)y * wb + (x >> 4) * 2] |= (std::uint8_t)(bit & 0xFF);
+				bits[(size_t)y * wb + (x >> 4) * 2 + 1] |= (std::uint8_t)(bit >> 8);
+			}
+		return size;
+	}
+};
+inline BOOL LockImageSurface(void*, ULONG id, cSurface& cs, int = 0) {
+	auto it = g_bank.find((int)id); if (it == g_bank.end()) return FALSE;
+	cs.img = &it->second; ++g_bankLocks; ++g_bankOpen; return TRUE;
+}
+inline void UnlockImageSurface(cSurface&) { --g_bankOpen; }
 
 class Extension;
 namespace DarkEdif {
@@ -69,10 +134,7 @@ enum class BlitOperation { Copy, Blend };
 struct Blit { int srcW, srcH, dl, dt, dr, db; BlitOperation op; int coef; BlitOptions flags; bool transparent; };
 extern std::vector<Blit> g_blits;
 extern bool g_blitWhileLocked;
-extern std::map<int, std::vector<std::string>> g_imageBank;   // image id -> rows of 'X' (opaque) and '.'
-extern int g_imageBankLoads;
 extern bool g_failPngLoad;                                     // CreateFromFilePath returns null (e.g. not in a Direct3D display mode)
-extern bool g_maskLsbFirst, g_maskInverted;                    // how the mock "Fusion" lays out its 1-bit masks
 extern int g_pngLoads;
 extern std::wstring g_lastPngPath;
 struct Surface;
@@ -88,33 +150,7 @@ public:
 	Holder(const Holder&) = delete;
 	~Holder() { deleter(clazz, ptr); ptr = nullptr; }
 };
-struct CollisionMask {
-	int w = 0, h = 0; std::vector<std::uint16_t> bits;
-	std::int32_t get_width() const { return w; } std::int32_t get_height() const { return h; }
-	std::uint32_t get_widthBytes() const { return (std::uint32_t)((w + 15) / 16 * 2); }
-	std::uint16_t* get_data() { return bits.data(); }
-};
 struct Surface {
-	std::vector<std::string> bankRows; std::unique_ptr<CollisionMask> platMask;
-	CollisionMask* GetCollisionMask(std::uint32_t) {                  // built from the bank image, like Fusion would
-		if (bankRows.empty()) return nullptr;
-		platMask = std::make_unique<CollisionMask>();
-		platMask->h = (int)bankRows.size(); platMask->w = (int)bankRows[0].size();
-		const int lineWords = (platMask->w + 15) / 16;
-		platMask->bits.assign((size_t)lineWords * platMask->h, 0);
-		for (int y = 0; y < platMask->h; ++y)
-			for (int x = 0; x < platMask->w; ++x) {
-				bool set = bankRows[y][x] == 'X'; if (g_maskInverted) set = !set;
-				if (set) platMask->bits[(size_t)y * lineWords + (x >> 4)] |= g_maskLsbFirst ? (1u << (x & 15)) : (0x8000u >> (x & 15));
-			}
-		return platMask.get();
-	}
-	static std::unique_ptr<Surface> CreateFromImageBankID(RunHeader*, std::uint16_t id, bool, bool) {
-		auto it = g_imageBank.find(id); if (it == g_imageBank.end()) return nullptr;
-		++g_imageBankLoads;
-		auto s = std::make_unique<Surface>(nullptr, true, false, it->second[0].size(), it->second.size(), false);
-		s->bankRows = it->second; return s;
-	}
 	std::size_t w, h; bool hasAlpha; long pixelsSet = 0; std::vector<std::uint32_t> pix;
 	std::vector<std::uint8_t> alphaPlane; int alphaPitch = 0; bool lockedAlpha = false; int alphaLocks = 0; bool transparencyFromAlpha = false;
 	std::uint32_t lastFill = 0;
@@ -172,13 +208,15 @@ struct Surface {
 		std::vector<std::uint8_t> d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
 		if (d.size() < 45) return nullptr;
 		auto u32 = [&](std::size_t o) { return ((std::uint32_t)d[o] << 24) | (d[o + 1] << 16) | (d[o + 2] << 8) | d[o + 3]; };
-		std::size_t pos = 8; std::uint32_t w = 0, h = 0; std::vector<std::uint8_t> idat;
+		std::size_t pos = 8; std::uint32_t w = 0, h = 0; int ctype = 6; std::vector<std::uint8_t> idat, trns;
 		while (pos + 12 <= d.size()) {
 			const std::uint32_t n = u32(pos); const std::string type(d.begin() + pos + 4, d.begin() + pos + 8);
-			if (type == "IHDR") { w = u32(pos + 8); h = u32(pos + 12); }
+			if (type == "IHDR") { w = u32(pos + 8); h = u32(pos + 12); ctype = d[pos + 8 + 9]; }
+			if (type == "tRNS") trns.assign(d.begin() + pos + 8, d.begin() + pos + 8 + n);
 			if (type == "IDAT") idat.insert(idat.end(), d.begin() + pos + 8, d.begin() + pos + 8 + n);
 			pos += 12 + n;
 		}
+		const int bpp = ctype == 6 ? 4 : ctype == 4 ? 2 : 1;
 		std::vector<std::uint8_t> raw; std::size_t z = 2;                     // skip the zlib header
 		for (bool last = false; !last && z + 5 <= idat.size();) {
 			last = idat[z] & 1; const std::size_t len = idat[z + 1] | (idat[z + 2] << 8); z += 5;
@@ -186,7 +224,10 @@ struct Surface {
 		}
 		auto s = std::make_unique<Surface>(nullptr, needBitmapFuncs, needTextFuncs, w, h, alpha);
 		for (std::uint32_t y = 0; y < h; ++y)
-			for (std::uint32_t x = 0; x < w; ++x) s->alphaPlane[(std::size_t)y * s->alphaPitch + x] = raw[(std::size_t)y * (1 + 4 * w) + 1 + 4 * x + 3];
+			for (std::uint32_t x = 0; x < w; ++x) {
+				const std::uint8_t v = raw[(std::size_t)y * (1 + bpp * w) + 1 + bpp * x + bpp - 1];
+				s->alphaPlane[(std::size_t)y * s->alphaPitch + x] = ctype == 3 ? (v < trns.size() ? trns[v] : 255) : v;
+			}
 		return s;
 	}
 	static Surface& CreateFromMainWindow(RunHeader*) { static Surface s(nullptr, false, false, 640, 480, false); return s; }

@@ -1,4 +1,4 @@
-// Lumen: minimal PNG writer for the darkness mask: RGBA, 8 bit, rgb = 0, alpha = darkness.
+// Lumen: minimal PNG writer for the darkness mask: 8 bit, colour black, alpha = darkness (RGBA, grey+alpha or palette).
 // Uses "stored" (uncompressed) deflate blocks, so encoding is a memcpy plus two cheap checksums and needs no zlib.
 // Header-only, no Fusion dependencies.
 #pragma once
@@ -8,23 +8,36 @@
 
 namespace lumen {
 
+// CRC-32 (PNG chunks), slice-by-8: eight table lookups per 8 bytes instead of one per byte.
 inline std::uint32_t pngCrc32(const std::uint8_t* p, std::size_t n) {
-	static const auto table = [] {
-		struct T { std::uint32_t v[256]; } t;
+	struct T { std::uint32_t v[8][256]; };
+	static const T* table = [] {
+		static T t;
 		for (std::uint32_t i = 0; i < 256; ++i) {
 			std::uint32_t c = i;
 			for (int k = 0; k < 8; ++k) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-			t.v[i] = c;
+			t.v[0][i] = c;
 		}
-		return t;
+		for (std::uint32_t i = 0; i < 256; ++i)
+			for (int s = 1; s < 8; ++s) t.v[s][i] = (t.v[s - 1][i] >> 8) ^ t.v[0][t.v[s - 1][i] & 0xFF];
+		return &t;
 	}();
+	const auto& v = table->v;
 	std::uint32_t crc = 0xFFFFFFFFu;
-	for (std::size_t i = 0; i < n; ++i) crc = table.v[(crc ^ p[i]) & 0xFF] ^ (crc >> 8);
+	while (n >= 8) {
+		const std::uint32_t lo = crc ^ ((std::uint32_t)p[0] | ((std::uint32_t)p[1] << 8) | ((std::uint32_t)p[2] << 16) | ((std::uint32_t)p[3] << 24));
+		const std::uint32_t hi = (std::uint32_t)p[4] | ((std::uint32_t)p[5] << 8) | ((std::uint32_t)p[6] << 16) | ((std::uint32_t)p[7] << 24);
+		crc = v[7][lo & 0xFF] ^ v[6][(lo >> 8) & 0xFF] ^ v[5][(lo >> 16) & 0xFF] ^ v[4][lo >> 24] ^
+			v[3][hi & 0xFF] ^ v[2][(hi >> 8) & 0xFF] ^ v[1][(hi >> 16) & 0xFF] ^ v[0][hi >> 24];
+		p += 8; n -= 8;
+	}
+	while (n--) crc = v[0][(crc ^ *p++) & 0xFF] ^ (crc >> 8);
 	return crc ^ 0xFFFFFFFFu;
 }
 
-inline std::uint32_t pngAdler32(const std::uint8_t* p, std::size_t n) {
-	std::uint32_t a = 1, b = 0;
+// Adler-32, resumable: pass the previous result to continue a stream (start with 1).
+inline std::uint32_t pngAdler32(const std::uint8_t* p, std::size_t n, std::uint32_t prev = 1) {
+	std::uint32_t a = prev & 0xFFFF, b = prev >> 16;
 	while (n > 0) {
 		const std::size_t chunk = n < 5552 ? n : 5552;     // largest run before the 32-bit sums can overflow
 		for (std::size_t i = 0; i < chunk; ++i) { a += p[i]; b += a; }
@@ -34,34 +47,24 @@ inline std::uint32_t pngAdler32(const std::uint8_t* p, std::size_t n) {
 	return (b << 16) | a;
 }
 
-// argb: w*h pixels, alpha in the top byte (only the alpha is used). Returns the PNG file bytes.
-inline std::vector<std::uint8_t> encodeAlphaPng(const std::uint32_t* argb, int w, int h) {
-	const std::size_t rowBytes = 1 + (std::size_t)w * 4;     // filter byte 0 + RGBA
-	std::vector<std::uint8_t> raw(rowBytes * (std::size_t)h, 0);
-	for (int y = 0; y < h; ++y) {
-		std::uint8_t* row = &raw[(std::size_t)y * rowBytes];
-		row[0] = 0;                                          // filter: none
-		const std::uint32_t* src = argb + (std::size_t)y * w;
-		for (int x = 0; x < w; ++x) row[4 + x * 4] = (std::uint8_t)(src[x] >> 24);   // R,G,B stay 0, A = darkness
-	}
-	std::vector<std::uint8_t> z;                             // zlib stream made of stored blocks
-	z.reserve(raw.size() + raw.size() / 65535 * 5 + 16);
-	z.push_back(0x78); z.push_back(0x01);
-	std::size_t pos = 0;
-	do {
-		const std::size_t n = raw.size() - pos < 65535 ? raw.size() - pos : 65535;
-		const bool last = pos + n >= raw.size();
-		z.push_back(last ? 1 : 0);
-		z.push_back((std::uint8_t)(n & 0xFF)); z.push_back((std::uint8_t)(n >> 8));
-		z.push_back((std::uint8_t)(~n & 0xFF)); z.push_back((std::uint8_t)((~n >> 8) & 0xFF));
-		z.insert(z.end(), raw.begin() + pos, raw.begin() + pos + n);
-		pos += n;
-	} while (pos < raw.size());
-	const std::uint32_t ad = pngAdler32(raw.data(), raw.size());
-	for (int s = 24; s >= 0; s -= 8) z.push_back((std::uint8_t)(ad >> s));
+// Pixel layouts the encoder can write. All carry the same 8-bit alpha; colour is always black.
+//  0 RGBA        colour type 6, 4 bytes per pixel (confirmed to load as a texture with per-pixel alpha in Fusion)
+//  1 grey+alpha  colour type 4, 2 bytes per pixel
+//  2 palette     colour type 3 with a 256-entry black palette and a tRNS chunk (entry i has alpha i), 1 byte per pixel
+enum { PNG_RGBA = 0, PNG_GREY_ALPHA = 1, PNG_PALETTE = 2 };
+
+// alpha: w x h bytes, rows `stride` bytes apart. Returns the PNG file bytes.
+inline std::vector<std::uint8_t> encodeAlphaPng8(const std::uint8_t* alpha, int w, int h, int stride, int format = PNG_RGBA) {
+	if (format < PNG_RGBA || format > PNG_PALETTE) format = PNG_RGBA;
+	const int bpp = format == PNG_RGBA ? 4 : format == PNG_GREY_ALPHA ? 2 : 1;
+	const std::size_t rowBytes = 1 + (std::size_t)w * bpp;              // filter byte 0 + pixels
+	const std::size_t rawSize = rowBytes * (std::size_t)h;
+	const std::size_t blocks = rawSize / 65535 + 1;
+	const std::size_t zSize = 2 + rawSize + blocks * 5 + 4;
+	const std::size_t palBytes = format == PNG_PALETTE ? (12 + 768) + (12 + 256) : 0;
 
 	std::vector<std::uint8_t> out;
-	out.reserve(z.size() + 80);
+	out.reserve(8 + 25 + palBytes + 12 + zSize + 12);
 	static const std::uint8_t sig[8] = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
 	out.insert(out.end(), sig, sig + 8);
 	auto put32 = [&](std::uint32_t v) { for (int s = 24; s >= 0; s -= 8) out.push_back((std::uint8_t)(v >> s)); };
@@ -72,13 +75,59 @@ inline std::vector<std::uint8_t> encodeAlphaPng(const std::uint32_t* argb, int w
 		if (n) out.insert(out.end(), data, data + n);
 		put32(pngCrc32(&out[start], n + 4));
 	};
+	const std::uint8_t ctype = format == PNG_RGBA ? 6 : format == PNG_GREY_ALPHA ? 4 : 3;
 	std::uint8_t ihdr[13] = { (std::uint8_t)((std::uint32_t)w >> 24), (std::uint8_t)((std::uint32_t)w >> 16), (std::uint8_t)((std::uint32_t)w >> 8), (std::uint8_t)w,
 		(std::uint8_t)((std::uint32_t)h >> 24), (std::uint8_t)((std::uint32_t)h >> 16), (std::uint8_t)((std::uint32_t)h >> 8), (std::uint8_t)h,
-		8, 6, 0, 0, 0 };                                      // 8 bit, colour type 6 (RGBA), deflate, no filter, no interlace
+		8, ctype, 0, 0, 0 };                                  // 8 bit, deflate, no filter, no interlace
 	chunk("IHDR", ihdr, 13);
-	chunk("IDAT", z.data(), z.size());
+	if (format == PNG_PALETTE) {
+		std::uint8_t pal[768] = { 0 }, trns[256];
+		for (int i = 0; i < 256; ++i) trns[i] = (std::uint8_t)i;
+		chunk("PLTE", pal, 768);
+		chunk("tRNS", trns, 256);
+	}
+
+	// IDAT: a zlib stream of stored blocks, written straight into the output one row at a time.
+	put32((std::uint32_t)zSize);
+	const std::size_t idatStart = out.size();
+	out.insert(out.end(), { 'I', 'D', 'A', 'T', 0x78, 0x01 });
+	std::uint32_t adler = 1;
+	std::size_t left = rawSize, inBlock = 0;
+	auto append = [&](const std::uint8_t* p, std::size_t n) {
+		adler = pngAdler32(p, n, adler);
+		while (n > 0) {
+			if (inBlock == 0) {                                // start a stored block
+				const std::size_t len = left < 65535 ? left : 65535;
+				out.push_back(left <= 65535 ? 1 : 0);
+				out.push_back((std::uint8_t)(len & 0xFF)); out.push_back((std::uint8_t)(len >> 8));
+				out.push_back((std::uint8_t)(~len & 0xFF)); out.push_back((std::uint8_t)((~len >> 8) & 0xFF));
+				inBlock = len;
+			}
+			const std::size_t m = n < inBlock ? n : inBlock;
+			out.insert(out.end(), p, p + m);
+			p += m; n -= m; inBlock -= m; left -= m;
+		}
+	};
+	std::vector<std::uint8_t> row(rowBytes, 0);               // filter byte 0, then pixels; colour bytes stay 0
+	for (int y = 0; y < h; ++y) {
+		const std::uint8_t* src = alpha + (std::size_t)y * stride;
+		std::uint8_t* px = row.data() + 1;
+		if (format == PNG_RGBA) for (int x = 0; x < w; ++x) px[x * 4 + 3] = src[x];
+		else if (format == PNG_GREY_ALPHA) for (int x = 0; x < w; ++x) px[x * 2 + 1] = src[x];
+		else for (int x = 0; x < w; ++x) px[x] = src[x];
+		append(row.data(), rowBytes);
+	}
+	for (int s = 24; s >= 0; s -= 8) out.push_back((std::uint8_t)(adler >> s));
+	put32(pngCrc32(&out[idatStart], out.size() - idatStart));
 	chunk("IEND", nullptr, 0);
 	return out;
+}
+
+// argb: w*h pixels, alpha in the top byte (only the alpha is used). Returns the PNG file bytes.
+inline std::vector<std::uint8_t> encodeAlphaPng(const std::uint32_t* argb, int w, int h, int format = PNG_RGBA) {
+	std::vector<std::uint8_t> a((std::size_t)w * h);
+	for (std::size_t i = 0; i < a.size(); ++i) a[i] = (std::uint8_t)(argb[i] >> 24);
+	return encodeAlphaPng8(a.data(), w, h, w, format);
 }
 
 } // namespace lumen

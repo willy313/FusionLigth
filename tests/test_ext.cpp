@@ -1,4 +1,5 @@
 #include "Common.hpp"
+#include "LumenGfx.hpp"
 #include <cmath>
 #include <map>
 #include <vector>
@@ -13,7 +14,9 @@
 #include <string>
 
 namespace DarkEdif { std::vector<Blit> g_blits; int g_negViolations = 0; bool g_blitWhileLocked = false; int g_pngLoads = 0; std::wstring g_lastPngPath;
-	std::map<int, std::vector<std::string>> g_imageBank; int g_imageBankLoads = 0; bool g_maskLsbFirst = false, g_maskInverted = false; bool g_failPngLoad = false; const Surface* g_lastBlitSource = nullptr; }
+	bool g_failPngLoad = false; const Surface* g_lastBlitSource = nullptr; }
+std::map<int, MockBankImage> g_bank; int g_bankLocks = 0, g_bankOpen = 0, g_alphaOpen = 0, g_maskCalls = 0;
+bool g_maskLsbFirst = false, g_maskInverted = false;
 using DarkEdif::g_blits;
 using DarkEdif::BlitOperation;
 using DarkEdif::BlitOptions;
@@ -40,6 +43,21 @@ static std::vector<std::string> triangleRows(int n) {               // asymmetri
 	for (int y = 0; y < n; ++y) for (int x = 0; x <= y; ++x) rows[y][x] = 'X';
 	return rows;
 }
+// Fusion's background collision mask, as rh4ColMaskTestRect sees it: obstacle (plane 0) and platform (plane 1) backdrops
+// on Fusion layer indexes. Fusion keeps the mask only around the window unless "Total collision mask" is set, so a test
+// outside the current mask area counts as a mistake and finds nothing.
+struct MockBd { int l, t, r, b, layer, plane; };
+static std::vector<MockBd> g_backdrops;
+static int g_maskL = 0, g_maskT = 0, g_maskR = 640, g_maskB = 480, g_colMaskOutside = 0;
+static long g_colMaskCalls = 0;
+static BOOL mockColMask(HeaderObject*, int x, int y, int sx, int sy, int layer, int plan) {
+	++g_colMaskCalls;
+	if (x < g_maskL || y < g_maskT || x + sx > g_maskR || y + sy > g_maskB) { ++g_colMaskOutside; return FALSE; }
+	for (auto& b : g_backdrops)
+		if ((layer < 0 || layer == b.layer) && plan == b.plane && x < b.r && b.l < x + sx && y < b.b && b.t < y + sy) return TRUE;
+	return FALSE;
+}
+
 static RunObject makeActive(int fixed, int x, int y, int w, int h, int image) {
 	RunObject o = makeObj(fixed, x, y, w, h, w / 2, h / 2);
 	o.ho.hoType = (short)OBJ::ACTIVE; o.hasRoc = true; o.roc.image = image; return o;
@@ -264,20 +282,22 @@ int main() {
 		Frame fr; RunHeader r3; r3.rhFrame = &fr; EDITDATA ed3; RunObject self3;
 		Extension x(&r3, &self3, &ed3);
 		CHECK(x.lx->engine.grid().cell() == 4);
-		DarkEdif::g_imageBank[5] = diamondRows(21);
-		DarkEdif::g_imageBank[6] = triangleRows(16);
+		g_bank[5] = MockBankImage{ diamondRows(21), true, 0 };          // alpha channel: read from the alpha plane
+		g_bank[6] = MockBankImage{ triangleRows(16), false, 0 };        // transparent colour: read from Fusion's collision mask
 		RunObject obj = makeActive(0x20001, 300, 200, 21, 21, 5);       // rect x 290..311, y 190..211
 		x.Runtime.objects[obj.fixed] = &obj;
 		x.AddShadowCasterObject(&obj, 1);
-		const int loads0 = DarkEdif::g_imageBankLoads;
+		const int loads0 = g_bankLocks, maskCalls0 = g_maskCalls;
 		x.LumenHandle();
 		const auto& g = x.lx->engine.grid();
 		CHECK(g.solid(0, 300 / 4, 200 / 4));                                   // centre
 		CHECK(!g.solid(0, 291 / 4, 191 / 4) && !g.solid(0, 309 / 4, 209 / 4)); // corners of the bounding box are see-through
 		CHECK(g.solid(0, 300 / 4, 192 / 4) && g.solid(0, 292 / 4, 200 / 4));   // the diamond's tips
-		CHECK(DarkEdif::g_imageBankLoads == loads0 + 1 && x.lx->shapeState == 1);
+		CHECK(g_bankLocks == loads0 + 1 && x.lx->shapeState == 1);
+		CHECK(g_maskCalls == maskCalls0 && x.lx->shapeFrom[1] == 1);         // the alpha plane was enough: no collision mask
+		CHECK(g_bankOpen == 0 && g_alphaOpen == 0);                            // bank image and alpha plane unlocked again
 		x.LumenHandle(); x.LumenHandle();
-		CHECK(DarkEdif::g_imageBankLoads == loads0 + 1);                       // the mask is cached per image
+		CHECK(g_bankLocks == loads0 + 1);                       // the mask is cached per image
 		x.LumenDisplay();
 		{
 			const std::string st = slurp(dirS + "/Lumen-method.txt");
@@ -287,7 +307,7 @@ int main() {
 		x.SetShadowShape(0); x.LumenHandle();
 		CHECK(g.solid(0, 291 / 4, 191 / 4));
 		x.SetShadowShape(1); x.LumenHandle();
-		CHECK(!g.solid(0, 291 / 4, 191 / 4) && DarkEdif::g_imageBankLoads == loads0 + 1);
+		CHECK(!g.solid(0, 291 / 4, 191 / 4) && g_bankLocks == loads0 + 1);
 		// moving: the silhouette moves with the object
 		obj.ho.x = 400; x.LumenHandle();
 		CHECK(g.solid(0, 400 / 4, 200 / 4) && !g.solid(0, 300 / 4, 200 / 4));
@@ -320,16 +340,31 @@ int main() {
 		(void)lowerLeft;
 		auto isTriangleOk = [&] { return g.solid(0, 493 / 4, 106 / 4) && !g.solid(0, 506 / 4, 94 / 4) && !g.solid(0, 506 / 4, 98 / 4); };
 		x.LumenHandle(); CHECK(isTriangleOk());                            // default assumption (high bit first) matches the mock
-		DarkEdif::g_maskLsbFirst = true;                                   // Fusion actually uses the low bit: the shape is mirrored...
+		CHECK(x.lx->shapeFrom[2] == 1 && g_bankOpen == 0);                 // read from the collision mask, bank unlocked
+		g_maskLsbFirst = true;                                   // Fusion actually uses the low bit: the shape is mirrored...
 		x.DebugShadowMask(0, 0); x.LumenHandle();
 		CHECK(!isTriangleOk());
 		x.DebugShadowMask(1, 0); x.LumenHandle();                          // ...until the layout option is set
 		CHECK(isTriangleOk());
-		DarkEdif::g_maskLsbFirst = false; DarkEdif::g_maskInverted = true; // a set bit means transparent
+		g_maskLsbFirst = false; g_maskInverted = true; // a set bit means transparent
 		x.DebugShadowMask(0, 0); x.LumenHandle(); CHECK(!isTriangleOk());
 		x.DebugShadowMask(0, 1); x.LumenHandle(); CHECK(isTriangleOk());
-		DarkEdif::g_maskInverted = false; x.DebugShadowMask(0, 0); x.LumenHandle();
+		g_maskInverted = false; x.DebugShadowMask(0, 0); x.LumenHandle();
 		CHECK(isTriangleOk() && std::wcsstr(x.DebugInfo(), L"shadow shape mode 1 state 2") != nullptr);
+
+		// a bank image that is a texture (not a memory surface) is read from its collision mask, never through LockAlpha
+		g_bank[7] = MockBankImage{ diamondRows(21), true, (int)SurfaceType::HWA_ManagedTexture };
+		{
+			const int alpha0 = x.lx->shapeFrom[1], mask0 = x.lx->shapeFrom[2];
+			obj.roc.image = 7; x.LumenHandle();
+			CHECK(x.lx->shapeFrom[1] == alpha0 && x.lx->shapeFrom[2] == mask0 + 1);
+			CHECK(!g.solid(0, 291 / 4, 191 / 4) && g.solid(0, 300 / 4, 200 / 4));
+			x.DebugShadowSource(2); obj.roc.image = 5; x.LumenHandle();       // forced: collision mask even with an alpha plane
+			CHECK(x.lx->shapeFrom[2] == mask0 + 3 && x.lx->shapeFrom[1] == alpha0);   // diamond and triangle read again, both from masks
+			CHECK(!g.solid(0, 291 / 4, 191 / 4) && g.solid(0, 300 / 4, 200 / 4));
+			x.DebugShadowSource(0); x.LumenHandle();
+			CHECK(g_bankOpen == 0 && g_alphaOpen == 0);
+		}
 
 		// removed object: silhouette dropped
 		x.Runtime.objects.erase(obj.fixed); x.LumenHandle();
@@ -344,9 +379,9 @@ int main() {
 		Extension y(&r4, &self4, &ed4);
 		RunObject obj2 = makeActive(0x20003, 300, 200, 21, 21, 5);
 		y.Runtime.objects[obj2.fixed] = &obj2; y.AddShadowCasterObject(&obj2, 1);
-		const int loads1 = DarkEdif::g_imageBankLoads;
+		const int loads1 = g_bankLocks;
 		y.LumenHandle();
-		CHECK(y.lx->shapeState == 3 && DarkEdif::g_imageBankLoads == loads1);   // no image-bank access at all
+		CHECK(y.lx->shapeState == 3 && g_bankLocks == loads1);   // no image-bank access at all
 		CHECK(y.lx->engine.grid().solid(0, 291 / 4, 191 / 4));                  // box instead
 		// ...and once shapes were confirmed ("shape ok") they stay on
 		const std::string dirK = makeDir("lumen_shape_ok");
@@ -356,6 +391,152 @@ int main() {
 		Extension z(&r5, &self5, &ed5);
 		z.Runtime.objects[obj2.fixed] = &obj2; z.AddShadowCasterObject(&obj2, 1); z.LumenHandle();
 		CHECK(z.lx->shapeState != 3 && !z.lx->engine.grid().solid(0, 291 / 4, 191 / 4));
+		setenv("TMPDIR", dir1.c_str(), 1);
+	}
+	// ---- backdrops: read from Fusion's background collision mask through rh4ColMaskTestRect
+	{
+		const std::string dirB = makeDir("lumen_backdrops"); setenv("TMPDIR", dirB.c_str(), 1);
+		Frame fr; RunHeader r; r.rhFrame = &fr; EDITDATA ed6; RunObject so;
+		g_backdrops = { { 300, 200, 340, 260, 0, 0 }, { 1200, 900, 1240, 960, 0, 0 }, { 500, 100, 520, 140, 0, 1 }, { 100, 300, 120, 340, 2, 0 } };
+		g_maskL = 0; g_maskT = 0; g_maskR = 640; g_maskB = 480; g_colMaskOutside = 0;
+		r.rh4.rh4ColMaskTestRect = &mockColMask;
+		Extension x(&r, &so, &ed6);
+		const int Bd = lumen::kBackdropLayer;
+		const auto& g = x.lx->engine.grid();
+		x.CreateLight(1, 250, 230, 200, 1.0f, 1);
+		x.LumenHandle();
+		CHECK(g.solid(Bd, 320 / 4, 230 / 4));
+		CHECK(x.lx->engine.darknessAtWorld(400, 230) == 255);        // shadow behind the backdrop
+		CHECK(x.lx->engine.darknessAtWorld(280, 230) < 255);         // lit in front of it
+		CHECK(g.solid(Bd, 510 / 4, 120 / 4));                        // platform backdrops too, by default
+		CHECK(g.solid(Bd, 110 / 4, 320 / 4));                        // all Fusion layers, by default
+		CHECK(!g.solid(Bd, 1220 / 4, 930 / 4));                      // outside the window: not read yet
+		CHECK(!g.solid(Bd, 260 / 4, 230 / 4) && !g.solid(Bd, 345 / 4, 230 / 4));   // exact to the cell
+		const long calls = g_colMaskCalls;
+		CHECK(calls > 0 && calls < 160 * 120 / 4);                   // far fewer tests than cells in the window
+		x.LumenHandle(); CHECK(g_colMaskCalls == calls);             // read once, not every tick
+		r.winX = 1000; r.winY = 800; g_maskL = 1000; g_maskT = 800; g_maskR = 1640; g_maskB = 1280;
+		x.LumenHandle();                                              // scrolled there: that part is read now
+		CHECK(g.solid(Bd, 1220 / 4, 930 / 4));
+		CHECK(g_colMaskOutside == 0);                                // never asked where Fusion has no mask
+		r.winX = r.winY = 0; g_maskL = 0; g_maskT = 0; g_maskR = 640; g_maskB = 480;
+		x.SetBackdropShadows(1, 1, 0, 0); x.LumenHandle();           // Fusion layer 1 only, no platforms
+		CHECK(g.solid(Bd, 320 / 4, 230 / 4) && !g.solid(Bd, 510 / 4, 120 / 4) && !g.solid(Bd, 110 / 4, 320 / 4));
+		x.SetBackdropShadows(1, 3, 0, 1); x.LumenHandle();           // Fusion layer 3 (index 2)
+		CHECK(!g.solid(Bd, 320 / 4, 230 / 4) && g.solid(Bd, 110 / 4, 320 / 4));
+		x.SetBackdropShadows(1, 0, 2, 1); x.LumenHandle();           // they block only the lights of shadow layer 2...
+		CHECK(g.solid(Bd, 320 / 4, 230 / 4) && x.lx->engine.darknessAtWorld(400, 230) < 255);   // ...and light 1 is on layer 1
+		x.SetBackdropShadows(0, 0, 0, 1); x.LumenHandle();
+		CHECK(!g.hasLayer(Bd) && std::wcsstr(x.DebugInfo(), L"backdrops off") != nullptr);
+		x.SetBackdropShadows(1, 0, 0, 1); x.LumenHandle();
+		CHECK(x.lx->engine.darknessAtWorld(400, 230) == 255);
+		g_backdrops.push_back({ 400, 380, 440, 420, 0, 0 }); x.LumenHandle();   // a backdrop added at run time...
+		CHECK(!g.solid(Bd, 420 / 4, 400 / 4));
+		x.RescanBackdrops(); x.LumenHandle();                         // ...is found after Read backdrops again
+		CHECK(g.solid(Bd, 420 / 4, 400 / 4));
+		fr.hdr.Flags = LEF_TOTALCOLMASK; g_maskR = 2000; g_maskB = 1500;   // Total collision mask: the whole frame is read
+		x.RescanBackdrops();
+		x.lx->backdropBudget = 200;                                   // spread over several ticks
+		x.LumenHandle();
+		CHECK(!x.lx->scanner.idle());
+		for (int i = 0; i < 400 && !x.lx->scanner.idle(); ++i) x.LumenHandle();
+		CHECK(x.lx->scanner.idle() && g.solid(Bd, 1220 / 4, 930 / 4) && g_colMaskOutside == 0);
+		CHECK(std::wcsstr(x.DebugInfo(), L"backdrops on (ok)") != nullptr);
+		fr.hdr.Width = 2400; x.LumenHandle();                        // frame resized: grid cleared, backdrops read again
+		for (int i = 0; i < 400 && !x.lx->scanner.idle(); ++i) x.LumenHandle();
+		CHECK(g.solid(Bd, 320 / 4, 230 / 4));
+		fr.hdr.Flags = 0;
+		r.rh4.rh4ColMaskTestRect = nullptr; x.RescanBackdrops(); x.LumenHandle();   // no routine: no crash, a status instead
+		CHECK(std::wcsstr(x.DebugInfo(), L"no mask test routine") != nullptr);
+		setenv("TMPDIR", dir1.c_str(), 1);
+	}
+	// ---- PNG textures: tiles, formats, skipped and capped updates
+	{
+		const std::string dirP = makeDir("lumen_tiles"); setenv("TMPDIR", dirP.c_str(), 1);
+		Frame fr; fr.hdr.Width = 4000; fr.hdr.Height = 4000; RunHeader r; r.rhFrame = &fr; EDITDATA ed7; RunObject so;
+		Extension x(&r, &so, &ed7);
+		x.SetRenderOptions(3, 16, 0, -1, -1, -1);
+		x.SetAmbient(0.2f);
+		x.CreateLight(1, 300, 200, 60, 1.0f, 1);
+		x.LumenHandle(); g_blits.clear(); x.LumenDisplay();
+		const int T = x.lx->tileSize, d = x.lx->engine.settings().divisor;
+		CHECK(T == 128 && x.lx->engine.mapWidth() % T == 0 && x.lx->engine.mapHeight() % T == 0);
+		CHECK(x.lx->gfx->fullMode && g_blits.size() == 1 && x.lx->lastUploads == 1);   // first update: everything is new
+		for (int i = 1; i <= 3; ++i) { x.SetLightPosition(1, 300.0f + i * 2, 200); x.LumenHandle(); x.LumenDisplay(); }
+		CHECK(!x.lx->gfx->fullMode);                                  // small updates: switched to tiles
+		const long up0 = x.lx->uploads;
+		x.SetLightPosition(1, 320, 200); x.LumenHandle(); g_blits.clear(); x.LumenDisplay();
+		CHECK(x.lx->uploads - up0 >= 1 && x.lx->uploads - up0 <= 4 && x.lx->lastUploads == (int)(x.lx->uploads - up0));
+		CHECK(x.lx->lastTilesChanged == x.lx->lastUploads && x.lx->tilesTotal == (int)x.lx->gfx->tiles.size());
+		{
+			int onScreen = 0; bool srcOk = true;
+			for (auto& kv : x.lx->gfx->tiles) {
+				const int tx = kv.first.first * T * d, ty = kv.first.second * T * d;
+				if (tx < 640 && ty < 480 && tx + T * d > 0 && ty + T * d > 0) ++onScreen;
+			}
+			for (auto& b : g_blits) if (b.srcW != T || b.srcH != T || b.dr - b.dl != T * d || !(b.flags == (BlitOptions::CopyAlpha | BlitOptions::AntiAliasing))) srcOk = false;
+			CHECK((int)g_blits.size() == onScreen && srcOk);
+			// every tile texture holds its part of the lightmap, plus a border equal to its neighbours' edge pixels
+			const auto& px = x.lx->engine.pixels(); const int mw = x.lx->engine.mapWidth(), mh = x.lx->engine.mapHeight();
+			const int ox = x.lx->engine.originPxX() / d, oy = x.lx->engine.originPxY() / d;
+			bool exact = true, seam = true;
+			for (auto& kv : x.lx->gfx->tiles) {
+				const DarkEdif::Surface& t = *kv.second.tex;
+				for (int yy = 0; yy < T + 2; ++yy)
+					for (int xx = 0; xx < T + 2; ++xx) {
+						const int gx = (std::max)(0, (std::min)(mw - 1, kv.first.first * T - ox + xx - 1));
+						const int gy = (std::max)(0, (std::min)(mh - 1, kv.first.second * T - oy + yy - 1));
+						if (t.alphaPlane[(size_t)yy * t.alphaPitch + xx] != (px[(size_t)gy * mw + gx] >> 24)) exact = false;
+					}
+				auto right = x.lx->gfx->tiles.find({ kv.first.first + 1, kv.first.second });
+				if (right != x.lx->gfx->tiles.end())
+					for (int yy = 1; yy <= T; ++yy)
+						if (t.alphaPlane[(size_t)yy * t.alphaPitch + T + 1] != right->second.tex->alphaPlane[(size_t)yy * right->second.tex->alphaPitch + 1]) seam = false;
+			}
+			CHECK(exact && seam);
+		}
+		const long up1 = x.lx->uploads;
+		r.winX = 6; x.LumenHandle(); g_blits.clear(); x.LumenDisplay();   // a scroll inside the same tile window uploads nothing...
+		CHECK(x.lx->uploads == up1 && !g_blits.empty() && g_blits[0].dl == x.lx->gfx->tiles.begin()->first.first * T * d - 6);   // ...the tiles just move
+		const int tilesHigh = x.lx->engine.mapHeight() / T;
+		r.winX = 6 + T * d; x.LumenHandle(); x.LumenDisplay();          // a scroll by one tile uploads one new column only
+		CHECK(x.lx->uploads - up1 == tilesHigh && !x.lx->gfx->fullMode);
+		r.winX = 0; x.LumenHandle(); x.LumenDisplay();
+		x.SetAmbient(0.5f); x.LumenHandle(); g_blits.clear(); x.LumenDisplay();   // most tiles changed: one full texture again
+		CHECK(x.lx->gfx->fullMode && g_blits.size() == 1 && x.lx->lastUploads == 1);
+		const long skipped0 = x.lx->uploadsSkipped, up2 = x.lx->uploads;
+		x.CreateLight(2, 3000, 3000, 50, 1.0f, 1); x.LumenHandle(); x.LumenDisplay();   // far off screen: same picture
+		CHECK(x.lx->uploads == up2);
+		x.CreateLight(3, 200, 150, 40, 1.0f, 1); x.DeleteLight(3); x.LumenHandle(); x.LumenDisplay();   // recomposed, identical
+		CHECK(x.lx->uploads == up2 && x.lx->uploadsSkipped > skipped0);
+		// texture formats: grey + alpha and palette decode to the same alpha
+		for (int fmt = 1; fmt <= 2; ++fmt) {
+			x.SetTextureFormat(fmt); x.LumenHandle(); g_blits.clear(); x.LumenDisplay();
+			const DarkEdif::Surface* tex = DarkEdif::g_lastBlitSource;
+			const auto& px = x.lx->engine.pixels(); const int mw = x.lx->engine.mapWidth();
+			bool same = tex && tex->w == (size_t)mw;
+			for (int yy = 0; same && yy < x.lx->engine.mapHeight(); ++yy)
+				for (int xx = 0; xx < mw; ++xx) if (tex->alphaPlane[(size_t)yy * tex->alphaPitch + xx] != (px[(size_t)yy * mw + xx] >> 24)) { same = false; break; }
+			CHECK(same && g_blits.size() == 1);
+		}
+		x.SetTextureFormat(0);
+		// tile size 0: always one texture
+		x.SetTextureTiles(0);
+		for (int i = 1; i <= 4; ++i) { x.SetLightPosition(1, 330.0f + i * 2, 200); x.LumenHandle(); g_blits.clear(); x.LumenDisplay(); CHECK(g_blits.size() == 1); }
+		CHECK(x.lx->gfx->fullMode && x.lx->engine.settings().align == 1);
+		x.SetTextureTiles(64); x.LumenHandle(); x.LumenDisplay();
+		CHECK(x.lx->engine.settings().align == 64 && x.lx->engine.mapWidth() % 64 == 0);
+		// cap on updates per second: a second change right after an upload is deferred, and a redraw is requested again
+		x.SetMaxTextureUpdates(1);
+		x.SetLightPosition(1, 350, 200); x.LumenHandle(); x.LumenDisplay();
+		const long up3 = x.lx->uploads, def0 = x.lx->uploadsDeferred;
+		x.SetLightPosition(1, 352, 200); x.LumenHandle(); x.LumenDisplay();
+		CHECK(x.lx->uploads == up3 && x.lx->uploadsDeferred == def0 + 1 && x.lx->maskDirty);
+		CHECK(x.LumenHandle() == REFLAG::DISPLAY);                    // asks to be drawn again so the update happens later
+		r.winX = 300; x.LumenHandle(); x.LumenDisplay();              // the window moved: never deferred
+		CHECK(x.lx->uploads > up3 && !x.lx->maskDirty);
+		x.SetMaxTextureUpdates(0);
+		CHECK(std::wcsstr(x.DebugInfo(), L"format rgba") != nullptr);
 		setenv("TMPDIR", dir1.c_str(), 1);
 	}
 	// ---- review fixes

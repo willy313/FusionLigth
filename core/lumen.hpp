@@ -3,6 +3,7 @@
 // extension layer stretches over the window as one black overlay with per-pixel alpha.
 #pragma once
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -48,6 +49,7 @@ public:
 	int cellsHigh() const { return ch_; }
 	bool hasLayer(int layer) const { return layers_.count(layer) != 0; }
 	bool solid(int layer, int cx, int cy) const;
+	const uint16_t* layerData(int layer) const;   // cw x ch counts, row-major; nullptr if the layer is empty
 	struct Dirty { int layer; IRect rect; };
 	std::vector<Dirty> takeDirty();
 private:
@@ -73,6 +75,9 @@ struct CasterInfo {
 
 struct View { int camX = 0, camY = 0, width = 640, height = 480; };
 
+// Grid layer that holds backdrop obstacles (read from Fusion's background collision mask). User shadow layers are >= 0.
+constexpr int kBackdropLayer = -1;
+
 struct Stats {
 	int lightsTotal = 0, lightsVisible = 0, lightsRecomputed = 0;
 	long raysCast = 0;
@@ -85,6 +90,7 @@ public:
 		int divisor = 2;       // lightmap pixel = divisor x divisor window pixels
 		int cell = 8;          // obstacle grid cell size, world pixels
 		int maxLights = 512;
+		int align = 1;         // lightmap origin and size are multiples of this many lightmap pixels (texture tiles)
 	};
 	Engine(int frameW, int frameH, const Settings& s);
 	Engine(int frameW, int frameH) : Engine(frameW, frameH, Settings()) {}
@@ -109,6 +115,7 @@ public:
 	// --- ambient ---
 	void setAmbient(float level01);
 	void setDivisor(int d);                    // runtime quality change; drops all cached light buffers
+	void setAlign(int a);                      // see Settings::align
 	float ambient() const { return ambient_; }
 
 	// --- obstacles ---
@@ -123,6 +130,13 @@ public:
 	using ShapeResolver = std::function<bool(long obj, CasterInfo& info)>;
 	void updateCasters(const ShapeResolver& r);                  // casters with an optional silhouette
 	const ObstacleGrid& grid() const { return grid_; }
+	// Backdrop obstacles live in their own grid layer (kBackdropLayer) and block the lights of one shadow layer, or of
+	// all of them (target -1, the default).
+	void addBackdropCells(const std::vector<std::pair<int, int>>& cells, const IRect& dirtyWorldRect) { grid_.addCells(kBackdropLayer, cells, dirtyWorldRect); }
+	void clearBackdrops() { grid_.clearLayer(kBackdropLayer); }
+	void setBackdropTarget(int layer);
+	int backdropTarget() const { return backdropTarget_; }
+	bool backdropAffects(int layer) const { return backdropTarget_ < 0 || backdropTarget_ == layer; }
 
 	// --- per-frame ---
 	// Returns true if the pixel buffer content changed (not merely the blit offset).
@@ -157,7 +171,7 @@ private:
 	void unstamp(Caster& c);
 	void stamp(Caster& c, const CasterInfo& ci);
 	void computeLight(const Light& L, Cache& c, const IRect& region);
-	float castRay(int layer, float ox, float oy, float dx, float dy, float maxDist) const;
+	float castRay(const uint16_t* a, const uint16_t* b, float ox, float oy, float dx, float dy, float maxDist) const;
 	static bool sameShape(const Light& a, const Light& b);
 
 	Settings s_;
@@ -167,10 +181,37 @@ private:
 	std::map<long, Caster> casters_;
 	std::vector<uint32_t> out_, accum_;
 	float ambient_ = 0;
+	int backdropTarget_ = -1;
 	bool dirty_ = true;
 	int ox_ = 0, oy_ = 0, gw_ = 0, gh_ = 0, blitX_ = 0, blitY_ = 0;
 	int lastW_ = -1, lastH_ = -1;
 	Stats stats_;
+};
+
+// Reads backdrop obstacles into the engine's backdrop layer, a tile at a time. Each tile is searched as a quadtree with a
+// rectangle hit test (Fusion's background collision mask test), so empty space costs one test per tile and only tiles that
+// contain obstacles are refined down to single grid cells. Tiles are scanned once; request() queues the tiles that lie
+// completely inside a region (the window, whose part of the mask Fusion always keeps), step() works through the queue
+// within a budget of hit tests so a big frame never stalls one tick.
+class BackdropScanner {
+public:
+	using HitTest = std::function<bool(int x, int y, int w, int h)>;   // frame pixels; true = an obstacle in the rectangle
+	void reset(int frameW, int frameH, int cell);    // forgets everything; tiles are 16 x 16 grid cells
+	void request(const IRect& region);
+	long step(Engine& e, const HitTest& test, long budget);   // returns the number of hit tests used
+	bool idle() const { return queue_.empty(); }
+	int tileSize() const { return tile_; }
+	int tilesDone() const { return done_; }
+	int tilesQueued() const { return (int)queue_.size(); }
+	long tests() const { return tests_; }
+	long cellsFound() const { return cells_; }
+private:
+	void scan(int cx0, int cy0, int cx1, int cy1, const HitTest& test, std::vector<std::pair<int, int>>& out, long& used) const;
+	int fw_ = 0, fh_ = 0, cell_ = 4, tile_ = 64, tw_ = 0, th_ = 0;
+	std::vector<uint8_t> state_;                     // per tile: 0 not scanned, 1 queued, 2 done
+	std::deque<int> queue_;
+	long tests_ = 0, cells_ = 0;
+	int done_ = 0;
 };
 
 } // namespace lumen

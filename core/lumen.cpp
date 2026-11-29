@@ -7,6 +7,19 @@ namespace lumen {
 static const float kPi = 3.14159265358979f;
 static const float kInf = 1e30f;
 
+// atan2 to about 1e-5 radians (a minimax polynomial for atan on [0, 1] plus octant folding); a light rebuild calls it for
+// every pixel, and the library atan2 dominated the cost.
+static inline float fastAtan2(float y, float x) {
+	const float ax = std::fabs(x), ay = std::fabs(y);
+	const float mx = std::max(ax, ay), mn = std::min(ax, ay);
+	if (mx == 0) return 0;
+	const float z = mn / mx, z2 = z * z;
+	float r = z * (0.99997726f + z2 * (-0.33262347f + z2 * (0.19354346f + z2 * (-0.11643287f + z2 * (0.05265332f + z2 * -0.01172120f)))));
+	if (ay > ax) r = 1.57079632679f - r;
+	if (x < 0) r = kPi - r;
+	return y < 0 ? -r : r;
+}
+
 static int floorDiv(int a, int b) { int q = a / b; return (a % b != 0 && ((a < 0) != (b < 0))) ? q - 1 : q; }
 static int ceilDiv(int a, int b) { return -floorDiv(-a, b); }
 
@@ -75,6 +88,11 @@ bool ObstacleGrid::solid(int layer, int cx, int cy) const {
 	return it != layers_.end() && it->second[(size_t)cy * cw_ + cx] != 0;
 }
 
+const uint16_t* ObstacleGrid::layerData(int layer) const {
+	auto it = layers_.find(layer);
+	return it == layers_.end() ? nullptr : it->second.data();
+}
+
 std::vector<ObstacleGrid::Dirty> ObstacleGrid::takeDirty() {
 	std::vector<Dirty> d; d.swap(dirty_); return d;
 }
@@ -84,6 +102,7 @@ std::vector<ObstacleGrid::Dirty> ObstacleGrid::takeDirty() {
 Engine::Engine(int frameW, int frameH, const Settings& s) : s_(s), grid_(frameW, frameH, s.cell) {
 	if (s_.divisor < 1) s_.divisor = 1;
 	if (s_.maxLights < 1) s_.maxLights = 1;
+	if (s_.align < 1) s_.align = 1;
 }
 
 bool Engine::sameShape(const Light& a, const Light& b) {
@@ -155,6 +174,22 @@ void Engine::setDivisor(int d) {
 	s_.divisor = d;
 	caches_.clear();
 	gw_ = gh_ = 0;           // forces the lightmap window to be rebuilt on next render
+	dirty_ = true;
+}
+
+void Engine::setAlign(int a) {
+	a = std::max(1, std::min(4096, a));
+	if (a == s_.align) return;
+	s_.align = a;
+	gw_ = gh_ = 0;           // the lightmap window is rebuilt on the next render; light caches are world-aligned and stay
+	dirty_ = true;
+}
+
+void Engine::setBackdropTarget(int layer) {
+	layer = layer < 0 ? -1 : layer;
+	if (layer == backdropTarget_) return;
+	backdropTarget_ = layer;
+	for (auto& kv : caches_) kv.second.valid = false;
 	dirty_ = true;
 }
 
@@ -249,21 +284,28 @@ void Engine::updateCastersRects(const RectResolver& resolve) {
 	updateCasters([&](long obj, CasterInfo& ci) { return resolve(obj, ci.rect); });
 }
 
-// Amanatides-Woo grid traversal. Solid cells at the very start (a light inside its own
-// caster) are skipped until the ray leaves them. Returns distance to the first solid cell.
-float Engine::castRay(int layer, float ox, float oy, float dx, float dy, float maxDist) const {
+// Amanatides-Woo grid traversal over one or two layers (a = the light's layer, b = backdrops; either may be null). Solid
+// cells at the very start (a light inside its own caster) are skipped until the ray leaves them. Returns the distance to
+// the first solid cell. The layers are read through raw pointers: this loop is the hot path of a light rebuild.
+float Engine::castRay(const uint16_t* a, const uint16_t* b, float ox, float oy, float dx, float dy, float maxDist) const {
 	const float C = (float)grid_.cell();
+	const int cw = grid_.cellsWide(), ch = grid_.cellsHigh();
+	auto solidAt = [&](int x, int y) {
+		if (x < 0 || y < 0 || x >= cw || y >= ch) return false;
+		const size_t i = (size_t)y * cw + x;
+		return (a && a[i]) || (b && b[i]);
+	};
 	int cx = (int)std::floor(ox / C), cy = (int)std::floor(oy / C);
 	const int sx = dx > 0 ? 1 : -1, sy = dy > 0 ? 1 : -1;
 	const float tdx = dx != 0 ? C / std::fabs(dx) : kInf, tdy = dy != 0 ? C / std::fabs(dy) : kInf;
 	float tmx = dx > 0 ? ((cx + 1) * C - ox) / dx : dx < 0 ? (cx * C - ox) / dx : kInf;
 	float tmy = dy > 0 ? ((cy + 1) * C - oy) / dy : dy < 0 ? (cy * C - oy) / dy : kInf;
-	bool leaving = grid_.solid(layer, cx, cy);
+	bool leaving = solidAt(cx, cy);
 	for (;;) {
 		float t;
 		if (tmx < tmy) { t = tmx; cx += sx; tmx += tdx; } else { t = tmy; cy += sy; tmy += tdy; }
 		if (t > maxDist) return kInf;
-		const bool s = grid_.solid(layer, cx, cy);
+		const bool s = solidAt(cx, cy);
 		if (leaving) { if (!s) leaving = false; }
 		else if (s) return t;
 	}
@@ -284,37 +326,46 @@ void Engine::computeLight(const Light& L, Cache& c, const IRect& region) {
 
 	int N = 0;
 	std::vector<float> hit;
-	if (grid_.hasLayer(L.layer)) {
+	const uint16_t* la = grid_.layerData(L.layer);
+	const uint16_t* lb = backdropAffects(L.layer) ? grid_.layerData(kBackdropLayer) : nullptr;
+	if (la || lb) {
 		N = std::min(1024, std::max(32, (int)std::ceil(2 * kPi * L.radius / d)));
 		hit.resize(N);
 		for (int k = 0; k < N; ++k) {
 			const float a = -kPi + (2 * kPi) * k / N;
-			hit[k] = castRay(L.layer, L.x, L.y, std::cos(a), std::sin(a), L.radius + C);
+			hit[k] = castRay(la, lb, L.x, L.y, std::cos(a), std::sin(a), L.radius + C);
 		}
 		stats_.raysCast += N;
 	}
 	const float tol = C, soft = C * 0.5f, r = L.radius;
+	const float scale = N / (2 * kPi);
 	for (int j = 0; j < c.h; ++j) {
 		const float wy = (c.gy0 + j + 0.5f) * d - L.y;
-		for (int i = 0; i < c.w; ++i) {
+		if (std::fabs(wy) >= r) continue;
+		// only the pixels whose centre is inside the circle: |wx| < sqrt(r^2 - wy^2)
+		const float half = std::sqrt(r * r - wy * wy);
+		const int i0 = std::max(0, (int)std::floor((L.x - half) / d - 0.5f) - c.gx0);
+		const int i1 = std::min(c.w, (int)std::ceil((L.x + half) / d - 0.5f) - c.gx0 + 1);
+		uint8_t* row = &c.data[(size_t)j * c.w];
+		for (int i = i0; i < i1; ++i) {
 			const float wx = (c.gx0 + i + 0.5f) * d - L.x;
 			const float dist = std::sqrt(wx * wx + wy * wy);
 			if (dist >= r) continue;
 			float vis = 1;
 			if (N) {
-				const float f = (std::atan2(wy, wx) + kPi) * N / (2 * kPi);
-				int i0 = (int)std::floor(f);
-				const float fr = f - i0;
-				i0 = ((i0 % N) + N) % N;
-				const int i1 = (i0 + 1) % N;
-				const float v0 = std::min(1.0f, std::max(0.0f, (hit[i0] + tol - dist) / soft));
-				const float v1 = std::min(1.0f, std::max(0.0f, (hit[i1] + tol - dist) / soft));
+				const float f = (fastAtan2(wy, wx) + kPi) * scale;    // 0..N
+				int k0 = (int)f;
+				const float fr = f - (float)k0;
+				if (k0 >= N) k0 -= N; else if (k0 < 0) k0 += N;      // no integer division in this loop
+				const int k1 = k0 + 1 == N ? 0 : k0 + 1;
+				const float v0 = std::min(1.0f, std::max(0.0f, (hit[k0] + tol - dist) / soft));
+				const float v1 = std::min(1.0f, std::max(0.0f, (hit[k1] + tol - dist) / soft));
 				vis = v0 + (v1 - v0) * fr;
 			}
 			const float u = 1 - dist / r;
 			const float shape = L.falloff == 1 ? u : L.falloff == 2 ? u * u : std::pow(u, L.falloff);
 			const float v = L.brightness * shape * vis * 255.0f + 0.5f;
-			c.data[(size_t)j * c.w + i] = (uint8_t)std::min(255.0f, std::max(0.0f, v));
+			row[i] = (uint8_t)std::min(255.0f, std::max(0.0f, v));
 		}
 	}
 }
@@ -326,8 +377,14 @@ bool Engine::render(const View& v) {
 	stats_.lightsTotal = (int)lights_.size();
 
 	const int d = s_.divisor;
-	const int nox = floorDiv(v.camX, d), noy = floorDiv(v.camY, d);
-	const int ngw = ceilDiv(std::max(1, v.width), d) + 2, ngh = ceilDiv(std::max(1, v.height), d) + 2;
+	int nox = floorDiv(v.camX, d), noy = floorDiv(v.camY, d);
+	int ngw = ceilDiv(std::max(1, v.width), d) + 2, ngh = ceilDiv(std::max(1, v.height), d) + 2;
+	if (s_.align > 1) {      // tile-aligned window: scrolling keeps whole tiles unchanged, so only new tiles need uploading
+		const int A = s_.align;
+		const int x1 = ceilDiv(v.camX + std::max(1, v.width), d) + 1, y1 = ceilDiv(v.camY + std::max(1, v.height), d) + 1;
+		nox = floorDiv(nox, A) * A; noy = floorDiv(noy, A) * A;
+		ngw = ceilDiv(x1 - nox, A) * A; ngh = ceilDiv(y1 - noy, A) * A;
+	}
 	if (nox != ox_ || noy != oy_ || ngw != gw_ || ngh != gh_) {
 		ox_ = nox; oy_ = noy; gw_ = ngw; gh_ = ngh;
 		dirty_ = true;
@@ -345,7 +402,7 @@ bool Engine::render(const View& v) {
 			const IRect box{ (int)std::floor(c.x - c.radius - C), (int)std::floor(c.y - c.radius - C),
 				(int)std::ceil(c.x + c.radius + C), (int)std::ceil(c.y + c.radius + C) };
 			for (auto& dr : dirtyRects)
-				if (dr.layer == c.layer && dr.rect.intersects(box)) { c.valid = false; break; }
+				if ((dr.layer == c.layer || (dr.layer == kBackdropLayer && backdropAffects(c.layer))) && dr.rect.intersects(box)) { c.valid = false; break; }
 		}
 	}
 
@@ -400,6 +457,65 @@ int Engine::darknessAtWorld(float wx, float wy) const {
 	const int gx = (int)std::floor(wx / s_.divisor) - ox_, gy = (int)std::floor(wy / s_.divisor) - oy_;
 	if (gx < 0 || gy < 0 || gx >= gw_ || gy >= gh_ || out_.size() != (size_t)gw_ * gh_) return 255;
 	return (int)(out_[(size_t)gy * gw_ + gx] >> 24);
+}
+
+// ------------------------------------------------------------------------ BackdropScanner
+
+void BackdropScanner::reset(int frameW, int frameH, int cell) {
+	fw_ = std::max(1, frameW); fh_ = std::max(1, frameH);
+	cell_ = std::max(1, cell); tile_ = cell_ * 16;
+	tw_ = ceilDiv(fw_, tile_); th_ = ceilDiv(fh_, tile_);
+	state_.assign((size_t)tw_ * th_, 0);
+	queue_.clear();
+	tests_ = cells_ = 0; done_ = 0;
+}
+
+void BackdropScanner::request(const IRect& region) {
+	const IRect r{ std::max(0, region.l), std::max(0, region.t), std::min(fw_, region.r), std::min(fh_, region.b) };
+	if (r.empty() || state_.empty()) return;
+	const int tx0 = floorDiv(r.l, tile_), tx1 = std::min(tw_, ceilDiv(r.r, tile_));
+	const int ty0 = floorDiv(r.t, tile_), ty1 = std::min(th_, ceilDiv(r.b, tile_));
+	for (int ty = ty0; ty < ty1; ++ty)
+		for (int tx = tx0; tx < tx1; ++tx) {
+			uint8_t& st = state_[(size_t)ty * tw_ + tx];
+			if (st) continue;
+			const int l = tx * tile_, t = ty * tile_, rr = std::min(fw_, l + tile_), b = std::min(fh_, t + tile_);
+			if (l < r.l || t < r.t || rr > r.r || b > r.b) continue;   // only tiles completely inside the region
+			st = 1;
+			queue_.push_back(ty * tw_ + tx);
+		}
+}
+
+void BackdropScanner::scan(int cx0, int cy0, int cx1, int cy1, const HitTest& test, std::vector<std::pair<int, int>>& out, long& used) const {
+	const int l = cx0 * cell_, t = cy0 * cell_, r = std::min(fw_, cx1 * cell_), b = std::min(fh_, cy1 * cell_);
+	if (r <= l || b <= t) return;
+	++used;
+	if (!test(l, t, r - l, b - t)) return;
+	if (cx1 - cx0 == 1 && cy1 - cy0 == 1) { out.push_back({ cx0, cy0 }); return; }
+	const int mx = cx1 - cx0 > 1 ? (cx0 + cx1) / 2 : cx1, my = cy1 - cy0 > 1 ? (cy0 + cy1) / 2 : cy1;
+	scan(cx0, cy0, mx, my, test, out, used);
+	if (mx < cx1) scan(mx, cy0, cx1, my, test, out, used);
+	if (my < cy1) scan(cx0, my, mx, cy1, test, out, used);
+	if (mx < cx1 && my < cy1) scan(mx, my, cx1, cy1, test, out, used);
+}
+
+long BackdropScanner::step(Engine& e, const HitTest& test, long budget) {
+	long used = 0;
+	std::vector<std::pair<int, int>> cells;
+	const int cpt = tile_ / cell_;
+	while (!queue_.empty() && used < budget) {
+		const int t = queue_.front(); queue_.pop_front();
+		const int tx = t % tw_, ty = t / tw_;
+		cells.clear();
+		scan(tx * cpt, ty * cpt, (tx + 1) * cpt, (ty + 1) * cpt, test, cells, used);
+		if (!cells.empty())
+			e.addBackdropCells(cells, IRect{ tx * tile_, ty * tile_, std::min(fw_, (tx + 1) * tile_), std::min(fh_, (ty + 1) * tile_) });
+		state_[(size_t)t] = 2;
+		++done_;
+		cells_ += (long)cells.size();
+	}
+	tests_ += used;
+	return used;
 }
 
 } // namespace lumen

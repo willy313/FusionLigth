@@ -11,12 +11,15 @@ int main(int argc, char** argv) {
 		std::vector<std::uint32_t> px((size_t)s.w * s.h);
 		for (int y = 0; y < s.h; ++y)
 			for (int x = 0; x < s.w; ++x) px[(size_t)y * s.w + x] = (std::uint32_t)((x * 7 + y * 13) & 0xFF) << 24 | 0x00123456;   // rgb must be ignored
-		auto png = lumen::encodeAlphaPng(px.data(), s.w, s.h);
-		const std::string base = dir + "/" + std::to_string(s.w) + "x" + std::to_string(s.h);
-		std::ofstream(base + ".png", std::ios::binary).write((const char*)png.data(), (std::streamsize)png.size());
 		std::vector<std::uint8_t> a(px.size());
 		for (size_t i = 0; i < px.size(); ++i) a[i] = (std::uint8_t)(px[i] >> 24);
-		std::ofstream(base + ".alpha", std::ios::binary).write((const char*)a.data(), (std::streamsize)a.size());
+		for (int fmt = lumen::PNG_RGBA; fmt <= lumen::PNG_PALETTE; ++fmt) {
+			auto png = fmt == lumen::PNG_RGBA ? lumen::encodeAlphaPng(px.data(), s.w, s.h)
+				: lumen::encodeAlphaPng8(a.data(), s.w, s.h, s.w, fmt);
+			const std::string base = dir + "/" + std::to_string(s.w) + "x" + std::to_string(s.h) + "f" + std::to_string(fmt);
+			std::ofstream(base + ".png", std::ios::binary).write((const char*)png.data(), (std::streamsize)png.size());
+			std::ofstream(base + ".alpha", std::ios::binary).write((const char*)a.data(), (std::streamsize)a.size());
+		}
 	}
 	return 0;
 }

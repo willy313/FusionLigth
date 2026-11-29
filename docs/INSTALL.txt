@@ -22,8 +22,9 @@ How it works in one minute
 * Shadows: a light is only blocked by obstacles on its own "shadow layer" (a Fusion layer number).
     - "Make object cast shadows": choose any object (active objects, quick backdrops that appear in the
       event editor). Fusion runs the action once for every instance. It follows the object when it moves.
-    - "Add obstacle rectangle": a fixed rectangle in frame pixels. Use this for true backdrop objects, which
-      Lumen cannot read yet.
+    - Backdrops: with the "Backdrop obstacles" property ticked (default), every backdrop whose obstacle type is
+      Obstacle or Platform casts shadows for all lights. "Set backdrop shadows" narrows that down.
+    - "Add obstacle rectangle": a fixed rectangle in frame pixels.
 * "Create light on object" makes a light that follows an object and disappears with it. It runs once for every
   instance of the object you pick, so give it -1 as the light ID.
 
@@ -62,26 +63,49 @@ This only matters for method 2; method 3 (below) should not need it.
 Shadows
 -------
   * "Make object cast shadows" works for objects that appear in the event editor. For ACTIVE objects the shadow follows the
-    object's transparency (a diamond casts a diamond-shaped shadow). Lumen asks Fusion for the collision mask of the
-    object's current image and marks the covered 4x4 pixel cells. It follows moving objects, animations and scaling.
-    It uses the plain bounding box instead for rotated or mirrored objects, objects that are not Active objects, and images
-    that are completely solid or completely transparent.
+    object's transparency (a diamond casts a diamond-shaped shadow, a circle a round one). Lumen reads the object's current
+    image straight from Fusion's image bank: its alpha channel if it has one, otherwise Fusion's own collision mask of the
+    image. It marks the covered 4x4 pixel cells and follows moving objects, animations and scaling. It uses the plain
+    bounding box for rotated or mirrored objects, objects that are not Active objects, and images that are completely solid
+    or completely transparent. Any pixel that is not fully transparent casts a shadow.
   * "Set shadow shape mode": 1 = follow transparency (default), 0 = bounding box (a little cheaper).
-  * Backdrops (Insert > Backdrop) CANNOT cast shadows: Fusion does not give an extension any access to them. Options:
-      - use a QUICK BACKDROP object instead (Insert > Quick Backdrop): it appears in the event editor, so
-        "Make object cast shadows" works (bounding box), or
-      - change the backdrop into an Active object, or
-      - "Add obstacle rectangle" with the backdrop's position and size.
+  * Backdrops (Insert > Backdrop) cast shadows when their obstacle type is Obstacle or Platform and the "Backdrop
+    obstacles" property is ticked. Lumen reads them from Fusion's background collision mask, the same data Fusion uses
+    for "test position against backdrops", 4x4 pixel cells exact. By default backdrops of every Fusion layer block the
+    lights of every shadow layer.
+      - "Set backdrop shadows": on/off, which Fusion layer (0 = all), which shadow layer's lights they block (0 = all),
+        and whether Platform backdrops count.
+      - Unless the frame has "Total collision mask" ticked (Frame properties), Fusion only keeps the collision mask around
+        the window, so Lumen reads backdrops as they come into view. A light that is itself off screen therefore does not
+        see off-screen backdrops. Tick "Total collision mask" if that matters.
+      - Backdrops added or removed while the frame runs ("Add backdrop", "Paste into background"): use
+        "Read backdrops again".
   * Radius is in pixels. A radius of 100 to 400 is typical; very large radii are clipped to what is on screen, but
     large lights are still slower than small ones.
 
-Shadow shapes use Fusion's image bank and mask generator, which could not be tested without Fusion. If the application
-crashes while a shape is first used, Lumen remembers it ("shape tried" without "shape ok" in %TEMP%\Lumen-method.txt) and
-uses bounding boxes from then on. DebugInfo$( shows "shadow shape mode M state S masks N" (state 1 = in use, 2 = confirmed,
-3 = switched off after a crash).
-If a shaped shadow looks MIRRORED left-right or INVERTED (the object's solid part is see-through and the empty part casts
-a shadow), the layout of Fusion's 1-bit masks is different from the assumed one: use "Debug: shadow mask bit layout" with
-bit order 1 and/or invert 1 and tell me which setting fixed it.
+Shadow shapes read Fusion's image bank, which could not be tested without Fusion. If the application crashes while a shape
+is first used, Lumen remembers it ("shape tried" without "shape ok" in %TEMP%\Lumen-method.txt) and uses bounding boxes from
+then on. DebugInfo$( shows "shadow shape mode M state S masks N (alpha A, mask K, box B)": state 1 = in use, 2 = confirmed,
+3 = switched off after a crash; A, K and B count the images read from the alpha channel, from the collision mask, and the
+ones that fell back to the box.
+If a shaped shadow of an image WITHOUT an alpha channel looks MIRRORED in 16 pixel strips or INVERTED (the solid part is
+see-through and the empty part casts a shadow), the layout of Fusion's 1-bit masks differs from the assumed one: use
+"Debug: shadow mask bit layout" with bit order 1 and/or invert 1 and tell me which setting fixed it.
+"Debug: shadow shape source" forces one source (1 = alpha channel, 2 = collision mask) for comparing.
+
+Speed
+-----
+  * DebugInfo$( reports, for the last lightmap update: how many textures were uploaded, how many tiles changed, and the
+    time spent encoding, writing and loading them ("encode / write / load ms").
+  * The lightmap is cut into texture tiles of 128 x 128 lightmap pixels. When only part of the picture changes (a small
+    moving light) or the camera scrolls, only the affected or newly visible tiles are uploaded. When most of it changes
+    (a big new light, an ambient change) one texture is uploaded for the whole lightmap. "Set texture tile size 0" turns
+    tiles off (always one texture), for comparing.
+  * "Set maximum lightmap updates per second" caps uploads when many lights move every frame (0 = no limit).
+  * "Debug: texture format" 1 (grey + alpha) or 2 (palette) makes the PNG files 2 or 4 times smaller. They are standard
+    PNG formats, but not yet confirmed in Fusion: if the darkness looks wrong (solid black, or no smooth edges) go back
+    to 0.
+  * The "Pixel size" property (or "Set lightmap pixel size") is the biggest lever: 4 has a quarter of the pixels of 2.
 
 If the application crashes without any message
 ----------------------------------------------
@@ -113,8 +137,9 @@ What to report back
 -------------------
  * It works / it crashes / it is not visible. For a crash, the exact text of the error box.
  * The text of  Lumen.DebugInfo$(  shown in a String object (timings and counts).
- * Does the shadow of an Active object have the object's shape (for example a diamond)? Is it mirrored or inverted?
- * Does a Quick Backdrop cast a shadow with "Make object cast shadows"?
+ * Does the shadow of an Active object have the object's shape (diamond, circle)? Is it mirrored or inverted?
+ * Do backdrops with obstacle type Obstacle cast shadows? The "backdrops ..." part of DebugInfo$( (status, cells found).
+ * The "textures ..." part of DebugInfo$( after clicking a few lights, while a light moves, and while scrolling.
  * Try the "Pixel size" property (1, 2, 4) or the action "Set lightmap pixel size". 1 is sharpest; larger values
    are faster and are smoothed when stretched.
  * If the picture looks wrong (all black, or a tint), try "Debug: render options" with smooth edges 1, copy-alpha 0,
