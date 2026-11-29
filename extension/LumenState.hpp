@@ -19,6 +19,9 @@ struct LumenState {
 	bool backdropPlatforms = true;   // platform backdrops cast shadows too
 	long backdropBudget = 20000;     // collision tests per tick at most
 	std::string backdropStatus = "waiting";
+	int backdropMeaning = 0;         // what TRUE from Fusion's mask test means: 0 = detect, 1 = obstacle, 2 = free
+	int bdTrueMeans = 0;             // in use: 1 = obstacle, -1 = free (detected), -2 = free (assumed), 0 = not decided
+	std::string bdMeaningNote = "not decided";
 	lumen::BackdropScanner scanner;
 	bool maskDirty = true;           // lightmap changed; rewrite the alpha surface before drawing
 	bool forceRedraw = true;
@@ -41,8 +44,9 @@ struct LumenState {
 	bool maskInvert = false;           // true = a set bit means transparent
 	int shapeVersion = 0;              // bumped when the layout options change, so casters are stamped again
 	int shapeMasks = 0;                // number of distinct image masks built
-	int shapeSource = 0;               // 0 = alpha plane, else collision mask; 1 = alpha plane only; 2 = collision mask only
-	int shapeFrom[3] = { 0, 0, 0 };    // silhouettes found by source: [0] none (box), [1] alpha plane, [2] collision mask
+	int shapeSource = 0;               // 0 = memory copy + collision mask, 1 = memory copy + alpha plane, 2 = bank image's own mask
+	int shapeFrom[4] = { 0, 0, 0, 0 }; // images by source: [0] box, [1] copy alpha, [2] copy mask, [3] bank mask
+	std::string shapeLast = "none";    // what the last image read looked like (DebugInfo)
 	std::map<int, std::shared_ptr<const lumen::PixelMask>> maskCache;   // by image bank ID; null = use the box
 	int levels = 16;                 // rectangles method: number of darkness steps (fewer = fewer blits)
 	int runCount = 0;                // rectangles strategy: number of blits per draw

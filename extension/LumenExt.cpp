@@ -415,15 +415,42 @@ static bool objPos(Extension& e, long fixed, float& x, float& y) {
 	return true;
 }
 
-// The silhouette of an image, read straight from Fusion's image bank.
+// The silhouette of an image, read from Fusion's image bank.
 // DarkEdif's Surface::CreateFromImageBankID cannot be used: it copies the image into a surface whose alpha plane it has
 // filled opaque and blits without copying alpha, so the transparency is gone before any mask is made; and its CollisionMask
-// getters are swapped (get_width() returns the height, get_height() the byte size). So the bank image is locked directly
-// (LockImageSurface, the call CreateFromImageBankID itself uses) and read in one of two ways:
-//  1. its alpha plane (LockAlpha / GetAlphaPitch), when it has one and is a memory surface: exact, no layout guessing
-//  2. otherwise Fusion's own collision mask of the image (cSurface::CreateMask, the sMask header Fusion defines followed by
-//     rows of mkWidthBytes bytes). The bit order is the documented guess; DebugShadowMask flips it if shapes look wrong.
-// Null result = "use the box" (no image, empty or completely opaque, or anything unexpected).
+// getters are swapped (get_width() returns the height, get_height() the byte size).
+// In Direct3D modes the bank image is a texture, and its own CreateMask gave a near-empty mask (first Fusion run: "mask 1"
+// but no shadow at all). So the locked bank image is first copied into a memory surface Lumen owns, with its alpha copied
+// (BLTF_COPYALPHA) or, for images without alpha, its transparent colour set; then Fusion's CreateMask runs on that copy,
+// the same call DarkEdif makes on its memory surfaces. Sources (DebugShadowSource): 0 = copy + collision mask (default),
+// 1 = copy + alpha plane (LockAlpha), 2 = the bank image's own collision mask.
+// Null result = "use the box" (no image, empty, completely opaque, under 1% opaque, or anything unexpected).
+#ifdef FUSION_INTERNAL_ACCESS
+static bool copyToMemory(cSurface& bank, cSurface& mem, bool alpha) {
+	cSurface* proto = nullptr;
+	if (!GetSurfacePrototype(&proto, 24, (int)SurfaceType::Memory, (int)SurfaceDriver::Bitmap) || !proto) return false;
+	mem.Create(bank.GetWidth(), bank.GetHeight(), proto);
+	if (!mem.IsValid()) return false;
+	if (alpha) mem.CreateAlpha();                         // starts fully transparent; the blit copies the image's alpha in
+	else mem.SetTransparentColor(bank.GetTransparentColor());
+	return bank.Blit(mem, 0, 0, BMODE_OPAQUE, BOP_COPY, 0, alpha ? (ULONG)WinSurf_BlitOptions::CopyAlpha : 0UL) != FALSE;
+}
+
+static std::shared_ptr<const lumen::PixelMask> readCollisionMask(cSurface& surf, LumenState& S, std::string& info) {
+	const ULONG n = surf.CreateMask(nullptr, 0);          // first call: the size in bytes
+	if (n <= sizeof(sMask) || n >= (64u << 20)) { info += " mask size " + std::to_string((unsigned long)n); return nullptr; }
+	std::vector<std::uint32_t> buf(n / 4 + 16, 0);
+	sMask* m = reinterpret_cast<sMask*>(buf.data());
+	if (surf.CreateMask(m, 0) != n) { info += " mask failed"; return nullptr; }
+	const int mw = m->mkWidth, mh = m->mkHeight;
+	int stride = (int)m->mkWidthBytes;
+	if (mw > 0 && stride < (mw + 7) / 8 && stride * 2 >= (mw + 15) / 16 * 2) stride *= 2;   // a count of 16-bit words
+	const std::uint8_t* bits = reinterpret_cast<const std::uint8_t*>(m) + sizeof(sMask);
+	info += " mask " + std::to_string(mw) + "x" + std::to_string(mh) + " stride " + std::to_string(stride);
+	return lumen::maskFromBits(bits, (size_t)n - sizeof(sMask), mw, mh, stride, S.maskLsbFirst, S.maskInvert);
+}
+#endif
+
 static std::shared_ptr<const lumen::PixelMask> maskForImage(Extension& e, LumenState& S, int imageId) {
 	auto it = S.maskCache.find(imageId);
 	if (it != S.maskCache.end()) return it->second;
@@ -431,45 +458,36 @@ static std::shared_ptr<const lumen::PixelMask> maskForImage(Extension& e, LumenS
 	const bool logIt = logged < 6;
 	if (logIt) { ++logged; crumb("shape: image " + std::to_string(imageId) + ": lock image bank"); }
 	std::shared_ptr<const lumen::PixelMask> result;
-	int source = 0;                                       // 0 box, 1 alpha plane, 2 collision mask
+	int source = 0;                                       // 0 box, 1 copy + alpha plane, 2 copy + mask, 3 bank's own mask
+	std::string info = "img " + std::to_string(imageId);
 #ifdef FUSION_INTERNAL_ACCESS
 	cSurface bank;
 	if (LockImageSurface(e.rhPtr->rhIdAppli, (ULONG)imageId, bank, (int)LockImageSurfaceMode::ReadBlitOnly)) {
 		const int w = bank.GetWidth(), h = bank.GetHeight(), type = bank.GetType();
-		const bool memory = type >= 0 && type <= (int)SurfaceType::Memory_PermanentDeviceContext;
 		const bool hasAlpha = bank.HasAlpha() != FALSE;
-		if (logIt) crumb("shape: locked " + std::to_string(w) + "x" + std::to_string(h) + " type " + std::to_string(type) + " alpha " + (hasAlpha ? "1" : "0"));
+		info += " " + std::to_string(w) + "x" + std::to_string(h) + " type " + std::to_string(type) + " alpha " + (hasAlpha ? "1" : "0");
 		bool read = false;
-		if (S.shapeSource != 2 && hasAlpha && memory && w > 0 && h > 0) {
-			std::uint8_t* a = bank.LockAlpha();
-			if (a) {
-				result = lumen::maskFromAlpha(a, bank.GetAlphaPitch(), w, h, 1);
-				bank.UnlockAlpha();
-				read = true; source = 1;
-				if (logIt) crumb(std::string("shape: alpha plane read, ") + (result ? "silhouette" : "empty or opaque: box"));
-			}
-		}
-		if (!read && S.shapeSource != 1) {
-			const ULONG n = bank.CreateMask(nullptr, 0);   // first call: the size in bytes
-			if (logIt) crumb("shape: collision mask needs " + std::to_string((unsigned long)n) + " bytes");
-			if (n > sizeof(sMask) && n < (64u << 20)) {
-				std::vector<std::uint32_t> buf(n / 4 + 16, 0);
-				sMask* m = reinterpret_cast<sMask*>(buf.data());
-				if (bank.CreateMask(m, 0) == n) {
-					const int mw = m->mkWidth, mh = m->mkHeight;
-					int stride = (int)m->mkWidthBytes;
-					if (mw > 0 && stride < (mw + 7) / 8 && stride * 2 >= (mw + 15) / 16 * 2) stride *= 2;   // a count of 16-bit words
-					const std::uint8_t* bits = reinterpret_cast<const std::uint8_t*>(m) + sizeof(sMask);
-					result = lumen::maskFromBits(bits, (size_t)n - sizeof(sMask), mw, mh, stride, S.maskLsbFirst, S.maskInvert);
-					read = true; source = 2;
-					if (logIt) crumb("shape: mask " + std::to_string(mw) + "x" + std::to_string(mh) + " stride " + std::to_string(stride) + (result ? ": silhouette" : ": empty, opaque or invalid: box"));
+		if (S.shapeSource != 2 && w > 0 && h > 0 && w <= 8192 && h <= 8192) {
+			cSurface mem;
+			if (copyToMemory(bank, mem, hasAlpha)) {
+				if (S.shapeSource == 1 && hasAlpha) {
+					std::uint8_t* a = mem.LockAlpha();
+					if (a) { result = lumen::maskFromAlpha(a, mem.GetAlphaPitch(), w, h, 1); mem.UnlockAlpha(); read = true; source = 1; info += " via copy alpha"; }
 				}
-			}
+				if (!read) { info += " via copy"; result = readCollisionMask(mem, S, info); read = true; source = 2; }
+			} else info += " copy failed";
 		}
+		if (!read) { info += " via bank"; result = readCollisionMask(bank, S, info); source = 3; }
 		UnlockImageSurface(bank);
-	} else if (logIt) crumb("shape: LockImageSurface failed");
+	} else info += " LockImageSurface failed";
 #endif
-	if (result) ++S.shapeFrom[source]; else ++S.shapeFrom[0];
+	if (result) {
+		size_t n = 0; for (std::uint8_t v : result->opaque) n += v;
+		info += " opaque " + std::to_string(n) + "/" + std::to_string(result->opaque.size());
+	} else info += " -> box";
+	if (logIt) crumb("shape: " + info);
+	S.shapeLast = info;
+	++S.shapeFrom[result ? source : 0];
 	S.maskCache[imageId] = result;
 	S.shapeExtracted = true;
 	++S.shapeMasks;
@@ -521,21 +539,43 @@ static void scanBackdrops(Extension& e, LumenState& S, const lumen::View& v) {
 		S.engine.clearBackdrops();
 		S.scanner.reset(S.frameW, S.frameH, S.engine.grid().cell());
 		S.backdropReset = false;
+		S.bdTrueMeans = S.backdropMeaning == 1 ? 1 : S.backdropMeaning == 2 ? -1 : 0;
 	}
 #ifdef FUSION_INTERNAL_ACCESS
 	auto test = e.rhPtr->rh4.rh4ColMaskTestRect;
 	if (!test) { S.backdropStatus = "no mask test routine"; return; }
+	HeaderObject* ho = e.rdPtr->get_rHo();
+	const int layer = S.backdropFusionLayer;
 	const bool total = (e.rhPtr->rhFrame->hdr.Flags & LEF_TOTALCOLMASK) != 0;
-	S.scanner.request(total ? lumen::IRect{ 0, 0, S.frameW, S.frameH } : lumen::IRect{ v.camX, v.camY, v.camX + v.width, v.camY + v.height });
+	const lumen::IRect win{ (std::max)(0, v.camX), (std::max)(0, v.camY), (std::min)(S.frameW, v.camX + v.width), (std::min)(S.frameH, v.camY + v.height) };
+	if ((S.bdTrueMeans == 0 || S.bdTrueMeans == -2) && S.backdropMeaning == 0 && !win.empty() && S.scanner.tilesDone() == 0) {
+		// What does TRUE mean? The SDK header does not say, and the first Fusion run showed TRUE for FREE space (nearly every
+		// empty cell came out solid). Rectangle answers are monotonic, which tells the two apart: with "TRUE = obstacle" a
+		// window that answers TRUE can contain points that answer FALSE, never the other way round; with "TRUE = free" a
+		// window that answers FALSE can contain points that answer TRUE. A uniform window decides nothing; then the observed
+		// meaning (TRUE = free) is assumed and checked again at the next reset.
+		const bool wAns = test(ho, win.l, win.t, win.r - win.l, win.b - win.t, layer, 0) != FALSE;
+		bool anyT = false, anyF = false;
+		for (int j = 0; j < 16; ++j)
+			for (int i = 0; i < 24; ++i) {
+				const int x = win.l + (int)((win.r - win.l - 2) * (i + 0.5) / 24), y = win.t + (int)((win.b - win.t - 2) * (j + 0.5) / 16);
+				if (test(ho, x, y, 2, 2, layer, 0)) anyT = true; else anyF = true;
+			}
+		if (wAns && anyF) { S.bdTrueMeans = 1; S.bdMeaningNote = "TRUE = obstacle (detected)"; }
+		else if (!wAns && anyT) { S.bdTrueMeans = -1; S.bdMeaningNote = "TRUE = free (detected)"; }
+		else { S.bdTrueMeans = -2; S.bdMeaningNote = "TRUE = free (assumed)"; }
+		crumb("backdrops: window answers " + std::string(wAns ? "TRUE" : "FALSE") + ", points " + (anyT ? "some TRUE " : "") + (anyF ? "some FALSE" : "") + ": " + S.bdMeaningNote);
+	} else if (S.backdropMeaning == 1) S.bdMeaningNote = "TRUE = obstacle (set)";
+	else if (S.backdropMeaning == 2) S.bdMeaningNote = "TRUE = free (set)";
+	S.scanner.request(total ? lumen::IRect{ 0, 0, S.frameW, S.frameH } : win);
 	if (S.scanner.idle()) return;
 	static int logged = 0;
 	if (logged < 2) { ++logged; crumb("backdrops: scanning, " + std::to_string(S.scanner.tilesQueued()) + " tiles queued, total mask " + (total ? "1" : "0")); }
-	HeaderObject* ho = e.rdPtr->get_rHo();
-	const int layer = S.backdropFusionLayer;
+	const bool trueIsObstacle = S.bdTrueMeans > 0;
 	const bool platforms = S.backdropPlatforms;
 	S.scanner.step(S.engine, [&](int x, int y, int w, int h) {
-		if (test(ho, x, y, w, h, layer, 0)) return true;
-		return platforms && test(ho, x, y, w, h, layer, 1) != FALSE;
+		auto obstacle = [&](int plane) { return (test(ho, x, y, w, h, layer, plane) != FALSE) == trueIsObstacle; };
+		return obstacle(0) || (platforms && obstacle(1));
 	}, S.backdropBudget);
 	S.backdropStatus = S.scanner.idle() ? "ok" : "scanning";
 	if (logged < 3 && S.scanner.idle()) { ++logged; crumb("backdrops: done, cells " + std::to_string(S.scanner.cellsFound()) + ", tests " + std::to_string(S.scanner.tests())); }
@@ -747,7 +787,10 @@ void Extension::CreateLight(int p0, float p1, float p2, float p3, float p4, int 
 	l.layer = lyr(p5);
 	if (!S.engine.setLight(l)) { S.lastError = "Light limit reached"; return; }
 	S.lastLightId = id;
-	if (isNew) Runtime.GenerateEvent(0);           // condition 0: On light created
+	// Condition 0, On light created, is queued to run after the current event's actions. Generating it here (GenerateEvent)
+	// re-enters the event loop from inside an action, which DarkEdif calls unintended use; it crashed the runtime at random
+	// when lights were created at Start of Frame (reported in pull request 1).
+	if (isNew) Runtime.PushEvent(0);
 }
 
 void Extension::DeleteLight(int p0) { if (!lx->engine.removeLight(p0)) fail(*lx, "Delete: no such light", p0); }
@@ -842,6 +885,11 @@ void Extension::SetTextureFormat(int p0) {
 
 void Extension::SetMaxTextureUpdates(int p0) { lx->maxUploadsPerSec = (std::max)(0, p0); }
 
+void Extension::DebugBackdropMeaning(int p0) {
+	lx->backdropMeaning = (p0 >= 0 && p0 <= 2) ? p0 : 0;
+	lx->backdropReset = true;
+}
+
 void Extension::DebugShadowSource(int p0) {
 	lx->shapeSource = (p0 >= 0 && p0 <= 2) ? p0 : 0;
 	lx->maskCache.clear();
@@ -873,23 +921,23 @@ const TCHAR* Extension::DebugInfo() {
 	const lumen::Stats& st = S.engine.stats();
 	const LumenGfx* G = S.gfx;
 	static const char* fmtName[] = { "rgba", "grey+alpha", "palette" };
-	char b[1100];
+	char b[1600];
 	std::snprintf(b, sizeof b,
 		"lights %d (visible %d, rebuilt %d), rays %ld, composes %d, lightmap %dx%d at pixel size %d, "
 		"window %dx%d, handle %.2f ms, mask write %.2f ms, method %s%s (blits %d, levels %d), transparent %d, copyalpha %d, smooth %d, "
-		"shadow shape mode %d state %d masks %d (alpha %d, mask %d, box %d), "
+		"shadow shape mode %d state %d masks %d (copy alpha %d, copy mask %d, bank mask %d, box %d), last [%s], "
 		"textures %s tile %d format %s: last update %d uploads (%d of %d tiles changed), encode %.2f write %.2f load %.2f ms, "
 		"uploads %ld skipped %ld deferred %ld, "
-		"backdrops %s (%s): tiles %d queued %d, cells %ld, tests %ld",
+		"backdrops %s (%s, %s): tiles %d queued %d, cells %ld, tests %ld",
 		st.lightsTotal, st.lightsVisible, st.lightsRecomputed, st.raysCast, st.composes,
 		S.engine.mapWidth(), S.engine.mapHeight(), S.engine.settings().divisor,
 		S.winW, S.winH, S.lastRenderMs, S.lastMaskMs, methodName(S.strategy), S.strategyConfirmed ? " (confirmed)" : "",
 		S.runCount, S.levels, optTransparent(S) ? 1 : 0, optCopyAlpha(S) ? 1 : 0, optSmooth(S) ? 1 : 0,
-		S.shapeMode, S.shapeState, S.shapeMasks, S.shapeFrom[1], S.shapeFrom[2], S.shapeFrom[0],
+		S.shapeMode, S.shapeState, S.shapeMasks, S.shapeFrom[1], S.shapeFrom[2], S.shapeFrom[3], S.shapeFrom[0], S.shapeLast.c_str(),
 		(G && !G->fullMode && S.tileSize > 0) ? "tiles" : "full", S.tileSize, fmtName[S.pngFormat],
 		S.lastUploads, S.lastTilesChanged, S.tilesTotal, S.encodeMs, S.writeMs, S.loadMs,
 		S.uploads, S.uploadsSkipped, S.uploadsDeferred,
-		S.backdropObstacles ? "on" : "off", S.backdropStatus.c_str(), S.scanner.tilesDone(), S.scanner.tilesQueued(),
+		S.backdropObstacles ? "on" : "off", S.backdropStatus.c_str(), S.bdMeaningNote.c_str(), S.scanner.tilesDone(), S.scanner.tilesQueued(),
 		S.scanner.cellsFound(), S.scanner.tests());
 	return text(S, b);
 }

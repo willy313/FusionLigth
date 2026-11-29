@@ -63,9 +63,9 @@ This only matters for method 2; method 3 (below) should not need it.
 Shadows
 -------
   * "Make object cast shadows" works for objects that appear in the event editor. For ACTIVE objects the shadow follows the
-    object's transparency (a diamond casts a diamond-shaped shadow, a circle a round one). Lumen reads the object's current
-    image straight from Fusion's image bank: its alpha channel if it has one, otherwise Fusion's own collision mask of the
-    image. It marks the covered 4x4 pixel cells and follows moving objects, animations and scaling. It uses the plain
+    object's transparency (a diamond casts a diamond-shaped shadow, a circle a round one). Lumen copies the object's current
+    image from Fusion's image bank into a memory surface (alpha channel or transparent colour included) and asks Fusion
+    for that copy's collision mask. It marks the covered 4x4 pixel cells and follows moving objects, animations and scaling. It uses the plain
     bounding box for rotated or mirrored objects, objects that are not Active objects, and images that are completely solid
     or completely transparent. Any pixel that is not fully transparent casts a shadow.
   * "Set shadow shape mode": 1 = follow transparency (default), 0 = bounding box (a little cheaper).
@@ -85,13 +85,18 @@ Shadows
 
 Shadow shapes read Fusion's image bank, which could not be tested without Fusion. If the application crashes while a shape
 is first used, Lumen remembers it ("shape tried" without "shape ok" in %TEMP%\Lumen-method.txt) and uses bounding boxes from
-then on. DebugInfo$( shows "shadow shape mode M state S masks N (alpha A, mask K, box B)": state 1 = in use, 2 = confirmed,
-3 = switched off after a crash; A, K and B count the images read from the alpha channel, from the collision mask, and the
-ones that fell back to the box.
+then on. DebugInfo$( shows "shadow shape mode M state S masks N (copy alpha A, copy mask K, bank mask J, box B), last [...]":
+state 1 = in use, 2 = confirmed, 3 = switched off after a crash; the counts say how each image was read, and "last [...]"
+describes the last image (size, surface type, alpha, mask size, opaque pixels). A mask under 1% opaque counts as a failed
+read and the bounding box is used, so an object never casts no shadow at all.
 If a shaped shadow of an image WITHOUT an alpha channel looks MIRRORED in 16 pixel strips or INVERTED (the solid part is
 see-through and the empty part casts a shadow), the layout of Fusion's 1-bit masks differs from the assumed one: use
 "Debug: shadow mask bit layout" with bit order 1 and/or invert 1 and tell me which setting fixed it.
-"Debug: shadow shape source" forces one source (1 = alpha channel, 2 = collision mask) for comparing.
+"Debug: shadow shape source" picks how images are read, for comparing: 0 = memory copy + collision mask (default),
+1 = memory copy + alpha channel, 2 = the image bank's own collision mask (near-empty for textures in Direct3D modes).
+Backdrop test: Fusion's backdrop test answered TRUE for free space on the first real run, not for obstacles. Lumen now
+works out which way round it is when it starts reading ("TRUE = free (detected)" in DebugInfo$(). If backdrop shadows
+look inverted or boxy, "Debug: backdrop test meaning" 1 or 2 forces it.
 
 Speed
 -----

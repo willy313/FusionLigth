@@ -241,9 +241,14 @@ def main():
                         "\t// Lumen: nothing is drawn in the editor; Fusion shows the extension icon.\n", t, count=1)
         if not n:   # other template versions: at least remove the #error line
             t2, n = re.subn(r"^[ \t]*#\s*error\s+Add your drawing tech here[^\n]*\n?", "", t, flags=re.M)
-        if n:
-            write(et, t2)
         print("Edittime.cpp: removed %d '#error' line(s)" % n)
+        # No DarkEdif SDK update checker: Lumen is not in DarkEdif's version database, so the editor showed
+        # "Extension "Lumen" not added to DarkEdif version database" at every start. FusionSDK.props sets
+        # USE_DARKEDIF_UPDATE_CHECKER=0 when this call is absent from Edittime.cpp (the template says to delete it).
+        t2, u = re.subn(r"(?m)^[ \t]*(?:DarkEdif::)?SDKUpdater::RunUpdateNotifs\s*\([^\n]*\n", "", t2)
+        if n or u:
+            write(et, t2)
+        print("Edittime.cpp: removed %d SDK update check call(s)" % u)
 
     # 4d. FusionSDKConfig.ini lives in the SDK root (not the project folder); same content as a known-good build.
     write(os.path.join(a.sdk, "FusionSDKConfig.ini"),

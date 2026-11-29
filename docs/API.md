@@ -98,8 +98,10 @@ Object parameters make Fusion run the action once for every selected instance of
   - Integer: Format (0 = RGBA, 1 = grey + alpha, 2 = palette)
 - **Set maximum lightmap updates per second**: Set maximum lightmap updates to <Updates per second> per second (0 = no limit)
   - Integer: Updates per second (0 = no limit)
-- **Debug: shadow shape source**: Debug: read shadow shapes from <Source> (0 = automatic, 1 = alpha plane only, 2 = collision mask only)
-  - Integer: Source (0 = automatic, 1 = alpha plane, 2 = collision mask)
+- **Debug: shadow shape source**: Debug: read shadow shapes from <Source> (0 = copy + collision mask, 1 = copy + alpha plane, 2 = image bank's own mask)
+  - Integer: Source (0 = copy + collision mask, 1 = copy + alpha plane, 2 = image bank's own mask)
+- **Debug: backdrop test meaning**: Debug: Fusion's backdrop test answers TRUE for <Meaning> (0 = detect, 1 = obstacle, 2 = free space)
+  - Integer: Meaning (0 = detect, 1 = obstacle, 2 = free space)
 
 ## Conditions
 

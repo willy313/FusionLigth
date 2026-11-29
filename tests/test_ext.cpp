@@ -15,7 +15,7 @@
 
 namespace DarkEdif { std::vector<Blit> g_blits; int g_negViolations = 0; bool g_blitWhileLocked = false; int g_pngLoads = 0; std::wstring g_lastPngPath;
 	bool g_failPngLoad = false; const Surface* g_lastBlitSource = nullptr; }
-std::map<int, MockBankImage> g_bank; int g_bankLocks = 0, g_bankOpen = 0, g_alphaOpen = 0, g_maskCalls = 0;
+std::map<int, MockBankImage> g_bank; int g_bankLocks = 0, g_bankOpen = 0, g_alphaOpen = 0, g_maskCalls = 0, g_copies = 0;
 bool g_maskLsbFirst = false, g_maskInverted = false;
 using DarkEdif::g_blits;
 using DarkEdif::BlitOperation;
@@ -50,12 +50,14 @@ struct MockBd { int l, t, r, b, layer, plane; };
 static std::vector<MockBd> g_backdrops;
 static int g_maskL = 0, g_maskT = 0, g_maskR = 640, g_maskB = 480, g_colMaskOutside = 0;
 static long g_colMaskCalls = 0;
+static bool g_colMaskFree = false;    // true: answers TRUE when the rectangle is free (what Fusion did on the first real run)
 static BOOL mockColMask(HeaderObject*, int x, int y, int sx, int sy, int layer, int plan) {
 	++g_colMaskCalls;
 	if (x < g_maskL || y < g_maskT || x + sx > g_maskR || y + sy > g_maskB) { ++g_colMaskOutside; return FALSE; }
+	bool hit = false;
 	for (auto& b : g_backdrops)
-		if ((layer < 0 || layer == b.layer) && plan == b.plane && x < b.r && b.l < x + sx && y < b.b && b.t < y + sy) return TRUE;
-	return FALSE;
+		if ((layer < 0 || layer == b.layer) && plan == b.plane && x < b.r && b.l < x + sx && y < b.b && b.t < y + sy) hit = true;
+	return hit != g_colMaskFree;
 }
 
 static RunObject makeActive(int fixed, int x, int y, int w, int h, int image) {
@@ -80,6 +82,7 @@ int main() {
 	e.SetAmbient(0.0f);
 	e.CreateLight(1, 200, 150, 100, 1.0f, 1);
 	CHECK(e.Runtime.events == 1 && e.LastLightID() == 1 && e.LightCount() == 1);
+	CHECK(e.Runtime.generated == 0);                           // queued, never generated from inside the action
 	e.CreateLight(1, 210, 150, 100, 1.0f, 1);                 // update: no second event
 	CHECK(e.Runtime.events == 1 && e.LightX(1) == 210.0f);
 	e.CreateLight(-1, 400, 300, 60, 0.5f, 1);                  // auto id
@@ -294,7 +297,7 @@ int main() {
 		CHECK(!g.solid(0, 291 / 4, 191 / 4) && !g.solid(0, 309 / 4, 209 / 4)); // corners of the bounding box are see-through
 		CHECK(g.solid(0, 300 / 4, 192 / 4) && g.solid(0, 292 / 4, 200 / 4));   // the diamond's tips
 		CHECK(g_bankLocks == loads0 + 1 && x.lx->shapeState == 1);
-		CHECK(g_maskCalls == maskCalls0 && x.lx->shapeFrom[1] == 1);         // the alpha plane was enough: no collision mask
+		CHECK(g_maskCalls == maskCalls0 + 1 && x.lx->shapeFrom[2] == 1);     // copied to a memory surface, then its collision mask
 		CHECK(g_bankOpen == 0 && g_alphaOpen == 0);                            // bank image and alpha plane unlocked again
 		x.LumenHandle(); x.LumenHandle();
 		CHECK(g_bankLocks == loads0 + 1);                       // the mask is cached per image
@@ -340,7 +343,7 @@ int main() {
 		(void)lowerLeft;
 		auto isTriangleOk = [&] { return g.solid(0, 493 / 4, 106 / 4) && !g.solid(0, 506 / 4, 94 / 4) && !g.solid(0, 506 / 4, 98 / 4); };
 		x.LumenHandle(); CHECK(isTriangleOk());                            // default assumption (high bit first) matches the mock
-		CHECK(x.lx->shapeFrom[2] == 1 && g_bankOpen == 0);                 // read from the collision mask, bank unlocked
+		CHECK(x.lx->shapeFrom[2] == 2 && g_bankOpen == 0);                 // colour key copied with its transparent colour, bank unlocked
 		g_maskLsbFirst = true;                                   // Fusion actually uses the low bit: the shape is mirrored...
 		x.DebugShadowMask(0, 0); x.LumenHandle();
 		CHECK(!isTriangleOk());
@@ -352,17 +355,20 @@ int main() {
 		g_maskInverted = false; x.DebugShadowMask(0, 0); x.LumenHandle();
 		CHECK(isTriangleOk() && std::wcsstr(x.DebugInfo(), L"shadow shape mode 1 state 2") != nullptr);
 
-		// a bank image that is a texture (not a memory surface) is read from its collision mask, never through LockAlpha
+		// a bank image that is a texture (Direct3D modes): its own collision mask is near-empty (first Fusion run), the memory
+		// copy gives the real silhouette
 		g_bank[7] = MockBankImage{ diamondRows(21), true, (int)SurfaceType::HWA_ManagedTexture };
 		{
-			const int alpha0 = x.lx->shapeFrom[1], mask0 = x.lx->shapeFrom[2];
+			const int f0 = x.lx->shapeFrom[0], f1 = x.lx->shapeFrom[1], f2 = x.lx->shapeFrom[2], f3 = x.lx->shapeFrom[3];
 			obj.roc.image = 7; x.LumenHandle();
-			CHECK(x.lx->shapeFrom[1] == alpha0 && x.lx->shapeFrom[2] == mask0 + 1);
-			CHECK(!g.solid(0, 291 / 4, 191 / 4) && g.solid(0, 300 / 4, 200 / 4));
-			x.DebugShadowSource(2); obj.roc.image = 5; x.LumenHandle();       // forced: collision mask even with an alpha plane
-			CHECK(x.lx->shapeFrom[2] == mask0 + 3 && x.lx->shapeFrom[1] == alpha0);   // diamond and triangle read again, both from masks
-			CHECK(!g.solid(0, 291 / 4, 191 / 4) && g.solid(0, 300 / 4, 200 / 4));
-			x.DebugShadowSource(0); x.LumenHandle();
+			CHECK(x.lx->shapeFrom[2] == f2 + 1 && !g.solid(0, 291 / 4, 191 / 4) && g.solid(0, 300 / 4, 200 / 4));
+			CHECK(std::wcsstr(x.DebugInfo(), L"last [img 7 21x21 type 7 alpha 1 via copy mask 21x21 stride 4 opaque ") != nullptr);
+			x.DebugShadowSource(2); x.LumenHandle();                          // the bank image's own mask: near-empty...
+			CHECK(x.lx->shapeFrom[0] == f0 + 1 && x.lx->shapeFrom[3] == f3 + 1);   // ...so the box is used (triangle: bank mask fine)
+			CHECK(g.solid(0, 291 / 4, 191 / 4));                               // a box shadow, never no shadow at all
+			x.DebugShadowSource(1); x.LumenHandle();                          // copy + alpha plane
+			CHECK(x.lx->shapeFrom[1] == f1 + 1 && !g.solid(0, 291 / 4, 191 / 4) && g.solid(0, 300 / 4, 200 / 4));
+			x.DebugShadowSource(0); obj.roc.image = 5; x.LumenHandle();
 			CHECK(g_bankOpen == 0 && g_alphaOpen == 0);
 		}
 
@@ -441,13 +447,31 @@ int main() {
 		CHECK(!x.lx->scanner.idle());
 		for (int i = 0; i < 400 && !x.lx->scanner.idle(); ++i) x.LumenHandle();
 		CHECK(x.lx->scanner.idle() && g.solid(Bd, 1220 / 4, 930 / 4) && g_colMaskOutside == 0);
-		CHECK(std::wcsstr(x.DebugInfo(), L"backdrops on (ok)") != nullptr);
+		CHECK(std::wcsstr(x.DebugInfo(), L"backdrops on (ok, TRUE = obstacle (detected))") != nullptr);
 		fr.hdr.Width = 2400; x.LumenHandle();                        // frame resized: grid cleared, backdrops read again
 		for (int i = 0; i < 400 && !x.lx->scanner.idle(); ++i) x.LumenHandle();
 		CHECK(g.solid(Bd, 320 / 4, 230 / 4));
 		fr.hdr.Flags = 0;
 		r.rh4.rh4ColMaskTestRect = nullptr; x.RescanBackdrops(); x.LumenHandle();   // no routine: no crash, a status instead
 		CHECK(std::wcsstr(x.DebugInfo(), L"no mask test routine") != nullptr);
+		// Fusion answering TRUE for FREE space (what the first real run showed): detected, and the same cells come out
+		r.rh4.rh4ColMaskTestRect = &mockColMask; fr.hdr.Width = 2000; g_maskR = 640; g_maskB = 480; x.lx->backdropBudget = 20000;
+		g_colMaskFree = true; x.RescanBackdrops(); x.LumenHandle();
+		CHECK(g.solid(Bd, 320 / 4, 230 / 4) && !g.solid(Bd, 345 / 4, 230 / 4) && !g.solid(Bd, 260 / 4, 230 / 4) && !g.solid(Bd, 20 / 4, 20 / 4));
+		CHECK(x.lx->scanner.cellsFound() < 1000);                     // never "everything is solid"
+		CHECK(std::wcsstr(x.DebugInfo(), L"TRUE = free (detected)") != nullptr);
+		const long cellsFree = x.lx->scanner.cellsFound();
+		g_colMaskFree = false; x.RescanBackdrops(); x.LumenHandle();
+		CHECK(x.lx->scanner.cellsFound() == cellsFree);
+		x.DebugBackdropMeaning(2); x.LumenHandle();                   // forced the wrong way round: nearly all cells solid
+		CHECK(x.lx->scanner.cellsFound() > 10000 && std::wcsstr(x.DebugInfo(), L"TRUE = free (set)") != nullptr);
+		x.DebugBackdropMeaning(0); x.LumenHandle();
+		CHECK(x.lx->scanner.cellsFound() == cellsFree);
+		// a window with no backdrops at all decides nothing: "free" is assumed, and nothing is found either way
+		r.winX = 640; r.winY = 1000; g_maskL = 640; g_maskT = 1000; g_maskR = 1280; g_maskB = 1480;
+		g_colMaskFree = true; x.RescanBackdrops(); x.LumenHandle();
+		CHECK(std::wcsstr(x.DebugInfo(), L"TRUE = free (assumed)") != nullptr && x.lx->scanner.cellsFound() == 0);
+		g_colMaskFree = false; r.winX = r.winY = 0; g_maskL = g_maskT = 0; g_maskR = 640; g_maskB = 480;
 		setenv("TMPDIR", dir1.c_str(), 1);
 	}
 	// ---- PNG textures: tiles, formats, skipped and capped updates

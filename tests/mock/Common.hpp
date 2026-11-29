@@ -54,45 +54,71 @@ struct RunHeader {
 
 // ---- Fusion's own image bank and cSurface, as declared in WindowsSurface.hpp (only the members Lumen uses).
 // Bank images are rows of 'X' (opaque) and '.' (transparent), with an alpha plane or with a transparent colour.
-struct MockBankImage { std::vector<std::string> rows; bool alpha = true; int type = 0; };
+// Behaviour copied from the first Fusion run: a bank image that is a texture (Direct3D modes) gives a near-empty collision
+// mask from its own CreateMask; a memory surface gives the right one.
+using COLORREF = std::uint32_t;
+struct MockBankImage { std::vector<std::string> rows; bool alpha = true; int type = 0; COLORREF transparent = 0xFF00FF; };
 extern std::map<int, MockBankImage> g_bank;
-extern int g_bankLocks, g_bankOpen, g_alphaOpen, g_maskCalls;
+extern int g_bankLocks, g_bankOpen, g_alphaOpen, g_maskCalls, g_copies;
 extern bool g_maskLsbFirst, g_maskInverted;                    // how the mock "Fusion" lays out its 1-bit masks
 enum class LockImageSurfaceMode : int { ReadBlitOnly, AllReadAccess, HWACompatible };
 enum class SurfaceType : int { Memory, Memory_DeviceContext, Memory_PermanentDeviceContext, DirectDraw_SystemMemory, HWA_Screen,
 	HWA_RenderTargetTexture, HWA_UnmanagedTexture, HWA_ManagedTexture };
+enum class SurfaceDriver : int { DIB, WinGDI, DirectDraw, Bitmap };
+enum BlitMode { BMODE_OPAQUE, BMODE_TRANSP, BMODE_MAX };
+enum BlitOp { BOP_COPY, BOP_BLEND };
+enum class WinSurf_BlitOptions : ULONG { None = 0, AntiAliasing = 1, CopyAlpha = 2 };
 struct sMask {                       // header of a Fusion collision mask; rows of mkWidthBytes bytes follow it
 	int mkSize; int mkWidth; int mkHeight; std::uint32_t mkWidthBytes; int mkXSpot; int mkYSpot; std::uint32_t mkFlags; RECT mkRect;
 };
 class cSurface {
 public:
-	const MockBankImage* img = nullptr;
+	// Content: 'X' opaque, '.' transparent. alphaRows: 255/0 per pixel when the surface has an alpha plane.
+	std::vector<std::string> rows; int type = 0; bool hasAlphaPlane = false, alphaFromImage = false, valid = false;
+	COLORREF transparent = 0, pixelKey = 0xFF00FF;    // pixelKey: the colour '.' pixels really have
 	std::vector<std::uint8_t> alphaPlane; int alphaPitch = 0;
-	int GetWidth() const { return img ? (int)img->rows[0].size() : 0; }
-	int GetHeight() const { return img ? (int)img->rows.size() : 0; }
-	int GetType() { return img ? img->type : 0; }
-	BOOL HasAlpha() { return img && img->alpha; }
+	int GetWidth() const { return rows.empty() ? 0 : (int)rows[0].size(); }
+	int GetHeight() const { return (int)rows.size(); }
+	int GetType() { return type; }
+	BOOL IsValid() { return valid; }
+	BOOL HasAlpha() { return hasAlphaPlane; }
+	void Create(int w, int h, cSurface* proto) { rows.assign(h, std::string(w, 'X')); type = proto ? proto->type : 0; valid = proto != nullptr; pixelKey = 0; }
+	void CreateAlpha() { hasAlphaPlane = true; alphaFromImage = false; }    // "a completely transparent alpha channel"
+	void SetTransparentColor(COLORREF c) { transparent = c; }
+	COLORREF GetTransparentColor() { return transparent; }
+	BOOL Blit(cSurface& d, int, int, BlitMode, BlitOp, long, ULONG flags) const {
+		++g_copies;
+		d.rows = rows; d.pixelKey = pixelKey;
+		if (d.hasAlphaPlane) d.alphaFromImage = hasAlphaPlane && (flags & (ULONG)WinSurf_BlitOptions::CopyAlpha) != 0;   // else stays transparent
+		return TRUE;
+	}
+	bool opaqueAt(int x, int y) const {
+		if (hasAlphaPlane) return alphaFromImage && rows[y][x] == 'X';
+		return rows[y][x] == 'X' || pixelKey != transparent;      // colour key: only pixels of the transparent colour are see-through
+	}
 	std::uint8_t* LockAlpha() {
-		if (!HasAlpha()) return nullptr;
+		if (!hasAlphaPlane) return nullptr;
 		alphaPitch = (GetWidth() + 3) / 4 * 4 + 4;               // padded rows, like the real plane
 		alphaPlane.assign((size_t)alphaPitch * GetHeight(), 0xEE);   // padding bytes must never be read as pixels
 		for (int y = 0; y < GetHeight(); ++y)
-			for (int x = 0; x < GetWidth(); ++x) alphaPlane[(size_t)y * alphaPitch + x] = img->rows[y][x] == 'X' ? 255 : 0;
+			for (int x = 0; x < GetWidth(); ++x) alphaPlane[(size_t)y * alphaPitch + x] = opaqueAt(x, y) ? 255 : 0;
 		++g_alphaOpen; return alphaPlane.data();
 	}
 	void UnlockAlpha() { --g_alphaOpen; }
 	int GetAlphaPitch() { return alphaPitch; }
 	ULONG CreateMask(sMask* m, unsigned flags) {               // pass null to get the size, like the real one
-		(void)flags; ++g_maskCalls;
+		(void)flags; if (m) ++g_maskCalls;
 		const int w = GetWidth(), h = GetHeight(), wb = (w + 15) / 16 * 2;
 		const ULONG size = (ULONG)(sizeof(sMask) + (size_t)wb * h);
 		if (!m) return size;
 		std::memset((void*)m, 0, size);
 		m->mkSize = (int)size; m->mkWidth = w; m->mkHeight = h; m->mkWidthBytes = (std::uint32_t)wb;
 		std::uint8_t* bits = reinterpret_cast<std::uint8_t*>(m) + sizeof(sMask);
+		const bool texture = type > (int)SurfaceType::Memory_PermanentDeviceContext;
 		for (int y = 0; y < h; ++y)
 			for (int x = 0; x < w; ++x) {
-				bool set = img->rows[y][x] == 'X'; if (g_maskInverted) set = !set;
+				bool set = texture ? (x == 0 && y == 0) : opaqueAt(x, y);   // a texture's own mask: almost empty
+				if (g_maskInverted) set = !set;
 				if (!set) continue;
 				const unsigned bit = g_maskLsbFirst ? (1u << (x & 15)) : (0x8000u >> (x & 15));   // in a little-endian 16-bit word
 				bits[(size_t)y * wb + (x >> 4) * 2] |= (std::uint8_t)(bit & 0xFF);
@@ -103,9 +129,14 @@ public:
 };
 inline BOOL LockImageSurface(void*, ULONG id, cSurface& cs, int = 0) {
 	auto it = g_bank.find((int)id); if (it == g_bank.end()) return FALSE;
-	cs.img = &it->second; ++g_bankLocks; ++g_bankOpen; return TRUE;
+	const MockBankImage& b = it->second;
+	cs.rows = b.rows; cs.type = b.type; cs.valid = true;
+	cs.hasAlphaPlane = b.alpha; cs.alphaFromImage = b.alpha;
+	cs.transparent = b.transparent; cs.pixelKey = b.transparent;
+	++g_bankLocks; ++g_bankOpen; return TRUE;
 }
 inline void UnlockImageSurface(cSurface&) { --g_bankOpen; }
+inline BOOL GetSurfacePrototype(cSurface** proto, int, int st, int) { static cSurface p; p.type = st; *proto = &p; return TRUE; }
 
 class Extension;
 namespace DarkEdif {
@@ -236,9 +267,10 @@ struct Surface {
 
 namespace Edif {
 struct Runtime {
-	int events = 0; std::map<int, RunObject*> objects;
+	int events = 0, generated = 0; std::map<int, RunObject*> objects;
 	int posX = -1, posY = -1, posCalls = 0;
-	void GenerateEvent(int) { ++events; }
+	void GenerateEvent(int) { ++generated; }                 // runs the condition at once (crashed when called from an action)
+	void PushEvent(int) { ++events; }                        // queues it after the current actions
 	void SetPosition(int x, int y) { posX = x; posY = y; ++posCalls; }
 	RunObject* RunObjPtrFromFixed(int f) { auto it = objects.find(f); return it == objects.end() ? nullptr : it->second; }
 	int FixedFromRunObjPtr(RunObject* o) { return o ? o->fixed : 0; }

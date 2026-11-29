@@ -50,7 +50,7 @@ PNG takes about 1.2 ms (was 5 ms).
 ## What is verified and what is not
 
 Verified here: the core (189 checks), the extension layer against a mock that enforces the real SDK's rules for
-`Point`, `Rect`, `SetPixel` and `CopySection` and mirrors the image-bank, `sMask` and collision-mask-test declarations (181 checks), that the generated declarations match the C++ signatures,
+`Point`, `Rect`, `SetPixel` and `CopySection` and mirrors the image-bank, `sMask` and collision-mask-test declarations (190 checks), that the generated declarations match the C++ signatures,
 and the assembly script against the real template's `Extension.hpp/.cpp`, `Edittime.cpp` and `DarkExt.json`.
 Verified by a real CI build and a first run in Fusion: assembly, compile, link, `DarkEdifPreBuildTool`, loading in Fusion.
 
@@ -63,16 +63,25 @@ Not verified:
 
 1. Whether stretching a small alpha surface over the window works on the Direct3D frame (pixel size 2 and above).
 2. Whether `DarkExt.json` accepts the parameter type spelled `"Object"` (the SDK's pre-build tool will say).
-3. Backdrop shadows use the run header's `rh4ColMaskTestRect` (Fusion's background collision mask test; the
-   argument meanings layer -1 = all, plane 0 = obstacle / 1 = platform are from the Fusion SDK documentation, not
-   from running it). Without "Total collision mask" only what has been in the window is read.
-4. Shadow shapes lock the bank image with `LockImageSurface` and read its alpha plane, or Fusion's `CreateMask`
-   output for images without alpha (bit order assumed: leftmost pixel = high bit of a little-endian 16-bit word).
+3. Backdrop shadows use the run header's `rh4ColMaskTestRect` (Fusion's background collision mask test). The first
+   Fusion run showed it answers TRUE for FREE space; Lumen detects the meaning from the monotonic answers (a window
+   versus points inside it) and can be forced with `Debug: backdrop test meaning`. Layer -1 = all and plane
+   0 = obstacle / 1 = platform are from the Fusion SDK documentation. Without "Total collision mask" only what has been
+   in the window is read.
+4. Shadow shapes lock the bank image with `LockImageSurface`, copy it into a memory surface (alpha copied with
+   `BLTF_COPYALPHA`, or the transparent colour set) and decode Fusion's `CreateMask` output of that copy (bit order
+   assumed: leftmost pixel = high bit of a little-endian 16-bit word). In Direct3D 11 the bank image is a texture and
+   its own `CreateMask` gave a near-empty mask (first Fusion run).
    DarkEdif's own `CreateFromImageBankID` + `GetCollisionMask` is not used: it loses the alpha (its copy starts with
    an opaque alpha plane and is blitted without copy-alpha) and its `CollisionMask::get_width/get_height` return the
    height and the byte size.
 5. Texture tiles, grey+alpha and palette PNGs: encoder output checked with zlib and PIL, not yet loaded in Fusion.
 6. Scroll actions apply at the end of the tick, so a light may lag one tick behind a scroll.
+
+Also from pull request 1 (verified against the SDK source): "On light created" is queued with `Runtime.PushEvent`
+(generating it inside `Create light` crashed the runtime at random), and the editor build has no DarkEdif update check
+(`ci/assemble.py` removes the template's `RunUpdateNotifs` call; `FusionSDK.props` then builds with
+`USE_DARKEDIF_UPDATE_CHECKER=0`), which removes the "not added to DarkEdif version database" message.
 
 ## Diagnosing a crash
 

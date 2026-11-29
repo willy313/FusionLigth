@@ -8,12 +8,13 @@
 
 namespace lumen {
 
-// Empty and completely opaque masks are returned as null: the bounding box is exactly as good and cheaper.
+// Empty and completely opaque masks are returned as null: the bounding box is exactly as good and cheaper. So is a mask
+// under 1% opaque: that is a broken read (it would make the object cast no shadow at all), and the box is safer.
 inline std::shared_ptr<const PixelMask> finishMask(std::shared_ptr<PixelMask> m) {
 	if (!m) return nullptr;
 	size_t n = 0;
 	for (std::uint8_t v : m->opaque) n += v;
-	if (n == 0 || n == m->opaque.size()) return nullptr;
+	if (n == 0 || n == m->opaque.size() || n * 100 < m->opaque.size()) return nullptr;
 	return m;
 }
 

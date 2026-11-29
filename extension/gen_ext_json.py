@@ -84,8 +84,10 @@ ACTIONS = [
      [(I, "Format (0 = RGBA, 1 = grey + alpha, 2 = palette)")], "Settings"),
  Act("SetMaxTextureUpdates", "Set maximum lightmap updates per second", "Set maximum lightmap updates to %0 per second (0 = no limit)",
      [(I, "Updates per second (0 = no limit)")], "Settings"),
- Act("DebugShadowSource", "Debug: shadow shape source", "Debug: read shadow shapes from %0 (0 = automatic, 1 = alpha plane only, 2 = collision mask only)",
-     [(I, "Source (0 = automatic, 1 = alpha plane, 2 = collision mask)")], "Settings"),
+ Act("DebugShadowSource", "Debug: shadow shape source", "Debug: read shadow shapes from %0 (0 = copy + collision mask, 1 = copy + alpha plane, 2 = image bank's own mask)",
+     [(I, "Source (0 = copy + collision mask, 1 = copy + alpha plane, 2 = image bank's own mask)")], "Settings"),
+ Act("DebugBackdropMeaning", "Debug: backdrop test meaning", "Debug: Fusion's backdrop test answers TRUE for %0 (0 = detect, 1 = obstacle, 2 = free space)",
+     [(I, "Meaning (0 = detect, 1 = obstacle, 2 = free space)")], "Settings"),
 ]
 
 CONDITIONS = [
