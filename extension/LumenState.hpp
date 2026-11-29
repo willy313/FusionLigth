@@ -37,6 +37,7 @@ struct LumenState {
 	int strategy = -1;               // how darkness reaches the screen; -1 = not chosen yet (see LumenExt.cpp)
 	int forcedStrategy = -1;         // set by the debug action; -1 = automatic
 	bool strategyConfirmed = false;  // the first complete draw with this strategy has finished
+	unsigned failedMethods = 0;      // bit N: method N failed in this run (never chosen again in this run)
 	// Shadow shapes: casters follow the object's transparency when possible (see LumenExt.cpp)
 	int shapeMode = 1;                 // 1 = silhouette from the object's image, 0 = bounding box
 	int shapeState = 0;                // 0 not used yet, 1 in use (awaiting confirmation), 2 confirmed, 3 disabled after a crash

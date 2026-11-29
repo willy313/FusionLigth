@@ -111,7 +111,7 @@ static void test_culling_and_cache() {
 	// sub-cell camera move: same pixels, new blit offset, no work
 	View v1 = V; v1.camX = 1;
 	CHECK(!e.render(v1));
-	CHECK(e.stats().lightsRecomputed == 0 && e.blitX() == -1);
+	CHECK(e.stats().lightsRecomputed == 0 && e.blitX() == e.originPxX() - 1 && e.originPxX() <= -32);   // margin on the left too
 	// whole-cell scroll: pixel buffer shifts but the light is NOT recomputed
 	View v2 = V; v2.camX = 20;
 	CHECK(e.render(v2));
@@ -318,7 +318,8 @@ static void test_divisors() {
 		e.render(V);
 		CHECK(e.darknessAtWorld(200, 200) <= 12 + 4 * d);
 		CHECK(e.darknessAtWorld(300, 200) == 255);
-		CHECK(e.mapWidth() == (400 + d - 1) / d + 2);
+		const int m = std::max(1, (32 + d - 1) / d);                 // at least 32 px of margin on every side
+		CHECK(e.mapWidth() == (400 + d - 1) / d + 2 * m + 2 && e.originPxX() == -m * d);
 		CHECK(e.blitWidth() == e.mapWidth() * d);
 	}
 }

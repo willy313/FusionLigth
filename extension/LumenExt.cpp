@@ -92,7 +92,9 @@ static void markShape(const char* what) {
 }
 // A method is "bad" when it was tried but never confirmed (the app died while using it).
 static std::string g_directHistory, g_gpuHistory;              // what earlier runs of this build said about the direct method (DebugInfo)
-static int chooseMethod() {
+// excluded: bit N set = method N failed earlier in this run and must not be chosen again, even if a file says it worked
+// (the GPU method is confirmed in Direct3D 11 but fails in other display modes).
+static int chooseMethod(unsigned excluded = 0) {
 	bool tried[M_COUNT] = { false }, ok[M_COUNT] = { false };
 	std::string directFailed, gpuFailed;
 	{
@@ -118,8 +120,8 @@ static int chooseMethod() {
 	// The GPU method (Direct3D 11 shader) comes first, then direct.
 	static const int order[M_COUNT] = { M_GPU, M_DIRECT, M_PNG, M_RECTS, M_ALPHA_LOCK, M_ALPHA_SURFACE };
 	int pick = -1;
-	for (int i = 0; i < M_COUNT && pick < 0; ++i) if (ok[order[i]]) pick = order[i];       // a confirmed method wins
-	for (int i = 0; i < M_COUNT && pick < 0; ++i) if (!tried[order[i]]) pick = order[i];   // else the first not tried yet
+	for (int i = 0; i < M_COUNT && pick < 0; ++i) if (ok[order[i]] && !(excluded & (1u << order[i]))) pick = order[i];       // a confirmed method wins
+	for (int i = 0; i < M_COUNT && pick < 0; ++i) if (!tried[order[i]] && !(excluded & (1u << order[i]))) pick = order[i];   // else the first not tried yet
 	if (pick < 0) pick = M_RECTS;                                                           // everything died: most conservative
 	if (pick != M_GPU && tried[M_GPU] && !ok[M_GPU])
 		g_gpuHistory = gpuFailed.empty() ? "skipped: an earlier run stopped while using it (see Lumen-debug-previous.log)"
@@ -683,7 +685,7 @@ static bool writeGpu(Extension&, LumenState& S) { S.gfx->gpuNote = "not availabl
 static void rebuildMask(Extension& e, LumenState& S) {
 	const auto t0 = std::chrono::steady_clock::now();
 	const int mw = S.engine.mapWidth(), mh = S.engine.mapHeight();
-	if (S.strategy < 0) S.strategy = S.forcedStrategy >= 0 ? S.forcedStrategy : chooseMethod();
+	if (S.strategy < 0) S.strategy = S.forcedStrategy >= 0 ? S.forcedStrategy : chooseMethod(S.failedMethods);
 	if (S.strategy == M_GPU) {
 		if (!S.gfx) S.gfx = new LumenGfx();
 		if (writeGpu(e, S)) { S.lastMaskMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); return; }
@@ -695,8 +697,9 @@ static void rebuildMask(Extension& e, LumenState& S) {
 		}
 		S.gfx->gpuNote = "failed: " + S.gfx->gpuNote;
 		S.gfx->gpu.reset(); S.gfx->gpuRT.reset();
+		S.failedMethods |= 1u << M_GPU;
 		S.forcedStrategy = -1; S.strategyConfirmed = false;
-		S.strategy = chooseMethod();
+		S.strategy = chooseMethod(S.failedMethods);
 		if (S.engine.gpuMode()) {                    // back to CPU pixels for the method chosen instead
 			S.engine.setGpuMode(false);
 			lumen::View v; v.camX = S.lastCamX; v.camY = S.lastCamY; v.width = S.winW; v.height = S.winH;
@@ -717,8 +720,9 @@ static void rebuildMask(Extension& e, LumenState& S) {
 			}
 			S.gfx->directNote = "failed: " + S.gfx->directNote;
 			S.gfx->directMem.reset(); S.gfx->directTex.reset();
+			S.failedMethods |= 1u << M_DIRECT;
 			S.forcedStrategy = -1; S.strategyConfirmed = false;
-			S.strategy = chooseMethod();
+			S.strategy = chooseMethod(S.failedMethods);
 		}
 	}
 	if (S.strategy == M_PNG) {

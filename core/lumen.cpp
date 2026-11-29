@@ -601,12 +601,16 @@ bool Engine::render(const View& v) {
 	stats_.lightsTotal = (int)lights_.size();
 
 	const int d = s_.divisor;
-	int nox = floorDiv(v.camX, d), noy = floorDiv(v.camY, d);
-	int ngw = ceilDiv(std::max(1, v.width), d) + 2, ngh = ceilDiv(std::max(1, v.height), d) + 2;
+	// The lightmap reaches at least 32 screen pixels past the window on every side: it is drawn at the camera of the draw
+	// step, and Fusion applies scrolling after the update step, so a margin on one side only showed a bright strip at the
+	// left edge while scrolling left.
+	const int m = std::max(1, ceilDiv(32, d));
+	int nox = floorDiv(v.camX, d) - m, noy = floorDiv(v.camY, d) - m;
+	int ngw = ceilDiv(std::max(1, v.width), d) + 2 * m + 2, ngh = ceilDiv(std::max(1, v.height), d) + 2 * m + 2;
 	if (s_.align > 1) {      // tile-aligned window: scrolling keeps whole tiles unchanged, so only new tiles need uploading
 		const int A = s_.align;
 		const int x1 = ceilDiv(v.camX + std::max(1, v.width), d) + 1, y1 = ceilDiv(v.camY + std::max(1, v.height), d) + 1;
-		nox = floorDiv(nox, A) * A; noy = floorDiv(noy, A) * A;
+		nox = floorDiv(floorDiv(v.camX, d) - m, A) * A; noy = floorDiv(floorDiv(v.camY, d) - m, A) * A;
 		ngw = ceilDiv(x1 - nox, A) * A; ngh = ceilDiv(y1 - noy, A) * A;
 	}
 	if (nox != ox_ || noy != oy_ || ngw != gw_ || ngh != gh_) {

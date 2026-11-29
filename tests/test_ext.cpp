@@ -300,6 +300,18 @@ int main() {
 		CHECK(launch("lumen_t5", header + "tried 3\ntried 2\ntried 0\nok 0\n").first == 0);    // a confirmed method wins
 		CHECK(launch("lumen_t6", header + "tried 3\nok 2\n").first == 2);
 		CHECK(launch("lumen_t7", "build some other build\ntried 3\ntried 2\n").first == 3);     // old build's verdicts are forgotten
+		{   // a method confirmed in an earlier run (GPU in Direct3D 11) that fails now (another display mode) is not chosen
+			// again and again: the run moves on to a method that can draw
+			const std::string d10 = makeDir("lumen_t10");
+			std::ofstream(d10 + "/Lumen-method.txt") << header << "tried 5\nok 5\n";
+			setenv("TMPDIR", d10.c_str(), 1);
+			Frame fr10; RunHeader r10; r10.rhFrame = &fr10; EDITDATA e10; RunObject s10;
+			Extension x10(&r10, &s10, &e10);
+			x10.CreateLight(1, 100, 100, 60, 100, 0); x10.LumenHandle(); g_blits.clear(); x10.LumenDisplay();
+			CHECK(x10.lx->strategy == 3 && !g_blits.empty() && (x10.lx->failedMethods & (1u << 5)));
+			x10.SetLightPosition(1, 120, 100); x10.LumenHandle(); g_blits.clear(); x10.LumenDisplay();
+			CHECK(x10.lx->strategy == 3 && !g_blits.empty());                      // and stays there
+		}
 		{   // a later run says why the direct method is skipped
 			const std::string d9 = makeDir("lumen_t9");
 			std::ofstream(d9 + "/Lumen-method.txt") << header << "tried 4\ndirect failed: LockBuffer gave no memory\ntried 3\nok 3\n";
@@ -563,7 +575,11 @@ int main() {
 		}
 		const long up1 = x.lx->uploads;
 		r.winX = 6; x.LumenHandle(); g_blits.clear(); x.LumenDisplay();   // a scroll inside the same tile window uploads nothing...
-		CHECK(x.lx->uploads == up1 && !g_blits.empty() && g_blits[0].dl == x.lx->gfx->tiles.begin()->first.first * T * d - 6);   // ...the tiles just move
+		{
+			int firstOn = 1 << 30;                                          // leftmost tile that is on screen
+			for (auto& kv : x.lx->gfx->tiles) if (kv.first.first * T * d - 6 + T * d > 0) firstOn = (std::min)(firstOn, kv.first.first);
+			CHECK(x.lx->uploads == up1 && !g_blits.empty() && g_blits[0].dl == firstOn * T * d - 6);   // ...the tiles just move
+		}
 		const int tilesHigh = x.lx->engine.mapHeight() / T;
 		r.winX = 6 + T * d; x.LumenHandle(); x.LumenDisplay();          // a scroll by one tile uploads one new column only
 		CHECK(x.lx->uploads - up1 == tilesHigh && !x.lx->gfx->fullMode);
