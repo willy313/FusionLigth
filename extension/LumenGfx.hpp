@@ -2,7 +2,9 @@
 // DarkEdif's Surface type; included by LumenExt.cpp and by the mock tests.
 #pragma once
 #include "Common.hpp"
+#include "lumen_direct.hpp"
 #include <map>
+#include <string>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -17,6 +19,9 @@ struct Run { int x0, x1, y0, y1, q; };   // lightmap cells [x0,x1) x [y0,y1), da
 //         uploads only the newly revealed tiles.
 // The mode follows the changes: more than 60% of the tiles changed -> full; three smaller updates in a row -> tiles.
 struct TileTex { std::vector<std::uint32_t> px; std::unique_ptr<DarkEdif::Surface> tex; };   // px: ARGB content incl. border
+
+// Fusion surfaces made with cSurface::Create must be released with Delete() before they are freed (as DarkEdif does).
+struct CSurfaceDelete { void operator()(cSurface* s) const { if (s) { s->Delete(); delete s; } } };
 
 struct LumenGfx {
 	std::unique_ptr<DarkEdif::Surface> mask;       // methods 0 and 1
@@ -34,5 +39,12 @@ struct LumenGfx {
 	bool uploaded = false;               // something drawable exists
 	std::unique_ptr<DarkEdif::Surface> frame;   // wrapper of Fusion's current frame surface (see frameSurface in LumenExt.cpp)
 	void* frameSurf = nullptr;           // the cSurface it wraps
+	// method 4, direct: a memory surface written row by row, blitted into a GPU texture (see writeDirect in LumenExt.cpp)
+	std::unique_ptr<cSurface, CSurfaceDelete> directMem;
+	std::unique_ptr<DarkEdif::Surface> directTex;
+	int directW = 0, directH = 0, directSrcX = 0, directSrcY = 0;
+	bool directColour = false;           // the colour buffer holds colour (else plain black)
+	lumen::RowLayout colourRows, alphaRows;
+	std::string directNote = "not used";
 };
 

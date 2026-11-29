@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <array>
 #include <filesystem>
 #include <fstream>
@@ -46,9 +47,9 @@ static void crumb(const std::string& msg) {
 	if (f) { f << msg << "\n"; f.flush(); ++n; }
 }
 
-enum { M_ALPHA_LOCK = 0, M_ALPHA_SURFACE = 1, M_RECTS = 2, M_PNG = 3, M_COUNT = 4 };
+enum { M_ALPHA_LOCK = 0, M_ALPHA_SURFACE = 1, M_RECTS = 2, M_PNG = 3, M_DIRECT = 4, M_COUNT = 5 };
 static const char* methodName(int m) {
-	return m == M_ALPHA_LOCK ? "alpha lock" : m == M_ALPHA_SURFACE ? "alpha surface" : m == M_RECTS ? "rectangles" : m == M_PNG ? "png texture" : "unset";
+	return m == M_ALPHA_LOCK ? "alpha lock" : m == M_ALPHA_SURFACE ? "alpha surface" : m == M_RECTS ? "rectangles" : m == M_PNG ? "png texture" : m == M_DIRECT ? "direct" : "unset";
 }
 static const std::string kBuildId = std::string(__DATE__) + " " + __TIME__;   // a new build forgets old verdicts
 
@@ -103,7 +104,9 @@ static int chooseMethod() {
 	// Preference order: the PNG texture first (a Direct3D texture with real per-pixel alpha, the route the field notes confirm
 	// for PNG tilesets), then rectangles (needs no alpha at all), then the two alpha-plane writers, which crashed or raised
 	// "Unexpected depth 8" on the tested SDK build and stay available through the debug action.
-	static const int order[M_COUNT] = { M_PNG, M_RECTS, M_ALPHA_LOCK, M_ALPHA_SURFACE };
+	// The direct method (pixels written into a memory surface, no PNG file) is tried first; if it fails or the application
+	// dies while using it, the PNG texture is next.
+	static const int order[M_COUNT] = { M_DIRECT, M_PNG, M_RECTS, M_ALPHA_LOCK, M_ALPHA_SURFACE };
 	int pick = -1;
 	for (int i = 0; i < M_COUNT && pick < 0; ++i) if (ok[order[i]]) pick = order[i];       // a confirmed method wins
 	for (int i = 0; i < M_COUNT && pick < 0; ++i) if (!tried[order[i]]) pick = order[i];   // else the first not tried yet
@@ -153,8 +156,10 @@ static int cellFor(int frameW, int frameH) {
 }
 
 // Resolved blit options: the debug action's value, or the method's default.
-static bool optTransparent(const LumenState& S) { return S.optTransparent >= 0 ? S.optTransparent != 0 : S.strategy == M_PNG; }
-static bool optCopyAlpha(const LumenState& S)   { return S.optCopyAlpha >= 0 ? S.optCopyAlpha != 0 : S.strategy == M_PNG; }   // the flag the notes use for textures
+// The methods that end in one GPU texture drawn over the window (PNG file, or written directly).
+static bool texMethod(const LumenState& S) { return S.strategy == M_PNG || S.strategy == M_DIRECT; }
+static bool optTransparent(const LumenState& S) { return S.optTransparent >= 0 ? S.optTransparent != 0 : texMethod(S); }
+static bool optCopyAlpha(const LumenState& S)   { return S.optCopyAlpha >= 0 ? S.optCopyAlpha != 0 : texMethod(S); }   // the flag the notes use for textures
 static bool optSmooth(const LumenState& S)      { return S.optSmooth >= 0 ? S.optSmooth != 0 : S.strategy != M_RECTS; }
 
 static void ensureMask(Extension& e, LumenState& S, int mw, int mh) {
@@ -333,7 +338,7 @@ static bool uploadCoversView(const LumenState& S, int camX, int camY) {
 	const LumenGfx& G = *S.gfx;
 	if (G.fullMode || S.tileSize <= 0) {
 		const int d = S.engine.settings().divisor;
-		return G.tex && camX >= G.texOriginX && camY >= G.texOriginY &&
+		return (G.tex || G.directTex) && camX >= G.texOriginX && camY >= G.texOriginY &&
 			camX + S.winW <= G.texOriginX + G.mw * d && camY + S.winH <= G.texOriginY + G.mh * d;
 	}
 	return G.lastOriginX == S.engine.originPxX() && G.lastOriginY == S.engine.originPxY() &&
@@ -421,12 +426,165 @@ static void resetPngTextures(LumenState& S) {
 	S.gfx->fullMode = true; S.gfx->smallStreak = 0; S.gfx->uploaded = false;
 }
 
+// ------------------------------------------------------------------ direct method
+// The lightmap is written straight into the memory of a Fusion memory surface (colour buffer + alpha plane) and blitted
+// into a GPU texture with copy-alpha, which is then drawn like the PNG texture. No PNG is encoded, written or imported:
+// in Fusion the import was most of each update (about 7 ms, mostly a fixed cost per texture).
+// Everything except writing into the surface's memory is already used elsewhere (memory surfaces with alpha and Blit
+// with copy-alpha for shadow shapes, Fill for the mask-layout measurement, the HWA texture as CreateFromFilePath makes
+// it). The memory layout is measured once before use: one byte written at the start of the colour buffer is read back
+// with GetPixel at the top and the bottom row (row order, channel order), and one row of alpha at the start of the
+// alpha plane is found in Fusion's collision mask of the surface (row order of the alpha plane).
+#if defined(_WIN32) && defined(FUSION_INTERNAL_ACCESS)
+static void calibrateMaskLayout(LumenState& S);
+
+static bool directMeasure(LumenState& S, cSurface& mem, int w, int h) {
+	LumenGfx& G = *S.gfx;
+	const int depth = mem.GetDepth();
+	if (depth != 24 && depth != 32) { G.directNote = "unexpected colour depth " + std::to_string(depth); return false; }
+	lumen::RowLayout c; c.bytesPerPixel = depth / 8; c.pitch = std::abs(mem.GetPitch());
+	if (c.pitch < w * c.bytesPerPixel) { G.directNote = "colour pitch too small"; return false; }
+	std::uint8_t* buf = mem.LockBuffer();
+	if (!buf) { G.directNote = "LockBuffer gave no memory"; return false; }
+	buf[0] = 10; buf[1] = 20; buf[2] = 30;
+	mem.UnlockBuffer(buf);
+	COLORREF top = 0, bottom = 0;
+	mem.GetPixel(0, 0, top); mem.GetPixel(0, h - 1, bottom);
+	auto order = [&](COLORREF v, bool topDown) {
+		if (v == RGB(30, 20, 10)) { c.topDown = topDown; c.r = 2; c.g = 1; c.b = 0; return true; }   // blue byte first
+		if (v == RGB(10, 20, 30)) { c.topDown = topDown; c.r = 0; c.g = 1; c.b = 2; return true; }
+		return false;
+	};
+	const bool okColour = order(top, true) || order(bottom, false);
+	buf = mem.LockBuffer();
+	if (buf) { buf[0] = buf[1] = buf[2] = 0; mem.UnlockBuffer(buf); }
+	if (!okColour) { G.directNote = "colour layout not recognised"; return false; }
+	G.colourRows = c;
+
+	lumen::RowLayout a; a.bytesPerPixel = 1;
+	std::uint8_t* plane = mem.LockAlpha();
+	if (!plane) { G.directNote = "LockAlpha gave no memory"; return false; }
+	a.pitch = std::abs(mem.GetAlphaPitch());
+	if (a.pitch < w) { mem.UnlockAlpha(); G.directNote = "alpha pitch too small"; return false; }
+	std::memset(plane, 0, (size_t)a.pitch * h);
+	std::memset(plane, 255, (size_t)w);              // buffer row 0 opaque
+	mem.UnlockAlpha();
+	if (!S.maskCalibrated && S.maskLayoutSetting == 0) calibrateMaskLayout(S);
+	bool alphaKnown = false;
+	const ULONG n = mem.CreateMask(nullptr, 0);
+	if (n > sizeof(sMask) && n < (64u << 20)) {
+		std::vector<std::uint32_t> mbuf(n / 4 + 16, 0);
+		sMask* m = reinterpret_cast<sMask*>(mbuf.data());
+		if (mem.CreateMask(m, 0) == n && m->mkWidth == w && m->mkHeight == h && (size_t)m->mkWidthBytes * h <= n - sizeof(sMask)) {
+			const std::uint8_t* bits = reinterpret_cast<const std::uint8_t*>(m) + sizeof(sMask);
+			auto rowSet = [&](int y) {
+				int cnt = 0;
+				for (int x = 0; x < w; ++x) cnt += lumen::maskBit(bits + (size_t)y * m->mkWidthBytes, x, S.maskLayout) != S.maskInvert;
+				return cnt * 2 > w;
+			};
+			const bool t = rowSet(0), b = rowSet(h - 1);
+			if (t != b) { a.topDown = t; alphaKnown = true; }
+		}
+	}
+	if (!alphaKnown) a.topDown = c.topDown;         // the mask did not tell (it may not follow alpha): same as the colour rows
+	plane = mem.LockAlpha();
+	if (plane) { std::memset(plane, 0, (size_t)a.pitch * h); mem.UnlockAlpha(); }
+	G.alphaRows = a;
+	G.directNote = std::string("colour ") + (c.topDown ? "top-down" : "bottom-up") + " " + std::to_string(depth) + "-bit " +
+		(c.r == 2 ? "BGR" : "RGB") + ", alpha " + (a.topDown ? "top-down" : "bottom-up") + (alphaKnown ? " (measured)" : " (assumed)");
+	crumb("direct: " + G.directNote);
+	return true;
+}
+
+static bool directSetup(Extension& e, LumenState& S, int w, int h) {
+	LumenGfx& G = *S.gfx;
+	if (G.directMem && G.directTex && G.directW == w && G.directH == h) return true;
+	G.directMem.reset(); G.directTex.reset();
+	if (w < 4 || h < 4) { G.directNote = "lightmap too small"; return false; }
+	cSurface* proto = nullptr;
+	if (!GetSurfacePrototype(&proto, 24, (int)SurfaceType::Memory, (int)SurfaceDriver::Bitmap) || !proto) { G.directNote = "no memory surface prototype"; return false; }
+	std::unique_ptr<cSurface, CSurfaceDelete> mem(new cSurface());
+	mem->Create(w, h, proto);
+	if (!mem->IsValid()) { G.directNote = "memory surface not created"; return false; }
+	mem->CreateAlpha();
+	mem->Fill(RGB(0, 0, 0));
+	if (!directMeasure(S, *mem, w, h)) return false;
+	G.directTex = std::make_unique<Surface>(e.rhPtr, false, false, (std::size_t)w, (std::size_t)h, true);   // as CreateFromFilePath makes it
+	if (!G.directTex || !G.directTex->surf) { G.directNote = "texture not created"; return false; }
+	G.directMem = std::move(mem);
+	G.directW = w; G.directH = h; G.directColour = false;
+	return true;
+}
+
+static bool writeDirect(Extension& e, LumenState& S) {
+	LumenGfx& G = *S.gfx;
+	using clk = std::chrono::steady_clock;
+	const int d = S.engine.settings().divisor, mw = S.engine.mapWidth(), mh = S.engine.mapHeight();
+	S.encodeMs = S.writeMs = S.loadMs = 0;
+	const long uploads0 = S.uploads;
+	if (!directSetup(e, S, mw, mh)) return false;
+	int x0, y0, x1, y1;
+	visibleCrop(S, x0, y0, x1, y1);
+	const int w = x1 - x0, h = y1 - y0;
+	const int tox = S.engine.originPxX() + x0 * d, toy = S.engine.originPxY() + y0 * d;
+	const std::vector<std::uint32_t>& px = S.engine.pixels();
+	std::vector<std::uint32_t> cur((size_t)w * h);
+	for (int y = 0; y < h; ++y) std::copy_n(&px[(size_t)(y0 + y) * mw + x0], w, &cur[(size_t)y * w]);
+	if (G.uploaded && G.lastFull == cur && G.mw == w && G.mh == h && G.texOriginX == tox && G.texOriginY == toy) { ++S.uploadsSkipped; S.lastUploads = 0; return true; }
+	static int logged = 0;
+	const bool logIt = logged < 3;
+	if (logIt) { ++logged; crumb("direct: write " + std::to_string(w) + "x" + std::to_string(h)); }
+	const auto t0 = clk::now();
+	std::uint8_t* plane = G.directMem->LockAlpha();
+	if (!plane) { G.directNote = "LockAlpha gave no memory"; return false; }
+	lumen::writeAlphaBlock(plane, G.alphaRows, mh, x0, y0, cur.data(), w, w, h);
+	G.directMem->UnlockAlpha();
+	if (S.engine.colorInUse()) {
+		std::uint8_t* buf = G.directMem->LockBuffer();
+		if (!buf) { G.directNote = "LockBuffer gave no memory"; return false; }
+		lumen::writeColourBlock(buf, G.colourRows, mh, x0, y0, cur.data(), w, w, h);
+		G.directMem->UnlockBuffer(buf);
+		G.directColour = true;
+	} else if (G.directColour) { G.directMem->Fill(RGB(0, 0, 0)); G.directColour = false; }
+	const auto t1 = clk::now();
+	if (logIt) crumb("direct: written, blitting into the texture");
+	const BOOL ok = G.directMem->Blit(*G.directTex->surf, x0, y0, x0, y0, w, h, BMODE_OPAQUE, BOP_COPY, 0, (ULONG)WinSurf_BlitOptions::CopyAlpha);
+	const auto t2 = clk::now();
+	if (logIt) crumb(ok ? "direct: blit done" : "direct: blit failed");
+	if (!ok) { G.directNote = "blit into the texture failed"; return false; }
+	S.encodeMs = std::chrono::duration<double, std::milli>(t1 - t0).count();   // reported as "encode": the memory writes
+	S.loadMs = std::chrono::duration<double, std::milli>(t2 - t1).count();     // and as "load": the blit to the GPU
+	S.lastUploadMs = S.encodeMs + S.loadMs;
+	if (S.measureCosts) S.avgFullMs = S.avgFullMs > 0 ? S.avgFullMs * 0.7 + S.lastUploadMs * 0.3 : S.lastUploadMs;
+	++S.uploads; S.uploadedPixels += (long)w * h;
+	G.lastFull.swap(cur);
+	G.mw = w; G.mh = h; G.texOriginX = tox; G.texOriginY = toy; G.directSrcX = x0; G.directSrcY = y0;
+	G.fullMode = true; G.uploaded = true;
+	G.lastOriginX = S.engine.originPxX(); G.lastOriginY = S.engine.originPxY(); G.lastMw = mw; G.lastMh = mh;
+	S.lastUploads = (int)(S.uploads - uploads0);
+	return true;
+}
+#else
+static bool writeDirect(Extension&, LumenState& S) { S.gfx->directNote = "not available in this build"; return false; }
+#endif
+
 static void rebuildMask(Extension& e, LumenState& S) {
 	const auto t0 = std::chrono::steady_clock::now();
 	const std::vector<uint32_t>& px = S.engine.pixels();
 	const int mw = S.engine.mapWidth(), mh = S.engine.mapHeight();
 	if (px.size() != (size_t)mw * mh) return;
 	if (S.strategy < 0) S.strategy = S.forcedStrategy >= 0 ? S.forcedStrategy : chooseMethod();
+	if (S.strategy == M_DIRECT) {
+		if (!S.gfx) S.gfx = new LumenGfx();
+		if (!writeDirect(e, S)) {
+			// Not available or something unexpected: choose again for this run ("tried 4" without "ok 4" also makes the
+			// next launch skip it).
+			crumb("direct: " + S.gfx->directNote + ", choosing another method");
+			S.gfx->directMem.reset(); S.gfx->directTex.reset();
+			S.forcedStrategy = -1; S.strategyConfirmed = false;
+			S.strategy = chooseMethod();
+		}
+	}
 	if (S.strategy == M_PNG) {
 		if (!S.gfx) S.gfx = new LumenGfx();
 		if (!writeMaskPng(e, S)) {
@@ -439,7 +597,7 @@ static void rebuildMask(Extension& e, LumenState& S) {
 			markMethod("tried", M_RECTS);
 		}
 	}
-	if (S.strategy == M_PNG) {
+	if (texMethod(S)) {
 		// the texture was written above
 	} else if (S.strategy == M_RECTS) {
 		ensureDot(e, S);
@@ -762,7 +920,7 @@ REFLAG Extension::LumenHandle() {
 	// neither recalculate nor upload, as long as the last upload still covers the window. Pending changes are kept by the
 	// engine and shown at the next frame that runs.
 	bool changed = false;
-	if (S.frameSkipMax > 0 && S.skipLeft > 0 && !S.maskDirty && S.strategy == M_PNG && S.gfx && S.gfx->uploaded &&
+	if (S.frameSkipMax > 0 && S.skipLeft > 0 && !S.maskDirty && texMethod(S) && S.gfx && S.gfx->uploaded &&
 		uploadCoversView(S, v.camX, v.camY)) {
 		--S.skipLeft; ++S.framesSkipped;
 	} else {
@@ -832,18 +990,18 @@ REFLAG Extension::LumenDisplay() {
 		// textures, so it only happens while they still cover the window.
 		const auto now = std::chrono::steady_clock::now();
 		bool defer = false;
-		if (S.strategy == M_PNG && S.gfx && S.gfx->uploaded && uploadCoversView(S, rhPtr->get_WindowX(), rhPtr->get_WindowY()) &&
+		if (texMethod(S) && S.gfx && S.gfx->uploaded && uploadCoversView(S, rhPtr->get_WindowX(), rhPtr->get_WindowY()) &&
 			S.maxUploadsPerSec > 0 && std::chrono::duration<double>(now - S.lastUpload).count() < 1.0 / S.maxUploadsPerSec) { defer = true; ++S.uploadsDeferred; }
 		if (defer) S.forceRedraw = true;
 		else {
 			rebuildMask(*this, S); S.maskDirty = false; S.lastUpload = now;
 			// frames to skip next: enough to keep calculation + upload near 4 ms per frame on average, at most frameSkipMax
 			const double cost = S.lastMaskMs + S.lastCalcMs;
-			S.skipLeft = (S.frameSkipMax > 0 && S.strategy == M_PNG && S.lastUploads > 0) ? (std::min)(S.frameSkipMax, (int)std::ceil(cost / 4.0) - 1) : 0;
+			S.skipLeft = (S.frameSkipMax > 0 && texMethod(S) && S.lastUploads > 0) ? (std::min)(S.frameSkipMax, (int)std::ceil(cost / 4.0) - 1) : 0;
 			if (S.skipLeft < 0) S.skipLeft = 0;
 		}
 	}
-	if (!S.gfx || (S.strategy == M_RECTS ? !S.gfx->dot : S.strategy == M_PNG ? !S.gfx->uploaded : !S.gfx->mask)) return (REFLAG)0;
+	if (!S.gfx || (S.strategy == M_RECTS ? !S.gfx->dot : texMethod(S) ? !S.gfx->uploaded : !S.gfx->mask)) return (REFLAG)0;
 	LumenGfx& G = *S.gfx;
 
 	if (logIt) crumb("display: getting frame surface");
@@ -856,7 +1014,14 @@ REFLAG Extension::LumenDisplay() {
 	BlitOptions flags = BlitOptions::None;
 	if (optCopyAlpha(S)) flags = flags | BlitOptions::CopyAlpha;
 	if (optSmooth(S)) flags = flags | BlitOptions::AntiAliasing;
-	if (S.strategy == M_PNG) {
+	if (S.strategy == M_DIRECT) {
+		// the part of the direct texture that was last written (the visible part of the lightmap), stretched over the window
+		const int tx = G.texOriginX - rhPtr->get_WindowX(), ty = G.texOriginY - rhPtr->get_WindowY();
+		const Rect src(G.directSrcX, G.directSrcY, G.directSrcX + G.mw, G.directSrcY + G.mh);
+		const Rect dst(tx, ty, tx + G.mw * d, ty + G.mh * d, true);
+		if (logIt) crumb("display: direct texture blit " + std::to_string(G.mw) + "x" + std::to_string(G.mh));
+		if (G.directTex) G.directTex->CopySection(src, D, dst, optTransparent(S), flags, BlitOperation::Copy, 0);
+	} else if (S.strategy == M_PNG) {
 		const int wx = rhPtr->get_WindowX(), wy = rhPtr->get_WindowY();
 		if (G.fullMode || S.tileSize <= 0) {
 			const int tx = G.texOriginX - wx, ty = G.texOriginY - wy;
@@ -1118,7 +1283,7 @@ const TCHAR* Extension::DebugInfo() {
 		"lights %d (visible %d, rebuilt %d), rays %ld, composes %d, lightmap %dx%d at pixel size %d, "
 		"window %dx%d, handle %.2f ms, mask write %.2f ms, method %s%s (blits %d, levels %d), transparent %d, copyalpha %d, smooth %d, "
 		"shadow shape mode %d state %d masks %d (copy alpha %d, copy mask %d, bank mask %d, box %d), last [%s], mask layout %s, "
-		"color %s, textures %s tile %d format %s: last update %d uploads (%d of %d tiles changed), encode %.2f write %.2f load %.2f ms, "
+		"direct: %s, color %s, textures %s tile %d format %s: last update %d uploads (%d of %d tiles changed), encode %.2f write %.2f load %.2f ms, "
 		"uploads %ld skipped %ld deferred %ld, frame skipping up to %d (skipped %ld, calculation %.2f ms on %d threads, upload cost one texture %.1f ms, tile %.1f ms), "
 		"backdrops %s (%s, %s): tiles %d queued %d, cells %ld, tests %ld, "
 		"handles %ld draws %ld frame surface changes %d",
@@ -1127,7 +1292,7 @@ const TCHAR* Extension::DebugInfo() {
 		S.winW, S.winH, S.lastRenderMs, S.lastMaskMs, methodName(S.strategy), S.strategyConfirmed ? " (confirmed)" : "",
 		S.runCount, S.levels, optTransparent(S) ? 1 : 0, optCopyAlpha(S) ? 1 : 0, optSmooth(S) ? 1 : 0,
 		S.shapeMode, S.shapeState, S.shapeMasks, S.shapeFrom[1], S.shapeFrom[2], S.shapeFrom[3], S.shapeFrom[0], S.shapeLast.c_str(), S.maskLayoutNote.c_str(),
-		S.engine.colorInUse() ? (S.engine.tintEnabled() ? "on" : "on (ambient only, colored lights off)") : (S.engine.tintEnabled() ? "off" : "off (colored lights off)"), (G && !G->fullMode && S.tileSize > 0) ? "tiles" : "full", S.tileSize, fmtName[S.pngFormat],
+		G ? G->directNote.c_str() : "-", S.engine.colorInUse() ? (S.engine.tintEnabled() ? "on" : "on (ambient only, colored lights off)") : (S.engine.tintEnabled() ? "off" : "off (colored lights off)"), (G && !G->fullMode && S.tileSize > 0) ? "tiles" : "full", S.tileSize, fmtName[S.pngFormat],
 		S.lastUploads, S.lastTilesChanged, S.tilesTotal, S.encodeMs, S.writeMs, S.loadMs,
 		S.uploads, S.uploadsSkipped, S.uploadsDeferred, S.frameSkipMax, S.framesSkipped, S.lastCalcMs, S.engine.threads() + 1, S.avgFullMs, S.avgTileMs,
 		S.backdropObstacles ? "on" : "off", S.backdropStatus.c_str(), S.bdMeaningNote.c_str(), S.scanner.tilesDone(), S.scanner.tilesQueued(),

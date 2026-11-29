@@ -291,6 +291,7 @@ int main() {
 		CHECK(first.first == 3);                                                       // PNG texture first
 		const std::string header = first.second.substr(0, first.second.find('\n') + 1);   // "build <id>\n"
 		CHECK(header.rfind("build ", 0) == 0 && first.second.find("tried 3\n") != std::string::npos && first.second.find("ok 3\n") != std::string::npos);
+		CHECK(first.second.find("tried 4\n") < first.second.find("tried 3\n") && first.second.find("ok 4\n") == std::string::npos);   // direct first: not in this build
 		CHECK(launch("lumen_t2", header + "tried 3\n").first == 2);                    // PNG died -> rectangles
 		CHECK(launch("lumen_t3", header + "tried 3\ntried 2\n").first == 0);           // ... then alpha lock
 		CHECK(launch("lumen_t3b", header + "tried 3\ntried 2\ntried 0\n").first == 1); // ... then alpha surface

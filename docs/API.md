@@ -143,8 +143,8 @@ In the order of the action menu.
   - Integer: Updates per second (0 = no limit)
 
 ### Light debug
-- **Debug: render options**: Debug: method <Method> (-1 auto, 0-3), shade levels <Shade levels>, invert blend <Invert blend direction>, transparent <Transparent flag of the blit>, copy-alpha <Copy-alpha blit flag>, smooth <Anti-alias> (-1 = default, 0 = off, 1 = on)
-  - Integer: Method (-1 = automatic, 0 = alpha lock, 1 = alpha surface, 2 = rectangles, 3 = PNG texture)
+- **Debug: render options**: Debug: method <Method> (-1 auto, 0-4), shade levels <Shade levels>, invert blend <Invert blend direction>, transparent <Transparent flag of the blit>, copy-alpha <Copy-alpha blit flag>, smooth <Anti-alias> (-1 = default, 0 = off, 1 = on)
+  - Integer: Method (-1 = automatic, 0 = alpha lock, 1 = alpha surface, 2 = rectangles, 3 = PNG texture, 4 = direct)
   - Integer: Shade levels (4 to 64; rectangles method)
   - Integer: Invert blend direction (1/0, rectangles method)
   - Integer: Transparent flag of the blit (-1 = method default, 0, 1)

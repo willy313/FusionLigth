@@ -84,6 +84,7 @@ public:
 	int GetType() { return type; }
 	BOOL IsValid() { return valid; }
 	BOOL HasAlpha() { return hasAlphaPlane; }
+	void Delete() { rows.clear(); valid = false; }
 	void Create(int w, int h, cSurface* proto) { rows.assign(h, std::string(w, 'X')); type = proto ? proto->type : 0; valid = proto != nullptr; pixelKey = 0; }
 	void CreateAlpha() { hasAlphaPlane = true; alphaFromImage = false; }    // "a completely transparent alpha channel"
 	void SetTransparentColor(COLORREF c) { transparent = c; }

@@ -1,5 +1,6 @@
 #include "../core/lumen.hpp"
 #include "../core/lumen_mask.hpp"
+#include "../core/lumen_direct.hpp"
 #include <chrono>
 #include <vector>
 #include <cstdio>
@@ -571,6 +572,30 @@ static void test_align() {
 	e.render(b); CHECK(e.originPxX() == ox && e.mapWidth() == w);   // a small scroll keeps the same tile-aligned window
 }
 
+static void test_direct_writers() {
+	// a 3 x 2 block written at (1, 1) into a 5 x 4 surface, in both row orders
+	const uint32_t src[6] = { 0x11A0B0C0, 0x22A1B1C1, 0x33A2B2C2, 0x44A3B3C3, 0x55A4B4C4, 0x66A5B5C5 };
+	for (int td = 0; td < 2; ++td) {
+		RowLayout a; a.topDown = td != 0; a.pitch = 8; a.bytesPerPixel = 1;
+		std::vector<uint8_t> plane(8 * 4, 0xEE);
+		writeAlphaBlock(plane.data(), a, 4, 1, 1, src, 3, 3, 2);
+		const int r1 = td ? 1 : 2, r2 = td ? 2 : 1;            // picture rows 1 and 2 in buffer rows
+		CHECK(plane[r1 * 8 + 1] == 0x11 && plane[r1 * 8 + 3] == 0x33 && plane[r2 * 8 + 2] == 0x55);
+		CHECK(plane[r1 * 8 + 0] == 0xEE && plane[r1 * 8 + 4] == 0xEE && plane[0] == 0xEE);   // nothing outside the block
+		RowLayout c; c.topDown = td != 0; c.pitch = 16; c.bytesPerPixel = 3;        // 24-bit BGR
+		std::vector<uint8_t> buf(16 * 4, 0);
+		writeColourBlock(buf.data(), c, 4, 1, 1, src, 3, 3, 2);
+		const uint8_t* p = &buf[r1 * 16 + 1 * 3];               // picture (1, 1) = src[0] = A0 B0 C0
+		CHECK(p[0] == 0xC0 && p[1] == 0xB0 && p[2] == 0xA0);
+		const uint8_t* q = &buf[r2 * 16 + 3 * 3];               // picture (3, 2) = src[5]
+		CHECK(q[0] == 0xC5 && q[1] == 0xB5 && q[2] == 0xA5);
+		RowLayout c4 = c; c4.bytesPerPixel = 4; c4.pitch = 20; c4.r = 0; c4.g = 1; c4.b = 2;   // 32-bit RGB
+		std::vector<uint8_t> b4(20 * 4, 0);
+		writeColourBlock(b4.data(), c4, 4, 1, 1, src, 3, 3, 2);
+		CHECK(b4[r1 * 20 + 4] == 0xA0 && b4[r1 * 20 + 6] == 0xC0 && b4[r1 * 20 + 7] == 0);   // alpha byte of 32-bit left alone
+	}
+}
+
 static void test_mask_decoders() {
 	// alpha plane with padded rows
 	const int w = 5, h = 3, pitch = 8;
@@ -632,7 +657,7 @@ int main() {
 	test_light_inside_caster(); test_culling_and_cache(); test_selective_invalidation();
 	test_upsert_and_limits(); test_brightness_sum_clamps(); test_attachment(); test_dynamic_caster();
 	test_clear_obstacles_and_resize(); test_divisors(); test_set_divisor(); test_huge_radius(); test_shaped_casters(); test_resize_changes_cell();
-	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_align(); test_mask_decoders();
+	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_align(); test_mask_decoders(); test_direct_writers();
 	std::printf("%d checks, %d failed\n", g_checks, g_fail);
 	bench();
 	return g_fail ? 1 : 0;
