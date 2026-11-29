@@ -1,4 +1,6 @@
 name: Build Lumen
+# Manual builds show their title (what changed) in the Actions list; other runs show the commit message.
+run-name: ${{ inputs.title && format('Build Lumen - {0}', inputs.title) || '' }}
 
 on:
   push:
@@ -7,6 +9,10 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      title:
+        description: "Short title for this build (what changed), shown in the Actions list"
+        type: string
+        default: ""
       object_access:
         description: "Enable object access (attach lights to objects, object shadow casters). Experimental: not yet compiled against the real SDK."
         type: boolean

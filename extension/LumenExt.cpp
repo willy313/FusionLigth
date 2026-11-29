@@ -1101,6 +1101,12 @@ REFLAG Extension::LumenHandle() {
 	// Only on frames where Lumen's picture changes: on the others Fusion has nothing to redraw and keeps the finished frame.
 	// If Fusion draws Lumen on such a frame anyway (it does when objects move under it, in some setups), that frame would
 	// darken the kept picture once more, so from then on every frame is redrawn.
+	if (S.softwareDisplay && S.frameTrace.size() < 150) {   // per frame: A = full redraw asked, then how many draws followed
+		S.frameTrace += S.redisplayAsked ? 'A' : '-';
+		S.frameTrace += std::to_string(S.drawsLastFrame);
+		S.frameTrace += ' ';
+	}
+	S.askedPrev = S.redisplayAsked;
 	S.redisplayAsked = false;
 	if (S.softwareDisplay && (redraw || S.alwaysRedisplay)) { Runtime.Redisplay(); ++S.redisplays; S.redisplayAsked = true; }
 	return redraw ? REFLAG::DISPLAY : (REFLAG)0;
@@ -1151,6 +1157,10 @@ static Surface& frameSurface(Extension& e, LumenState& S) {
 REFLAG Extension::LumenDisplay() {
 	if (!lx) return (REFLAG)0;
 	LumenState& S = *lx;
+	struct DrawTimer {   // how long Lumen's draw takes (DebugInfo "draw")
+		LumenState& S; std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+		~DrawTimer() { S.drawMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); }
+	} drawTimer{ S };
 	static int displayCalls = 0;
 	const bool logIt = displayCalls < 3;
 	if (logIt) { ++displayCalls; crumb("display #" + std::to_string(displayCalls) + ": begin"); }
@@ -1192,7 +1202,8 @@ REFLAG Extension::LumenDisplay() {
 		else {
 			S.clipZone = clip;
 			if (partial) ++S.zoneDraws;
-			else if (!S.alwaysRedisplay && S.redisplays > 0) {
+			// A full redraw asked for in the frame before may arrive one frame late; that draw is on a fresh picture too.
+			else if (!S.alwaysRedisplay && S.redisplays > 0 && !S.askedPrev) {
 				S.alwaysRedisplay = true;
 				crumb(std::string("display: Fusion drew Lumen without a full redraw and without clipping (clip ") + clip + "), redrawing every frame from now on");
 			}
@@ -1481,7 +1492,7 @@ const TCHAR* Extension::DebugInfo() {
 	const lumen::Stats& st = S.engine.stats();
 	const LumenGfx* G = S.gfx;
 	static const char* fmtName[] = { "rgba", "grey+alpha", "palette" };   // colour in use always means RGBA with colour
-	char b[2048];
+	char b[2600];
 	std::snprintf(b, sizeof b,
 		"lights %d (visible %d, rebuilt %d), rays %ld, composes %d, lightmap %dx%d at pixel size %d, "
 		"window %dx%d, handle %.2f ms, mask write %.2f ms, method %s%s (blits %d, levels %d), transparent %d, copyalpha %d, smooth %d, "
@@ -1489,7 +1500,7 @@ const TCHAR* Extension::DebugInfo() {
 		"gpu: %s, direct: %s, color %s, textures %s tile %d format %s: last update %d uploads (%d of %d tiles changed), encode %.2f write %.2f load %.2f ms, "
 		"uploads %ld skipped %ld deferred %ld, frame skipping up to %d (skipped %ld, calculation %.2f ms on %d threads, upload cost one texture %.1f ms, tile %.1f ms), "
 		"backdrops %s (%s, %s): tiles %d queued %d, cells %ld, tests %ld, "
-		"handles %ld draws %ld (last frame %d) frame surface changes %d, display %s (full redraws %ld%s, zone draws %ld, clip at full redraw %s, at zone draw %s), ambient-only scrolls %ld",
+		"handles %ld draws %ld (last frame %d) frame surface changes %d, display %s (full redraws %ld%s, zone draws %ld, clip at full redraw %s, at zone draw %s, draw %.2f ms, frames [%s]), ambient-only scrolls %ld",
 		st.lightsTotal, st.lightsVisible, st.lightsRecomputed, st.raysCast, st.composes,
 		S.engine.mapWidth(), S.engine.mapHeight(), S.engine.settings().divisor,
 		S.winW, S.winH, S.lastRenderMs, S.lastMaskMs, methodName(S.strategy), S.strategyConfirmed ? " (confirmed)" : "",
@@ -1501,7 +1512,7 @@ const TCHAR* Extension::DebugInfo() {
 		S.uploads, S.uploadsSkipped, S.uploadsDeferred, S.frameSkipMax, S.framesSkipped, S.lastCalcMs, S.engine.threads() + 1, S.avgFullMs, S.avgTileMs,
 		S.backdropObstacles ? "on" : "off", S.backdropStatus.c_str(), S.bdMeaningNote.c_str(), S.scanner.tilesDone(), S.scanner.tilesQueued(),
 		S.scanner.cellsFound(), S.scanner.tests(), S.handles, S.draws, S.drawsLastFrame, S.frameSurfaceChanges,
-		S.softwareDisplay ? "standard" : "direct3d", S.redisplays, S.alwaysRedisplay ? ", every frame" : ", only on changes", S.zoneDraws, S.clipFull.c_str(), S.clipZone.c_str(), S.uniformMoves);
+		S.softwareDisplay ? "standard" : "direct3d", S.redisplays, S.alwaysRedisplay ? ", every frame" : ", only on changes", S.zoneDraws, S.clipFull.c_str(), S.clipZone.c_str(), S.drawMs, S.frameTrace.c_str(), S.uniformMoves);
 	return text(S, b);
 }
 
