@@ -44,6 +44,7 @@ struct LumenGfx {
 	std::unique_ptr<DarkEdif::Surface> directTex;
 	int directW = 0, directH = 0, directSrcX = 0, directSrcY = 0;
 	bool directColour = false;           // the colour buffer holds colour (else plain black)
+	int directBlitMode = -1;             // which copy into the texture Fusion accepted: 0 with copy-alpha, 1 plain, -1 not yet
 	lumen::RowLayout colourRows, alphaRows;
 	std::string directNote = "not used";
 };

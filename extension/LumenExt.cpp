@@ -559,17 +559,30 @@ static bool writeDirect(Extension& e, LumenState& S) {
 	} else if (G.directColour) { G.directMem->Fill(RGB(0, 0, 0)); G.directColour = false; }
 	const auto t1 = clk::now();
 	if (logIt) crumb("direct: written, blitting into the texture");
-	const BOOL ok = G.directMem->Blit(*G.directTex->surf, x0, y0, x0, y0, w, h, BMODE_OPAQUE, BOP_COPY, 0, (ULONG)WinSurf_BlitOptions::CopyAlpha);
+	// Copy into the texture. The first Fusion test refused the copy of a rectangle (the source-rectangle Blit). DarkEdif
+	// copies whole surfaces into textures (its header: "Works with HWA destination"), so whole-surface copies are tried,
+	// with copy-alpha first, and the first that Fusion accepts is kept.
+	BOOL ok = FALSE;
+	for (int tries = 0; tries < 2 && !ok; ++tries) {
+		const int mode = G.directBlitMode >= 0 ? G.directBlitMode : tries;
+		if (mode == 0) ok = G.directMem->Blit(*G.directTex->surf, 0, 0, BMODE_OPAQUE, BOP_COPY, 0, (ULONG)WinSurf_BlitOptions::CopyAlpha);
+		else ok = G.directMem->Blit(*G.directTex->surf);
+		if (logIt) crumb(std::string("direct: blit ") + (mode == 0 ? "whole surface with copy-alpha" : "whole surface, plain") + (ok ? ": accepted" : ": refused"));
+		if (ok && G.directBlitMode < 0) {
+			G.directBlitMode = mode;
+			G.directNote += mode == 0 ? ", blit with copy-alpha" : ", plain blit";
+		}
+		if (G.directBlitMode >= 0) break;                // a mode that worked before: no other tries
+	}
 	const auto t2 = clk::now();
-	if (logIt) crumb(ok ? "direct: blit done" : "direct: blit failed");
-	if (!ok) { G.directNote = "blit into the texture failed"; return false; }
+	if (!ok) { G.directNote = "blit into the texture failed (whole surface, with and without copy-alpha)"; return false; }
 	S.encodeMs = std::chrono::duration<double, std::milli>(t1 - t0).count();   // reported as "encode": the memory writes
 	S.loadMs = std::chrono::duration<double, std::milli>(t2 - t1).count();     // and as "load": the blit to the GPU
 	S.lastUploadMs = S.encodeMs + S.loadMs;
 	if (S.measureCosts) S.avgFullMs = S.avgFullMs > 0 ? S.avgFullMs * 0.7 + S.lastUploadMs * 0.3 : S.lastUploadMs;
 	++S.uploads; S.uploadedPixels += (long)w * h;
 	G.lastFull.swap(cur);
-	G.mw = w; G.mh = h; G.texOriginX = tox; G.texOriginY = toy; G.directSrcX = x0; G.directSrcY = y0;
+	G.mw = w; G.mh = h; G.texOriginX = tox; G.texOriginY = toy; G.directSrcX = x0; G.directSrcY = y0;   // drawn from the visible part
 	G.fullMode = true; G.uploaded = true;
 	G.lastOriginX = S.engine.originPxX(); G.lastOriginY = S.engine.originPxY(); G.lastMw = mw; G.lastMh = mh;
 	S.lastUploads = (int)(S.uploads - uploads0);
