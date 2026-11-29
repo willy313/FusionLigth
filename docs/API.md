@@ -24,13 +24,13 @@ In the order of the action menu.
   - Float: Y position
   - Float: Radius in pixels
   - Float: Brightness (0 to 100)
-  - Integer: Lumen layer (0 = the usual one)
+  - Integer: Lumen layer (lights and objects on the same Lumen layer cast shadows)
 - **Create and attach light at object**: Create light <Light ID> on <Object to attach the light to> and attach it (radius <Radius in pixels>, brightness <Brightness>, Lumen layer <Lumen layer>, offset X=<Offset X>, Y=<Offset Y>)
   - Integer: Light ID (-1 = pick one automatically)
   - Object: Object to attach the light to
   - Float: Radius in pixels
   - Float: Brightness (0 to 100)
-  - Integer: Lumen layer (0 = the usual one)
+  - Integer: Lumen layer (lights and objects on the same Lumen layer cast shadows)
   - Float: Offset X
   - Float: Offset Y
 
@@ -102,13 +102,13 @@ In the order of the action menu.
 ##### Shadows > Set shadow casting > Active objects
 - **Add shadow at active object**: Make <Object that casts shadows> cast shadows on Lumen layer <Lumen layer>
   - Object: Object that casts shadows
-  - Integer: Lumen layer (0 = the usual one)
+  - Integer: Lumen layer (lights and objects on the same Lumen layer cast shadows)
 - **Add shadow at custom rectangle**: Add shadow rectangle at X=<X position>, Y=<Y position>, size <Width> x <Height> on Lumen layer <Lumen layer>
   - Integer: X position
   - Integer: Y position
   - Integer: Width
   - Integer: Height
-  - Integer: Lumen layer (0 = the usual one)
+  - Integer: Lumen layer (lights and objects on the same Lumen layer cast shadows)
 
 #### Shadows > Remove shadow casting
 - **Remove shadow at active object**: Stop <Object> casting shadows
@@ -136,6 +136,8 @@ In the order of the action menu.
 - **Set texture tile size**: Set texture tile size to <Tile size> lightmap pixels (0 = one texture for the whole lightmap)
   - Integer: Tile size (0 = one texture, 16 to 1024)
 - **Set colored lights on/off**: Set colored lights <On> (1 = on, 0 = off: lights are white, which is faster)
+  - Integer: On (1) or off (0)
+- **Set frame-rate protection on/off**: Set frame-rate protection <On> (1 = on: moving lights may trail by a frame or two instead of slowing the game, 0 = off)
   - Integer: On (1) or off (0)
 - **Set maximum lightmap updates per second**: Set maximum lightmap updates to <Updates per second> per second (0 = no limit)
   - Integer: Updates per second (0 = no limit)
@@ -195,3 +197,4 @@ In the order of the action menu.
   - **Lightmap pixel size** (list: 1 (sharpest), 2 (balanced), 4 (fast), 8 (fastest)): Resolution of the lighting. Larger is faster and softer; this setting has the biggest effect on speed (default: 2 (balanced))
   - **Texture tile size** (list: 64 (best for small moving lights and scrolling), 128 (balanced, recommended), 256, One texture (best for mostly still scenes)): How the lighting is sent to the graphics card. Smaller tiles are faster when only small parts change (small moving lights, scrolling); larger tiles or one texture are faster when most of the screen changes at once (big lights, ambient changes). Lumen already switches to one texture by itself when most of the screen changes, so 128 suits almost every game (default: 128 (balanced, recommended))
   - **Colored lights** (checkbox): Lights tint what they light in their colour. Off: every light is white, which makes updating the lighting several times cheaper when many coloured lights move (default: True)
+  - **Frame-rate protection** (checkbox): Keeps the game smooth when lights move every frame: after an expensive lighting update the next one or two wait, so a moving light may trail by a frame or two instead of the frame rate dropping. Still scenes are not affected (default: True)

@@ -287,21 +287,55 @@ static bool uploadPng(Extension& e, LumenState& S, const std::uint32_t* argb, in
 	return true;
 }
 
+// One texture for the lightmap, cut down to the part the window shows. The lightmap itself is rounded up to whole tiles
+// (128 px: 642 x 386 became 768 x 512), and uploading that padding cost about 60% more pixels on every update. The cut has
+// a 2 pixel margin and snaps to a 16 pixel grid, so a camera that moves a little does not force a new upload.
+static int floorDivI(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
+static void visibleCrop(const LumenState& S, int& x0, int& y0, int& x1, int& y1) {
+	const int d = S.engine.settings().divisor, mw = S.engine.mapWidth(), mh = S.engine.mapHeight();
+	const int ocx = S.engine.originPxX() / d, ocy = S.engine.originPxY() / d;
+	const int K = 16;
+	x0 = floorDivI(floorDivI(S.lastCamX, d) - ocx - 2, K) * K;
+	y0 = floorDivI(floorDivI(S.lastCamY, d) - ocy - 2, K) * K;
+	x1 = (floorDivI(floorDivI(S.lastCamX + S.winW + d - 1, d) - ocx + 2 + K - 1, K)) * K;
+	y1 = (floorDivI(floorDivI(S.lastCamY + S.winH + d - 1, d) - ocy + 2 + K - 1, K)) * K;
+	x0 = (std::max)(0, (std::min)(mw, x0)); x1 = (std::max)(x0, (std::min)(mw, x1));
+	y0 = (std::max)(0, (std::min)(mh, y0)); y1 = (std::max)(y0, (std::min)(mh, y1));
+	if (x1 <= x0 || y1 <= y0) { x0 = 0; y0 = 0; x1 = mw; y1 = mh; }
+}
+
 static bool pngFull(Extension& e, LumenState& S) {
 	LumenGfx& G = *S.gfx;
-	const int mw = S.engine.mapWidth(), mh = S.engine.mapHeight();
-	const int ox = S.engine.originPxX(), oy = S.engine.originPxY();
+	const int d = S.engine.settings().divisor, mw = S.engine.mapWidth();
 	const std::vector<std::uint32_t>& px = S.engine.pixels();
-	if (G.tex && G.fullMode && G.lastFull == px && G.mw == mw && G.mh == mh && G.texOriginX == ox && G.texOriginY == oy) {
+	int x0, y0, x1, y1;
+	visibleCrop(S, x0, y0, x1, y1);
+	const int w = x1 - x0, h = y1 - y0;
+	const int tox = S.engine.originPxX() + x0 * d, toy = S.engine.originPxY() + y0 * d;
+	std::vector<std::uint32_t> cur((size_t)w * h);
+	for (int y = 0; y < h; ++y) std::copy_n(&px[(size_t)(y0 + y) * mw + x0], w, &cur[(size_t)y * w]);
+	if (G.tex && G.fullMode && G.lastFull == cur && G.mw == w && G.mh == h && G.texOriginX == tox && G.texOriginY == toy) {
 		++S.uploadsSkipped;                              // the lightmap was recomposed but came out identical
 		return true;
 	}
-	if (!uploadPng(e, S, px.data(), mw, mh, mw, G.tex)) return false;
-	G.lastFull = px;
-	G.mw = mw; G.mh = mh; G.texOriginX = ox; G.texOriginY = oy;
+	if (!uploadPng(e, S, cur.data(), w, h, w, G.tex)) return false;
+	G.lastFull.swap(cur);
+	G.mw = w; G.mh = h; G.texOriginX = tox; G.texOriginY = toy;
 	G.fullMode = true;
 	for (auto& kv : G.tiles) kv.second.tex.reset();     // tile textures are stale now (their recorded content stays)
 	return true;
+}
+
+// Whether what was uploaded last still covers the window, so an upload may wait a frame or two.
+static bool uploadCoversView(const LumenState& S) {
+	const LumenGfx& G = *S.gfx;
+	if (G.fullMode || S.tileSize <= 0) {
+		const int d = S.engine.settings().divisor;
+		return G.tex && S.lastCamX >= G.texOriginX && S.lastCamY >= G.texOriginY &&
+			S.lastCamX + S.winW <= G.texOriginX + G.mw * d && S.lastCamY + S.winH <= G.texOriginY + G.mh * d;
+	}
+	return G.lastOriginX == S.engine.originPxX() && G.lastOriginY == S.engine.originPxY() &&
+		G.lastMw == S.engine.mapWidth() && G.lastMh == S.engine.mapHeight();
 }
 
 static void tileContent(const std::vector<std::uint32_t>& px, int mw, int mh, int T, int i, int j, std::vector<std::uint32_t>& out) {
@@ -646,7 +680,7 @@ static std::uint32_t rgbFrom(int r, int g, int b) {
 // leading number of the text is used ("2 (balanced)" -> 2, "One texture" -> 0).
 void Extension::LumenInit(float ambientPercent, int ambientColor, int lightColor, const std::wstring& lightFade, float edgeLighting,
 	bool backdropObstacles, const std::wstring& shadowShape,
-	const std::wstring& pixelSize, const std::wstring& tileSize, bool coloredLights, int objW, int objH) {
+	const std::wstring& pixelSize, const std::wstring& tileSize, bool coloredLights, bool frameRateProtection, int objW, int objH) {
 	crumb("init: begin");
 	lumen::Engine::Settings st;
 	const long ps = std::wcstol(pixelSize.c_str(), nullptr, 10);
@@ -668,6 +702,7 @@ void Extension::LumenInit(float ambientPercent, int ambientColor, int lightColor
 	lx->engine.setAmbientColor(fromColorRef((std::uint32_t)ambientColor));
 	lx->shapeMode = shadowShape.rfind(L"Bounding", 0) == 0 ? 0 : 1;
 	lx->engine.setTintEnabled(coloredLights);
+	lx->frameRateProtection = frameRateProtection;
 	lx->defaultColor = fromColorRef((std::uint32_t)lightColor);
 	const double fade = std::wcstod(lightFade.c_str(), nullptr);   // "2 (smooth)" -> 2
 	lx->defaultFalloff = fade >= 0.1 && fade <= 16 ? (float)fade : 2.0f;
@@ -777,18 +812,22 @@ REFLAG Extension::LumenDisplay() {
 	if (logIt) { ++displayCalls; crumb("display #" + std::to_string(displayCalls) + ": begin"); }
 	if (S.engine.pixels().empty()) return (REFLAG)0;
 	if (S.maskDirty) {
-		// Optional cap on texture uploads per second (PNG method). A deferred upload keeps the old textures, which are
-		// positioned by their own frame coordinates, so it is only deferred while the lightmap window has not moved.
+		// Deferring an upload keeps the old textures, so it only happens while they still cover the window.
+		//  - Frame-rate protection: an upload that took U ms is followed by up to min(3, U / 5) frames without one, so
+		//    uploads use at most about a quarter of the frame time. A light that moves every frame then trails it by a frame
+		//    or two instead of slowing the game down. Still scenes never upload, so they are unaffected.
+		//  - The optional cap on uploads per second.
 		const auto now = std::chrono::steady_clock::now();
 		bool defer = false;
-		if (S.maxUploadsPerSec > 0 && S.strategy == M_PNG && S.gfx && S.gfx->uploaded) {
-			const LumenGfx& G0 = *S.gfx;
-			const bool sameWindow = G0.lastOriginX == S.engine.originPxX() && G0.lastOriginY == S.engine.originPxY() &&
-				G0.lastMw == S.engine.mapWidth() && G0.lastMh == S.engine.mapHeight();
-			defer = sameWindow && std::chrono::duration<double>(now - S.lastUpload).count() < 1.0 / S.maxUploadsPerSec;
+		if (S.strategy == M_PNG && S.gfx && S.gfx->uploaded && uploadCoversView(S)) {
+			if (S.frameRateProtection && S.skipLeft > 0) { defer = true; --S.skipLeft; ++S.uploadsProtected; }
+			else if (S.maxUploadsPerSec > 0 && std::chrono::duration<double>(now - S.lastUpload).count() < 1.0 / S.maxUploadsPerSec) { defer = true; ++S.uploadsDeferred; }
 		}
-		if (defer) { S.forceRedraw = true; ++S.uploadsDeferred; }
-		else { rebuildMask(*this, S); S.maskDirty = false; S.lastUpload = now; }
+		if (defer) S.forceRedraw = true;
+		else {
+			rebuildMask(*this, S); S.maskDirty = false; S.lastUpload = now;
+			S.skipLeft = (S.frameRateProtection && S.strategy == M_PNG && S.lastUploads > 0) ? (std::min)(3, (int)(S.lastMaskMs / 5.0)) : 0;
+		}
 	}
 	if (!S.gfx || (S.strategy == M_RECTS ? !S.gfx->dot : S.strategy == M_PNG ? !S.gfx->uploaded : !S.gfx->mask)) return (REFLAG)0;
 	LumenGfx& G = *S.gfx;
@@ -995,6 +1034,8 @@ void Extension::SetDefaultFalloff(float p0) { lx->defaultFalloff = (std::max)(0.
 void Extension::SetDefaultEdge(float p0) { lx->defaultEdge = (std::max)(0.0f, (std::min)(64.0f, p0)); }
 void Extension::SetLightEdge(int p0, float p1) { if (!lx->engine.setEdge(p0, p1)) fail(*lx, "Edge lighting: no such light", p0); }
 
+void Extension::SetFrameRateProtection(int p0) { lx->frameRateProtection = p0 != 0; if (!p0) lx->skipLeft = 0; }
+
 void Extension::SetColoredLights(int p0) { lx->engine.setTintEnabled(p0 != 0); }
 
 void Extension::SetBackdropShadowsOn(int p0) {
@@ -1064,7 +1105,7 @@ const TCHAR* Extension::DebugInfo() {
 		"window %dx%d, handle %.2f ms, mask write %.2f ms, method %s%s (blits %d, levels %d), transparent %d, copyalpha %d, smooth %d, "
 		"shadow shape mode %d state %d masks %d (copy alpha %d, copy mask %d, bank mask %d, box %d), last [%s], mask layout %s, "
 		"color %s, textures %s tile %d format %s: last update %d uploads (%d of %d tiles changed), encode %.2f write %.2f load %.2f ms, "
-		"uploads %ld skipped %ld deferred %ld, "
+		"uploads %ld skipped %ld deferred %ld, frame-rate protection %s (waited %ld), "
 		"backdrops %s (%s, %s): tiles %d queued %d, cells %ld, tests %ld, "
 		"handles %ld draws %ld frame surface changes %d",
 		st.lightsTotal, st.lightsVisible, st.lightsRecomputed, st.raysCast, st.composes,
@@ -1074,7 +1115,7 @@ const TCHAR* Extension::DebugInfo() {
 		S.shapeMode, S.shapeState, S.shapeMasks, S.shapeFrom[1], S.shapeFrom[2], S.shapeFrom[3], S.shapeFrom[0], S.shapeLast.c_str(), S.maskLayoutNote.c_str(),
 		S.engine.colorInUse() ? (S.engine.tintEnabled() ? "on" : "on (ambient only, colored lights off)") : (S.engine.tintEnabled() ? "off" : "off (colored lights off)"), (G && !G->fullMode && S.tileSize > 0) ? "tiles" : "full", S.tileSize, fmtName[S.pngFormat],
 		S.lastUploads, S.lastTilesChanged, S.tilesTotal, S.encodeMs, S.writeMs, S.loadMs,
-		S.uploads, S.uploadsSkipped, S.uploadsDeferred,
+		S.uploads, S.uploadsSkipped, S.uploadsDeferred, S.frameRateProtection ? "on" : "off", S.uploadsProtected,
 		S.backdropObstacles ? "on" : "off", S.backdropStatus.c_str(), S.bdMeaningNote.c_str(), S.scanner.tilesDone(), S.scanner.tilesQueued(),
 		S.scanner.cellsFound(), S.scanner.tests(), S.handles, S.draws, S.frameSurfaceChanges);
 	return text(S, b);

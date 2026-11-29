@@ -21,7 +21,7 @@ How it works in one minute
     Ambient light:  Ambient brightness (%) 0-100, Ambient color (the colour of the darkness)
     Default light:  Light color, Light fade from center, Edge lighting (px) - what new lights start with
     Shadows:        Backdrops cast shadows, Shadow shape
-    Performance:    Lightmap pixel size, Texture tile size, Colored lights
+    Performance:    Lightmap pixel size, Texture tile size, Colored lights, Frame-rate protection
   Lumen objects placed with an older build may show a property error once: delete the Lumen object and insert
   it again (that also deletes its events, so try it on a copy of the project first).
 * Brightness is 0 to 100 everywhere (ambient, lights, and the expressions). Above 100 makes an extra-bright light.
@@ -128,6 +128,10 @@ Speed
     moving light) or the camera scrolls, only the affected or newly visible tiles are uploaded. When most of it changes
     (a big new light, an ambient change) one texture is uploaded for the whole lightmap. "Set texture tile size 0" turns
     tiles off (always one texture), for comparing.
+  * Only the part of the lightmap the window shows is uploaded as one texture (about a third fewer pixels than before).
+  * Frame-rate protection (property and "Set frame-rate protection on/off", on by default): after an expensive lighting
+    update the next one or two wait, so a light that moves every frame trails it by a frame or two instead of the frame
+    rate dropping. Still scenes are not affected. DebugInfo$( shows how many updates waited.
   * "Set maximum lightmap updates per second" caps uploads when many lights move every frame (0 = no limit).
   * "Debug: texture format" 1 (grey + alpha) or 2 (palette) makes the PNG files 2 or 4 times smaller. They are standard
     PNG formats, but not yet confirmed in Fusion: if the darkness looks wrong (solid black, or no smooth edges) go back

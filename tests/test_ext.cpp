@@ -21,7 +21,7 @@ static const std::map<std::string, std::wstring> kDefaultProps = {
 	{ "Ambient brightness (%)", L"0" }, { "Ambient color", L"0" }, { "Backdrops cast shadows", L"1" },
 	{ "Shadow shape", L"Follow image transparency" }, { "Lightmap pixel size", L"2 (balanced)" }, { "Texture tile size", L"128 (balanced, recommended)" },
 	{ "Colored lights", L"1" }, { "Light color", std::to_wstring(0xFFFFFF) }, { "Light fade from center", L"2 (smooth)" },
-	{ "Edge lighting (px)", L"2" } };
+	{ "Edge lighting (px)", L"2" }, { "Frame-rate protection", L"1" } };
 std::map<std::string, std::wstring> g_props = kDefaultProps;
 int g_unknownProps = 0;
 using DarkEdif::g_blits;
@@ -71,6 +71,23 @@ static BOOL mockColMask(HeaderObject*, int x, int y, int sx, int sy, int layer, 
 static RunObject makeActive(int fixed, int x, int y, int w, int h, int image) {
 	RunObject o = makeObj(fixed, x, y, w, h, w / 2, h / 2);
 	o.ho.hoType = (short)OBJ::ACTIVE; o.hasRoc = true; o.roc.image = image; return o;
+}
+
+// The full-texture upload holds the visible part of the lightmap: compare it with that part, pixel by pixel.
+static bool texMatchesLightmap(const Extension& x, const DarkEdif::Surface* tex, bool colour = false) {
+	if (!tex || !x.lx->gfx) return false;
+	const LumenGfx& G = *x.lx->gfx;
+	const int d = x.lx->engine.settings().divisor, mw = x.lx->engine.mapWidth();
+	const int x0 = (G.texOriginX - x.lx->engine.originPxX()) / d, y0 = (G.texOriginY - x.lx->engine.originPxY()) / d;
+	if (tex->w != (size_t)G.mw || tex->h != (size_t)G.mh || x0 < 0 || y0 < 0) return false;
+	const auto& px = x.lx->engine.pixels();
+	for (int y = 0; y < G.mh; ++y)
+		for (int xx = 0; xx < G.mw; ++xx) {
+			const std::uint32_t v = px[(size_t)(y0 + y) * mw + x0 + xx];
+			if (tex->alphaPlane[(size_t)y * tex->alphaPitch + xx] != (v >> 24)) return false;
+			if (colour && tex->pix[(size_t)y * G.mw + xx] != (v & 0xFFFFFF)) return false;
+		}
+	return true;
 }
 
 int main() {
@@ -210,16 +227,15 @@ int main() {
 		CHECK(DarkEdif::g_pngLoads == loadsBefore + 1 && !DarkEdif::g_lastPngPath.empty());
 		CHECK(g_blits.size() == 1 && g_blits[0].op == BlitOperation::Copy && g_blits[0].transparent);
 		CHECK(g_blits[0].flags == (BlitOptions::CopyAlpha | BlitOptions::AntiAliasing));   // defaults: the flag the notes use, plus smoothing
-		CHECK(g_blits[0].srcW == e.lx->engine.mapWidth() && g_blits[0].dr - g_blits[0].dl == e.lx->engine.blitWidth());
+		const LumenGfx& G3 = *e.lx->gfx; const int d3 = e.lx->engine.settings().divisor;
+		CHECK(g_blits[0].srcW == G3.mw && g_blits[0].dr - g_blits[0].dl == G3.mw * d3);
+		// only the visible part is uploaded: smaller than the tile-rounded lightmap, but covering the 640 x 480 window
+		CHECK(G3.mw < e.lx->engine.mapWidth() && G3.texOriginX <= rh.get_WindowX() && G3.texOriginX + G3.mw * d3 >= rh.get_WindowX() + 640);
+		CHECK(G3.texOriginY <= rh.get_WindowY() && G3.texOriginY + G3.mh * d3 >= rh.get_WindowY() + 480);
 		const DarkEdif::Surface* tex = DarkEdif::g_lastBlitSource;
-		const int gx = 200 / 2 - e.lx->engine.originPxX() / 2, gy = 150 / 2 - e.lx->engine.originPxY() / 2;
-		CHECK(tex && tex->hasAlpha && tex->w == (size_t)e.lx->engine.mapWidth());
-		CHECK(tex->alphaPlane[(size_t)gy * tex->alphaPitch + gx] < 20 && tex->alphaPlane[0] == 255);      // decoded from the PNG we wrote
-		bool same = true;                                                                                  // every pixel survives encode + decode
-		for (int y = 0; y < e.lx->engine.mapHeight() && same; ++y)
-			for (int x = 0; x < e.lx->engine.mapWidth(); ++x)
-				if (tex->alphaPlane[(size_t)y * tex->alphaPitch + x] != (e.lx->engine.pixels()[(size_t)y * e.lx->engine.mapWidth() + x] >> 24)) { same = false; break; }
-		CHECK(same);
+		const int gx = (200 - G3.texOriginX) / 2, gy = (150 - G3.texOriginY) / 2;
+		CHECK(tex && tex->hasAlpha && tex->alphaPlane[(size_t)gy * tex->alphaPitch + gx] < 20 && tex->alphaPlane[0] == 255);   // decoded from the PNG we wrote
+		CHECK(texMatchesLightmap(e, tex));                                                                // every pixel survives encode + decode
 		e.SetRenderOptions(3, 16, 0, 0, 0, 0); g_blits.clear(); e.LumenDisplay();                         // options override the defaults
 		CHECK(g_blits.size() == 1 && !g_blits[0].transparent && g_blits[0].flags == BlitOptions::None);
 		e.SetRenderOptions(0, 16, 0, -1, -1, -1);
@@ -549,12 +565,7 @@ int main() {
 		// texture formats: grey + alpha and palette decode to the same alpha
 		for (int fmt = 1; fmt <= 2; ++fmt) {
 			x.SetTextureFormat(fmt); x.LumenHandle(); g_blits.clear(); x.LumenDisplay();
-			const DarkEdif::Surface* tex = DarkEdif::g_lastBlitSource;
-			const auto& px = x.lx->engine.pixels(); const int mw = x.lx->engine.mapWidth();
-			bool same = tex && tex->w == (size_t)mw;
-			for (int yy = 0; same && yy < x.lx->engine.mapHeight(); ++yy)
-				for (int xx = 0; xx < mw; ++xx) if (tex->alphaPlane[(size_t)yy * tex->alphaPitch + xx] != (px[(size_t)yy * mw + xx] >> 24)) { same = false; break; }
-			CHECK(same && g_blits.size() == 1);
+			CHECK(texMatchesLightmap(x, DarkEdif::g_lastBlitSource) && g_blits.size() == 1);
 		}
 		x.SetTextureFormat(0);
 		// tile size 0: always one texture
@@ -573,6 +584,27 @@ int main() {
 		r.winX = 300; x.LumenHandle(); x.LumenDisplay();              // the window moved: never deferred
 		CHECK(x.lx->uploads > up3 && !x.lx->maskDirty);
 		x.SetMaxTextureUpdates(0);
+		// frame-rate protection: after an expensive upload (here: as if it took 13 ms, 2 frames to wait) the next updates wait
+		// while the old texture still covers the window; a camera move past it never waits
+		x.SetTextureTiles(0); r.winX = 0; x.LumenHandle(); x.LumenDisplay();
+		{
+			const long up = x.lx->uploads, prot = x.lx->uploadsProtected;
+			x.lx->skipLeft = 2;
+			x.SetLightPosition(1, 360, 200); x.LumenHandle(); x.LumenDisplay();
+			CHECK(x.lx->uploads == up && x.lx->uploadsProtected == prot + 1 && x.lx->maskDirty);
+			CHECK(x.LumenHandle() == REFLAG::DISPLAY); x.LumenDisplay();                 // asks to be drawn again; waits once more
+			CHECK(x.lx->uploads == up && x.lx->uploadsProtected == prot + 2);
+			x.LumenHandle(); x.LumenDisplay();                                            // then it uploads
+			CHECK(x.lx->uploads == up + 1 && !x.lx->maskDirty && x.lx->skipLeft == 0);   // (mock uploads are fast: no new wait)
+			x.lx->skipLeft = 2; x.SetLightPosition(1, 362, 200);
+			r.winX = 900; x.LumenHandle(); x.LumenDisplay();                              // the window moved past the texture
+			CHECK(x.lx->uploads == up + 2);
+			r.winX = 0; x.LumenHandle(); x.LumenDisplay();
+			x.SetFrameRateProtection(0); x.lx->skipLeft = 0; x.SetLightPosition(1, 364, 200); x.LumenHandle(); x.LumenDisplay();
+			CHECK(x.lx->uploads == up + 4 && std::wcsstr(x.DebugInfo(), L"frame-rate protection off") != nullptr);
+			x.SetFrameRateProtection(1);
+			CHECK(std::wcsstr(x.DebugInfo(), L"frame-rate protection on") != nullptr);
+		}
 		CHECK(std::wcsstr(x.DebugInfo(), L"format rgba") != nullptr && std::wcsstr(x.DebugInfo(), L"frame surface changes 0") != nullptr);
 		setenv("TMPDIR", dir1.c_str(), 1);
 	}
@@ -590,8 +622,10 @@ int main() {
 		CHECK(std::fabs(x.Ambient() - 25.0f) < 1e-4f && x.lx->engine.ambientColor() == 0x204080 && x.AmbientColor() == 0x804020);
 		CHECK(x.lx->shapeMode == 0 && x.lx->engine.settings().divisor == 4 && x.lx->tileSize == 0 && x.lx->engine.settings().align == 1);
 		CHECK(!x.lx->backdropObstacles && x.lx->engine.tintEnabled());
-		g_props["Colored lights"] = L"0";
-		{ Extension x3(&r, &so, &edq); CHECK(!x3.lx->engine.tintEnabled()); }
+		g_props["Colored lights"] = L"0"; g_props["Frame-rate protection"] = L"0";
+		{ Extension x3(&r, &so, &edq); CHECK(!x3.lx->engine.tintEnabled() && !x3.lx->frameRateProtection); }
+		g_props["Frame-rate protection"] = L"1";
+		CHECK(x.lx->frameRateProtection);
 		g_props["Colored lights"] = L"1";
 		CHECK(x.lx->defaultColor == 0xFFFFFF && x.lx->defaultFalloff == 2.0f && x.lx->defaultEdge == 2.0f);
 		g_props["Light color"] = std::to_wstring(0x00A0FF); g_props["Light fade from center"] = L"1.5"; g_props["Edge lighting (px)"] = L"6";
@@ -620,15 +654,8 @@ int main() {
 		x.LumenHandle(); g_blits.clear(); x.LumenDisplay();
 		CHECK(x.lx->engine.colorInUse() && std::wcsstr(x.DebugInfo(), L"color on") != nullptr);
 		{
-			const DarkEdif::Surface* tex = DarkEdif::g_lastBlitSource;
+			CHECK(texMatchesLightmap(x, DarkEdif::g_lastBlitSource, true));   // colour and coverage survive encode + decode
 			const auto& px = x.lx->engine.pixels(); const int mw = x.lx->engine.mapWidth();
-			bool same = tex && tex->w == (size_t)mw;
-			for (int yy = 0; same && yy < x.lx->engine.mapHeight(); ++yy)
-				for (int xx = 0; xx < mw; ++xx) {
-					const std::uint32_t v = px[(size_t)yy * mw + xx];
-					if (tex->alphaPlane[(size_t)yy * tex->alphaPitch + xx] != (v >> 24) || tex->pix[(size_t)yy * mw + xx] != (v & 0xFFFFFF)) { same = false; break; }
-				}
-			CHECK(same);                                                   // colour and coverage survive encode + decode
 			const int d = x.lx->engine.settings().divisor;
 			const std::uint32_t far = px[0], mid = px[(size_t)(200 / d - x.lx->engine.originPxY() / d) * mw + (301 / d - x.lx->engine.originPxX() / d)];
 			CHECK((far & 0xFFFFFF) == 0x000050 && (far >> 24) == 255);       // darkness in the ambient colour

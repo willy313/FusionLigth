@@ -36,7 +36,7 @@ ACTIONS = [
      [(F, "Ambient brightness (0 to 100)")], "Ambient light"),
  Act("CreateLight", "Create light at position", "Create light %0 at X=%1, Y=%2 (radius %3, brightness %4, Lumen layer %5)",
      [(I, "Light ID (-1 = pick one automatically)"), (F, "X position"), (F, "Y position"), (F, "Radius in pixels"),
-      (F, "Brightness (0 to 100)"), (I, "Lumen layer (0 = the usual one)")], "Lights"),
+      (F, "Brightness (0 to 100)"), (I, "Lumen layer (lights and objects on the same Lumen layer cast shadows)")], "Lights"),
  Act("DeleteLight", "Delete light", "Delete light %0", [(I, "Light ID")], "Lights"),
  Act("DeleteAllLights", "Delete all lights", "Delete all lights", [], "Lights"),
  Act("SetLightPosition", "Set light position", "Set position of light %0 to X=%1, Y=%2", [(I, "Light ID"), (F, "X position"), (F, "Y position")], "Lights"),
@@ -48,16 +48,16 @@ ACTIONS = [
  Act("CreateLightOnObject", "Create and attach light at object",
      "Create light %0 on %1 and attach it (radius %2, brightness %3, Lumen layer %4, offset X=%5, Y=%6)",
      [(I, "Light ID (-1 = pick one automatically)"), (O, "Object to attach the light to"), (F, "Radius in pixels"),
-      (F, "Brightness (0 to 100)"), (I, "Lumen layer (0 = the usual one)"), (F, "Offset X"), (F, "Offset Y")], "Lights"),
+      (F, "Brightness (0 to 100)"), (I, "Lumen layer (lights and objects on the same Lumen layer cast shadows)"), (F, "Offset X"), (F, "Offset Y")], "Lights"),
  Act("AttachLightToObject", "Attach light to object", "Attach light %0 to %1 (offset X=%2, Y=%3)",
      [(I, "Light ID"), (O, "Object to follow"), (F, "Offset X"), (F, "Offset Y")], "Lights"),
  Act("DetachLight", "Detach light from object", "Detach light %0 from its object", [(I, "Light ID")], "Lights"),
  Act("AddObstacleRect", "Add shadow at custom rectangle", "Add shadow rectangle at X=%0, Y=%1, size %2 x %3 on Lumen layer %4",
-     [(I, "X position"), (I, "Y position"), (I, "Width"), (I, "Height"), (I, "Lumen layer (0 = the usual one)")], "Shadows"),
+     [(I, "X position"), (I, "Y position"), (I, "Width"), (I, "Height"), (I, "Lumen layer (lights and objects on the same Lumen layer cast shadows)")], "Shadows"),
  Act("ClearObstacles", "Remove shadows at custom rectangles on a Lumen layer", "Remove all shadow rectangles on Lumen layer %0",
      [(I, "Lumen layer")], "Shadows"),
  Act("AddShadowCasterObject", "Add shadow at active object", "Make %0 cast shadows on Lumen layer %1",
-     [(O, "Object that casts shadows"), (I, "Lumen layer (0 = the usual one)")], "Shadows"),
+     [(O, "Object that casts shadows"), (I, "Lumen layer (lights and objects on the same Lumen layer cast shadows)")], "Shadows"),
  Act("RemoveShadowCasterObject", "Remove shadow at active object", "Stop %0 casting shadows", [(O, "Object")], "Shadows"),
  Act("SetQuality", "Set lightmap pixel size", "Set lightmap pixel size to %0 (1 = sharpest, 4 = fastest)", [(I, "Pixel size (1 to 16)")], "Performance"),
  Act("SetRenderOptions", "Debug: render options",
@@ -110,6 +110,9 @@ ACTIONS = [
      [(O, "Object"), (I, "Lumen layer")], "Shadows"),
  Act("SetColoredLights", "Set colored lights on/off", "Set colored lights %0 (1 = on, 0 = off: lights are white, which is faster)",
      [(I, "On (1) or off (0)")], "Performance"),
+ Act("SetFrameRateProtection", "Set frame-rate protection on/off",
+     "Set frame-rate protection %0 (1 = on: moving lights may trail by a frame or two instead of slowing the game, 0 = off)",
+     [(I, "On (1) or off (0)")], "Performance"),
 ]
 
 # The action menu, in the order it appears in Fusion. Names are action functions; "---" is a separator line, which
@@ -132,7 +135,7 @@ ACTION_MENU = [
    ("Remove shadow casting", ["RemoveShadowCasterObject", "RemoveObstacleRect", "RemoveAllShadowCasterObjects", "ClearAllObstacles", "ClearObstacles"]),
    ("Shadow settings", ["SetShadowShape", "SetObjectShadowLayer"]),
  ]),
- ("Performance", ["SetQuality", "SetTextureTiles", "SetColoredLights", "SetMaxTextureUpdates"]),
+ ("Performance", ["SetQuality", "SetTextureTiles", "SetColoredLights", "SetFrameRateProtection", "SetMaxTextureUpdates"]),
  ("Light debug", ["SetRenderOptions", "ShowBlendTest", "SetTextureFormat", "DebugShadowMask", "DebugShadowSource", "DebugBackdropMeaning"]),
  "---",
 ]
@@ -184,6 +187,7 @@ PROPERTIES = [
   "128 (balanced, recommended)", ["64 (best for small moving lights and scrolling)", "128 (balanced, recommended)", "256",
                                   "One texture (best for mostly still scenes)"]),
  ("checkbox", "Colored lights", "Lights tint what they light in their colour. Off: every light is white, which makes updating the lighting several times cheaper when many coloured lights move", True, None),
+ ("checkbox", "Frame-rate protection", "Keeps the game smooth when lights move every frame: after an expensive lighting update the next one or two wait, so a moving light may trail by a frame or two instead of the frame rate dropping. Still scenes are not affected", True, None),
 ]
 
 
@@ -438,7 +442,8 @@ def members_inc():
     L += ["std::unique_ptr<LumenState> lx;",
           "void LumenInit(float ambientPercent, int ambientColor, int lightColor, const std::wstring& lightFade, float edgeLighting,",
           "               bool backdropObstacles, const std::wstring& shadowShape,",
-          "               const std::wstring& pixelSize, const std::wstring& tileSize, bool coloredLights, int objW, int objH);",
+          "               const std::wstring& pixelSize, const std::wstring& tileSize, bool coloredLights, bool frameRateProtection,",
+          "               int objW, int objH);",
           "REFLAG LumenHandle();", "REFLAG LumenDisplay();", ""]
     L += ["// Actions"] + [decl("void", a.fn, a.params) for a in ACTIONS]
     L += ["// Conditions"] + [decl("bool", c.fn, c.params) for c in CONDITIONS]
@@ -461,6 +466,7 @@ def ctor_inc():
           "          std::wstring(edPtr->Props.GetPropertyStr(std::string_view(\"Lightmap pixel size\"))),",
           "          std::wstring(edPtr->Props.GetPropertyStr(std::string_view(\"Texture tile size\"))),",
           "          edPtr->Props.IsPropChecked(std::string_view(\"Colored lights\")),",
+          "          edPtr->Props.IsPropChecked(std::string_view(\"Frame-rate protection\")),",
           "          (int)edPtr->objSize.width, (int)edPtr->objSize.height);"]
     return "\n".join(L) + "\n"
 
