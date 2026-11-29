@@ -241,6 +241,7 @@ private:
 	std::vector<std::uint8_t> gpuMask_;
 	IRect gpuMaskRect_{ 0, 0, 0, 0 };
 	bool gpuMaskStale_ = true;
+	std::vector<IRect> gpuDirty_;          // obstacle changes (world pixels) not yet in gpuMask_
 	std::uint64_t gpuMaskVersion_ = 0, hitsCounter_ = 0;
 };
 

@@ -682,6 +682,22 @@ static void test_gpu_matches_cpu() {
 	e.render(V);
 	GpuFrame f5; e.gpuFrame(f5);
 	CHECK(f5.lights[0].x == 260 && f5.lights[0].hitsVersion != f4.lights[0].hitsVersion);
+	{   // obstacle changes patch the GPU mask: only the changed boxes, and the result equals a full rebuild
+		e.addObstacle(0, { 100, 300, 120, 320 }); e.render(V);
+		GpuFrame p1; e.gpuFrame(p1);
+		CHECK(!p1.maskFull && p1.maskUpdates.size() == 1 && p1.maskVersion == f5.maskVersion + 1);
+		const GpuFrame::Box b = p1.maskUpdates[0];
+		CHECK(b.w == 3 && b.h == 3 && b.x == 96 / 8 - p1.maskX && b.y == 296 / 8 - p1.maskY);   // 8 px cells: 96..120 x 296..320
+		std::vector<std::uint8_t> patched(p1.mask, p1.mask + (size_t)p1.maskW * p1.maskH);
+		e.setGpuMode(false); e.setGpuMode(true); e.render(V);   // forces a full rebuild
+		GpuFrame p2; e.gpuFrame(p2);
+		CHECK(p2.maskFull && p2.maskW == p1.maskW && std::equal(patched.begin(), patched.end(), p2.mask));
+		e.removeObstacle(0, { 100, 300, 120, 320 }); e.render(V);
+		GpuFrame p3; e.gpuFrame(p3);
+		CHECK(!p3.maskFull && p3.maskUpdates.size() == 1 && p3.mask[(size_t)(310 / 8 - p3.maskY) * p3.maskW + (110 / 8 - p3.maskX)] == 0);
+		GpuFrame p4; e.gpuFrame(p4);
+		CHECK(p4.maskVersion == p3.maskVersion && p4.maskUpdates.empty());   // nothing new: same version
+	}
 	e.setGpuMode(false); CHECK(e.render(V) && !e.pixels().empty());   // and back to the CPU picture
 }
 

@@ -39,6 +39,11 @@ struct GpuFrame {
 	int maskX = 0, maskY = 0, maskW = 0, maskH = 0;   // in cells
 	const std::uint8_t* mask = nullptr;
 	std::uint64_t maskVersion = 0;
+	// What changed since the previous version (maskVersion - 1): either everything (maskFull) or these boxes, in cells
+	// relative to the mask's top-left. A renderer that missed a version uploads everything.
+	struct Box { int x, y, w, h; };
+	bool maskFull = true;
+	std::vector<Box> maskUpdates;
 	std::vector<GpuLight> lights;
 };
 
@@ -51,6 +56,7 @@ public:
 	// How long the graphics card took for Lumen's pass, in ms, averaged over recent frames (measured with timestamp queries,
 	// read a few frames later so nothing waits for the card). Negative until a measurement arrived.
 	virtual double gpuMs() const { return -1; }
+	virtual std::string stats() const { return std::string(); }   // upload counts (DebugInfo)
 #ifdef _WIN32
 	// device: ID3D11Device*, context: ID3D11DeviceContext* (from Fusion's GetDriverInfo). Null + error if it cannot start.
 	static std::unique_ptr<GpuRenderer> createD3D11(void* device, void* context, std::string& error);

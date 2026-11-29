@@ -598,9 +598,11 @@ static bool writeGpu(Extension& e, LumenState& S) {
 		lumen::View v; v.camX = S.lastCamX; v.camY = S.lastCamY; v.width = S.winW; v.height = S.winH;
 		S.engine.render(v);
 	}
+	const auto tPrep = clk::now();
 	lumen::GpuFrame f;
 	S.engine.gpuFrame(f);
 	f.premultiply = S.gpuPremultiply;
+	S.gpuPrepMs = std::chrono::duration<double, std::milli>(clk::now() - tPrep).count();
 	if (!gpuTarget(S, D.surf, f.width, f.height)) return false;
 	static int logged = 0;
 	const bool logIt = logged < 3;
@@ -1512,7 +1514,13 @@ const TCHAR* Extension::DebugInfo() {
 	const LumenGfx* G = S.gfx;
 	std::string gpuText = (G && G->gpuNote == "not used" && !g_gpuHistory.empty()) ? g_gpuHistory : G ? G->gpuNote : "-";
 #if defined(_WIN32) && defined(FUSION_INTERNAL_ACCESS)
-	if (G && G->gpu && G->gpu->gpuMs() >= 0) { char t[64]; std::snprintf(t, sizeof t, ", card time %.3f ms per pass", G->gpu->gpuMs()); gpuText += t; }
+	if (G && G->gpu) {
+		char t[160];
+		std::snprintf(t, sizeof t, ", prepare %.3f ms, send and draw %.3f ms", S.gpuPrepMs, S.loadMs); gpuText += t;
+		if (G->gpu->gpuMs() >= 0) { std::snprintf(t, sizeof t, ", card time %.3f ms per pass", G->gpu->gpuMs()); gpuText += t; }
+		const std::string st = G->gpu->stats();
+		if (!st.empty()) gpuText += ", " + st;
+	}
 #endif
 	char b[2600];
 	std::snprintf(b, sizeof b,

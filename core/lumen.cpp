@@ -308,23 +308,50 @@ void Engine::gpuFrame(GpuFrame& f) {
 	for (const GpuLight& g : f.lights) if (g.rays > 0) { anyRays = true; break; }
 	const IRect& m = gpuMaskRect_;
 	const bool inside = r.l >= m.l && r.t >= m.t && r.r <= m.r && r.b <= m.b;
-	if (anyRays && (gpuMaskStale_ || !inside)) {
-		const int M = 64;
-		const IRect e{ std::max(0, r.l - M), std::max(0, r.t - M), std::min(grid_.cellsWide(), r.r + M), std::min(grid_.cellsHigh(), r.b + M) };
-		const int w = std::max(0, e.r - e.l), h = std::max(0, e.b - e.t);
-		gpuMask_.assign((size_t)w * h, 0);
-		const int cw = grid_.cellsWide();
+	const int cw = grid_.cellsWide();
+	// cells (x0..x1, y0..y1) of the mask from the grid, every layer OR'ed (m is gpuMaskRect_, read at each call)
+	auto fill = [&](int x0, int y0, int x1, int y1) {
+		const int mw = std::max(0, m.r - m.l);
+		std::uint8_t* base = gpuMask_.data();
+		for (int y = y0; y < y1; ++y) std::fill(base + (std::ptrdiff_t)(y - m.t) * mw + (x0 - m.l), base + (std::ptrdiff_t)(y - m.t) * mw + (x1 - m.l), (std::uint8_t)0);
 		for (int id : grid_.layerIds()) {
 			const uint16_t* src = grid_.layerData(id);
 			if (!src) continue;
 			const std::uint8_t bit = id == kBackdropLayer ? 0x80 : (std::uint8_t)(1u << std::min(6, std::max(0, id)));
-			for (int y = 0; y < h; ++y) {
-				const uint16_t* row = src + (size_t)(e.t + y) * cw + e.l;
-				std::uint8_t* out = &gpuMask_[(size_t)y * w];
-				for (int x = 0; x < w; ++x) if (row[x]) out[x] |= bit;
+			for (int y = y0; y < y1; ++y) {
+				const uint16_t* row = src + (size_t)y * cw;
+				std::uint8_t* out = base + (std::ptrdiff_t)(y - m.t) * mw - m.l;   // indexed with grid columns
+				for (int x = x0; x < x1; ++x) if (row[x]) out[x] |= bit;
 			}
 		}
-		gpuMaskRect_ = e; gpuMaskStale_ = false; ++gpuMaskVersion_;
+	};
+	f.maskFull = false; f.maskUpdates.clear();
+	if (!anyRays) {
+		if (!gpuDirty_.empty()) { gpuMaskStale_ = true; gpuDirty_.clear(); }   // nobody reads it now: rebuilt when needed
+	} else if (gpuMaskStale_ || !inside) {
+		// Built with a margin of 64 cells, so scrolling rebuilds and uploads it only every 64 cells.
+		const int M = 64;
+		gpuMaskRect_ = IRect{ std::max(0, r.l - M), std::max(0, r.t - M), std::min(grid_.cellsWide(), r.r + M), std::min(grid_.cellsHigh(), r.b + M) };
+		gpuMask_.assign((size_t)std::max(0, gpuMaskRect_.r - gpuMaskRect_.l) * std::max(0, gpuMaskRect_.b - gpuMaskRect_.t), 0);
+		gpuDirty_.clear();
+		fill(m.l, m.t, m.r, m.b);
+		gpuMaskStale_ = false; ++gpuMaskVersion_; f.maskFull = true;
+	} else if (!gpuDirty_.empty()) {
+		// Only what changed: a moving shadow caster or newly read backdrops touch a few cells, not the whole mask.
+		long area = 0;
+		for (const IRect& d : gpuDirty_) {
+			const int x0 = std::max(m.l, floorDiv(d.l, C)), x1 = std::min(m.r, ceilDiv(d.r, C));
+			const int y0 = std::max(m.t, floorDiv(d.t, C)), y1 = std::min(m.b, ceilDiv(d.b, C));
+			if (x1 <= x0 || y1 <= y0) continue;
+			fill(x0, y0, x1, y1);
+			f.maskUpdates.push_back({ x0 - m.l, y0 - m.t, x1 - x0, y1 - y0 });
+			area += (long)(x1 - x0) * (y1 - y0);
+		}
+		gpuDirty_.clear();
+		if (!f.maskUpdates.empty()) {
+			++gpuMaskVersion_;
+			if (area * 4 > (long)(m.r - m.l) * (m.b - m.t) || f.maskUpdates.size() > 64) { f.maskFull = true; f.maskUpdates.clear(); }   // as cheap to send it all
+		}
 	}
 	f.maskX = gpuMaskRect_.l; f.maskY = gpuMaskRect_.t;
 	f.maskW = std::max(0, gpuMaskRect_.r - gpuMaskRect_.l); f.maskH = std::max(0, gpuMaskRect_.b - gpuMaskRect_.t);
@@ -634,7 +661,7 @@ bool Engine::render(const View& v) {
 
 	// Obstacle changes invalidate only the lights whose box they touch (same layer).
 	const auto dirtyRects = grid_.takeDirty();
-	if (!dirtyRects.empty()) gpuMaskStale_ = true;
+	if (gpuMode_) for (auto& dr : dirtyRects) gpuDirty_.push_back(dr.rect);   // patched into the GPU mask in gpuFrame
 	if (!dirtyRects.empty()) {
 		const float C = (float)grid_.cell();
 		for (auto& kv : caches_) {

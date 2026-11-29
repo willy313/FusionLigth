@@ -101,6 +101,9 @@ public:
 	}
 
 	double gpuMs() const override { return gpuMs_; }
+	std::string stats() const override {
+		return "obstacle map sent whole " + std::to_string(maskFullUploads_) + " times, in pieces " + std::to_string(maskPartial_);
+	}
 
 	std::string describe() const override {
 		const char* lv = level_ >= D3D_FEATURE_LEVEL_11_0 ? "11" : level_ >= D3D_FEATURE_LEVEL_10_1 ? "10.1" : "10";
@@ -126,7 +129,15 @@ public:
 		const int mw = (std::max)(1, f.maskW), mh = (std::max)(1, f.maskH);
 		if (!ensureMask(mw, mh, err)) return false;
 		if (f.maskVersion != maskVersion_ || !maskFilled_) {
-			if (f.mask && f.maskW > 0 && f.maskH > 0) ctx_->UpdateSubresource(maskTex_, 0, nullptr, f.mask, (UINT)f.maskW, 0);
+			// Only the changed boxes when this is the very next version of a mask we hold; otherwise all of it.
+			const bool partial = maskFilled_ && !f.maskFull && f.maskVersion == maskVersion_ + 1 && f.mask && f.maskW > 0;
+			if (partial) {
+				for (const GpuFrame::Box& b : f.maskUpdates) {
+					D3D11_BOX box = { (UINT)b.x, (UINT)b.y, 0, (UINT)(b.x + b.w), (UINT)(b.y + b.h), 1 };
+					ctx_->UpdateSubresource(maskTex_, 0, &box, f.mask + (size_t)b.y * f.maskW + b.x, (UINT)f.maskW, 0);
+				}
+				maskPartial_ += (long)f.maskUpdates.size();
+			} else if (f.mask && f.maskW > 0 && f.maskH > 0) { ctx_->UpdateSubresource(maskTex_, 0, nullptr, f.mask, (UINT)f.maskW, 0); ++maskFullUploads_; }
 			else { const UINT8 zero = 0; D3D11_BOX b = { 0, 0, 0, 1, 1, 1 }; ctx_->UpdateSubresource(maskTex_, 0, &b, &zero, 1, 0); }
 			maskVersion_ = f.maskVersion; maskFilled_ = true;
 		}
@@ -265,6 +276,7 @@ private:
 	ID3D11Texture2D* hitsTex_ = nullptr; ID3D11ShaderResourceView* hitsSrv_ = nullptr; int hitsRows_ = 0;
 	ID3D11Texture2D* maskTex_ = nullptr; ID3D11ShaderResourceView* maskSrv_ = nullptr; int maskW_ = 0, maskH_ = 0;
 	std::uint64_t maskVersion_ = ~0ull; bool maskFilled_ = false;
+	long maskFullUploads_ = 0, maskPartial_ = 0;
 	std::vector<int> rowIds_; std::vector<std::uint64_t> rowVersions_;
 	std::vector<LightCB> lights_;
 	GpuTiles tiles_;

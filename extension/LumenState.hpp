@@ -93,7 +93,8 @@ struct LumenState {
 	long uniformMoves = 0;           // scrolls handled by moving the ambient-only picture (DebugInfo)             // full redraws asked for (Standard display mode)
 	long drawsAtHandle = 0;          // draws counted at the previous Handle(), for draws per frame
 	int drawsLastFrame = 0;
-	bool gpuPremultiply = false;     // GPU method: output premultiplied colour (Debug: GPU premultiplied alpha)
+	bool gpuPremultiply = false;
+	double gpuPrepMs = 0;            // GPU method: building the frame description (rays, obstacle map) on the CPU     // GPU method: output premultiplied colour (Debug: GPU premultiplied alpha)
 
 	LumenState(int fw, int fh, const lumen::Engine::Settings& s) : engine(fw, fh, s), frameW(fw), frameH(fh) {}
 	~LumenState();
