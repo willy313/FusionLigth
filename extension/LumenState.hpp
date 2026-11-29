@@ -55,10 +55,9 @@ struct LumenState {
 	int levels = 16;                 // rectangles method: number of darkness steps (fewer = fewer blits)
 	int runCount = 0;                // rectangles strategy: number of blits per draw
 	int lastLightId = 0, nextAutoId = 1;
-	// Defaults for new lights and new shadow casters (properties "Default light" and "Shadow layer", and their actions)
+	// Defaults for new lights (the "Default light" properties and their actions)
 	std::uint32_t defaultColor = 0xFFFFFF;   // 0xRRGGBB
 	float defaultFalloff = 2, defaultEdge = 2;
-	int defaultLayer = 0;            // engine layer (Fusion's shadow layer number - 1)
 	std::string lastError;
 	std::wstring scratchW;           // backing store for text expressions
 	double lastRenderMs = 0, lastMaskMs = 0;

@@ -20,13 +20,13 @@ How it works in one minute
   at once, under four headings:
     Ambient light:  Ambient brightness (%) 0-100, Ambient color (the colour of the darkness)
     Default light:  Light color, Light fade from center, Edge lighting (px) - what new lights start with
-    Shadows:        Backdrops cast shadows, Shadow shape, Shadow layer
+    Shadows:        Backdrops cast shadows, Shadow shape
     Performance:    Lightmap pixel size, Texture tile size, Colored lights
   Lumen objects placed with an older build may show a property error once: delete the Lumen object and insert
   it again (that also deletes its events, so try it on a copy of the project first).
 * Brightness is 0 to 100 everywhere (ambient, lights, and the expressions). Above 100 makes an extra-bright light.
 * Lights: "Create light at position" (an ID, or -1 to get one automatically, read with LastCreatedLightID).
-  Creating a light with an existing ID updates its position, radius and brightness. "Create and attach light at
+  Creating a light with an existing ID updates its position, radius, brightness and Lumen layer. "Create and attach light at
   object" follows an object and disappears with it; it runs once for every instance, so give it -1 as the light ID.
   New lights take the Default light settings; Lights > Update light changes one light, Lights > Light settings
   changes the defaults.
@@ -37,14 +37,11 @@ How it works in one minute
   light. "Set ambient color" colours the darkness. Coloured lights make updating the lighting several times more
   expensive while they change (ambient colour is free); the "Colored lights" property or "Set colored lights on/off"
   switches them off (lights then shine white).
-* Shadow layers: a light is only blocked by shadows with the same layer number. Keep everything on layer 1 unless some
-  lights should ignore some shadows (for example a lantern that shines through tree tops but not through walls: walls
-  on 1, trees on 2, lantern on 1). New lights and new shadows get the "Shadow layer" property's number; "Set shadow
-  layer" changes it for what is created next, "Set light shadow layer" moves one light, and "Set shadow layer of
-  active object" puts objects on a layer (it also makes them cast shadows).
-  Use "Set shadow layer of active object" for objects with several instances: Fusion runs object actions for the second
-  and later instances AFTER the rest of the event's actions, so "Set shadow layer 2 / Add shadow at active object /
-  Set shadow layer 1" would put only the first instance on layer 2.
+* Lumen layers: a light is only blocked by shadow casters on the same Lumen layer. Every "Create light" and "Add shadow"
+  action asks for one: use 0 for everything unless some lights should ignore some objects (for example a torch that
+  shines under tree crowns but not through walls: walls and torch on 0, trees on 1). Backdrops block every Lumen layer
+  by default. "Set light Lumen layer" and "Set Lumen layer of active object" move things later; the second one reaches
+  every instance of an object. Lumen layers have nothing to do with Fusion's own layers.
 * Shadows:
     - "Add shadow at active object": any object in the event editor; runs once per instance and follows it.
     - Backdrops: with "Backdrops cast shadows" ticked (default), every backdrop whose obstacle type is Obstacle or
@@ -58,8 +55,8 @@ First test (about two minutes)
 2. Insert a Lumen object. Insert two active objects (for example squares) as walls.
 3. Events:
      Start of frame:  Lumen: Set ambient brightness to 0
-                      Lumen: Make <your wall object> cast shadows   (Add shadow at active object)
-                      Lumen: Create light 1 at X=320, Y=240 (radius 250, brightness 100)
+                      Lumen: Make <your wall object> cast shadows on Lumen layer 0   (Add shadow at active object)
+                      Lumen: Create light 1 at X=320, Y=240 (radius 250, brightness 100, Lumen layer 0)
      Always:          Lumen: Set position of light 1 to X=XMouse, Y=YMouse
 4. Run. Expect darkness with a smooth circle of light following the mouse, and a shadow behind each wall.
 
@@ -96,8 +93,8 @@ Shadows
   * Backdrops (Insert > Backdrop) cast shadows when their obstacle type is Obstacle or Platform and the "Backdrop
     obstacles" property is ticked. Lumen reads them from Fusion's background collision mask, the same data Fusion uses
     for "test position against backdrops", 2x2 pixel cells exact (larger cells only on very big frames). By default backdrops of every Fusion layer block the
-    lights of every shadow layer.
-      - "Set backdrop shadows": on/off, which Fusion layer (0 = all), which shadow layer's lights they block (0 = all),
+    lights of every Lumen layer.
+      - "Backdrop shadow options": on/off, which Fusion layer (0 = all), which Lumen layer's lights they block (-1 = all),
         and whether Platform backdrops count.
       - Unless the frame has "Total collision mask" ticked (Frame properties), Fusion only keeps the collision mask around
         the window, so Lumen reads backdrops as they come into view. A light that is itself off screen therefore does not

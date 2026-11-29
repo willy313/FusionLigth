@@ -18,17 +18,19 @@ In the order of the action menu.
 ### Lights
 
 #### Lights > Create lights
-- **Create light at position**: Create light <Light ID> at X=<X position>, Y=<Y position> (radius <Radius in pixels>, brightness <Brightness>)
+- **Create light at position**: Create light <Light ID> at X=<X position>, Y=<Y position> (radius <Radius in pixels>, brightness <Brightness>, Lumen layer <Lumen layer>)
   - Integer: Light ID (-1 = pick one automatically)
   - Float: X position
   - Float: Y position
   - Float: Radius in pixels
   - Float: Brightness (0 to 100)
-- **Create and attach light at object**: Create light <Light ID> on <Object to attach the light to> and attach it (radius <Radius in pixels>, brightness <Brightness>, offset X=<Offset X>, Y=<Offset Y>)
+  - Integer: Lumen layer (0 = the usual one)
+- **Create and attach light at object**: Create light <Light ID> on <Object to attach the light to> and attach it (radius <Radius in pixels>, brightness <Brightness>, Lumen layer <Lumen layer>, offset X=<Offset X>, Y=<Offset Y>)
   - Integer: Light ID (-1 = pick one automatically)
   - Object: Object to attach the light to
   - Float: Radius in pixels
   - Float: Brightness (0 to 100)
+  - Integer: Lumen layer (0 = the usual one)
   - Float: Offset X
   - Float: Offset Y
 
@@ -69,9 +71,9 @@ In the order of the action menu.
   - Float: Fade from center (1 = even, 2 = smooth, higher = tighter core)
 - **Set default edge lighting**: Set default edge lighting of new lights to <Edge lighting in pixels> pixels
   - Float: Edge lighting in pixels (0 = none)
-- **Set light shadow layer**: Set shadow layer of light <Light ID> to <Shadow layer>
+- **Set light Lumen layer**: Set Lumen layer of light <Light ID> to <Lumen layer>
   - Integer: Light ID
-  - Integer: Shadow layer
+  - Integer: Lumen layer
 - **Turn light on or off**: Turn light <Light ID> on or off: <On> (1 = on, 0 = off)
   - Integer: Light ID
   - Integer: On (1) or off (0)
@@ -91,20 +93,22 @@ In the order of the action menu.
 - **Set shadows on backdrops on/off**: Set shadows on backdrops <On> (1 = on, 0 = off)
   - Integer: On (1) or off (0)
 - **Update shadows on backdrops**: Update shadows on backdrops (after adding or removing backdrops)
-- **Backdrop shadow options (layers, platforms)**: Backdrop shadows <On> (1 = on, 0 = off) from Fusion layer <Fusion layer the backdrops are on> (0 = all) onto shadow layer <Shadow layer whose lights they block> (0 = all), platforms too <Platform backdrops cast shadows too> (1/0)
+- **Backdrop shadow options (layers, platforms)**: Backdrop shadows <On> (1 = on, 0 = off) from Fusion layer <Fusion layer the backdrops are on> (0 = all), blocking lights on Lumen layer <Lumen layer whose lights they block> (-1 = all), platforms too <Platform backdrops cast shadows too> (1/0)
   - Integer: On (1) or off (0)
-  - Integer: Fusion layer the backdrops are on (0 = all layers)
-  - Integer: Shadow layer whose lights they block (0 = all shadow layers)
+  - Integer: Fusion layer the backdrops are on (0 = all Fusion layers)
+  - Integer: Lumen layer whose lights they block (-1 = all Lumen layers)
   - Integer: Platform backdrops cast shadows too (1/0)
 
 ##### Shadows > Set shadow casting > Active objects
-- **Add shadow at active object**: Make <Object that casts shadows> cast shadows
+- **Add shadow at active object**: Make <Object that casts shadows> cast shadows on Lumen layer <Lumen layer>
   - Object: Object that casts shadows
-- **Add shadow at custom rectangle**: Add shadow rectangle at X=<X position>, Y=<Y position>, size <Width> x <Height>
+  - Integer: Lumen layer (0 = the usual one)
+- **Add shadow at custom rectangle**: Add shadow rectangle at X=<X position>, Y=<Y position>, size <Width> x <Height> on Lumen layer <Lumen layer>
   - Integer: X position
   - Integer: Y position
   - Integer: Width
   - Integer: Height
+  - Integer: Lumen layer (0 = the usual one)
 
 #### Shadows > Remove shadow casting
 - **Remove shadow at active object**: Stop <Object> casting shadows
@@ -116,17 +120,15 @@ In the order of the action menu.
   - Integer: Height
 - **Remove shadows at all active objects**: Stop all objects casting shadows
 - **Remove shadows at all custom rectangles**: Remove all shadow rectangles (every shadow layer)
-- **Remove shadows at custom rectangles on a layer**: Remove all shadow rectangles on shadow layer <Shadow layer>
-  - Integer: Shadow layer (1 = the usual one)
+- **Remove shadows at custom rectangles on a Lumen layer**: Remove all shadow rectangles on Lumen layer <Lumen layer>
+  - Integer: Lumen layer
 
 #### Shadows > Shadow settings
 - **Set shadow shape**: Set shadow shape to <Shape> (1 = follow the image's transparency, 0 = bounding box)
   - Integer: Shape (1 = image transparency, 0 = bounding box)
-- **Set shadow layer**: Set shadow layer to <Shadow layer> for lights and shadows created from now on
-  - Integer: Shadow layer (1 = the usual one)
-- **Set shadow layer of active object**: Set shadow layer of <Object> to <Shadow layer> (it casts shadows from now on)
+- **Set Lumen layer of active object**: Set Lumen layer of <Object> to <Lumen layer> (it casts shadows from now on)
   - Object: Object
-  - Integer: Shadow layer
+  - Integer: Lumen layer
 
 ### Performance
 - **Set lightmap pixel size**: Set lightmap pixel size to <Pixel size> (1 = sharpest, 4 = fastest)
@@ -189,7 +191,6 @@ In the order of the action menu.
 - **Shadows** (heading): What casts shadows
   - **Backdrops cast shadows** (checkbox): Backdrops whose obstacle type is Obstacle or Platform block light (default: True)
   - **Shadow shape** (list: Follow image transparency, Bounding box): How objects cast shadows: the exact shape of their image, or their rectangle (slightly faster) (default: Follow image transparency)
-  - **Shadow layer** (number 1 to 99): A light is only blocked by shadows with the same layer number. New lights and new shadows get this number; keep 1 unless some lights should ignore some shadows (change it with Set shadow layer / Set light shadow layer) (default: 1)
 - **Performance** (heading): Speed against sharpness
   - **Lightmap pixel size** (list: 1 (sharpest), 2 (balanced), 4 (fast), 8 (fastest)): Resolution of the lighting. Larger is faster and softer; this setting has the biggest effect on speed (default: 2 (balanced))
   - **Texture tile size** (list: 64 (best for small moving lights and scrolling), 128 (balanced, recommended), 256, One texture (best for mostly still scenes)): How the lighting is sent to the graphics card. Smaller tiles are faster when only small parts change (small moving lights, scrolling); larger tiles or one texture are faster when most of the screen changes at once (big lights, ambient changes). Lumen already switches to one texture by itself when most of the screen changes, so 128 suits almost every game (default: 128 (balanced, recommended))
