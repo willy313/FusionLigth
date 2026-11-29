@@ -309,9 +309,12 @@ void Engine::gpuFrame(GpuFrame& f) {
 		auto it = caches_.find(id);
 		if (!L || it == caches_.end() || !it->second.valid) continue;
 		const Cache& c = it->second;
+		// Position, size and shape come from the cache, i.e. from the moment the rays were cast. The light itself may have
+		// moved since (an action between Handle and Display): pairing its new position with the old rays drew the shadows
+		// displaced by however far it had moved, which showed on slow machines with fast lights.
 		GpuLight g;
-		g.id = id; g.x = L->x; g.y = L->y; g.radius = L->radius; g.brightness = L->brightness; g.falloff = L->falloff; g.edge = L->edge;
-		g.color = L->color; g.solidMask = gpuSolidBits(L->layer, backdropAffects(L->layer));
+		g.id = id; g.x = c.x; g.y = c.y; g.radius = c.radius; g.brightness = c.brightness; g.falloff = c.falloff; g.edge = c.edge;
+		g.color = L->color; g.solidMask = gpuSolidBits(c.layer, backdropAffects(c.layer));
 		g.rays = std::min(c.rays, kGpuMaxRays); g.hits = c.hits.empty() ? nullptr : c.hits.data(); g.hitsVersion = c.hitsVersion;
 		if (!g.hits) g.rays = 0;
 		f.lights.push_back(g);

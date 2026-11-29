@@ -643,6 +643,14 @@ static void test_gpu_matches_cpu() {
 	e.addObstacle(0, { 300, 300, 310, 310 }); e.render(V);
 	GpuFrame f3; e.gpuFrame(f3);
 	CHECK(f3.maskVersion != m1);                              // the obstacle mask is sent again only when the grid changed
+	// a light moved after render() and before gpuFrame() (an action between Handle and Display): the frame keeps the
+	// position its rays were cast from, so the shadows stay attached to their casters until the next render
+	e.setPosition(1, 260, 200);
+	GpuFrame f4; e.gpuFrame(f4);
+	CHECK(f4.lights[0].x == 210 && f4.lights[0].hitsVersion == f3.lights[0].hitsVersion);
+	e.render(V);
+	GpuFrame f5; e.gpuFrame(f5);
+	CHECK(f5.lights[0].x == 260 && f5.lights[0].hitsVersion != f4.lights[0].hitsVersion);
 	e.setGpuMode(false); CHECK(e.render(V) && !e.pixels().empty());   // and back to the CPU picture
 }
 
