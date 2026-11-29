@@ -1147,7 +1147,9 @@ static Surface& frameSurface(Extension& e, LumenState& S) {
 #ifdef _WIN32
 	cSurface* cur = WinGetSurface((int)Edif::SDK->mV->mvIdEditWin);
 	if (cur && cur->IsValid()) {
-		S.softwareDisplay = cur->GetDriver() < (int)SurfaceDriver::Direct3D8;
+		// SurfaceDriver is not in version order (DIB, WinGDI, DirectDraw, Bitmap, 3DFX, Direct3D9, Direct3D8, Direct3D11): everything
+		// below Direct3D9 is a software mode. (A test "below Direct3D8", as DarkEdif uses, also catches Direct3D 9.)
+		S.softwareDisplay = cur->GetDriver() < (int)SurfaceDriver::Direct3D9;
 		if (!S.gfx->frame || S.gfx->frameSurf != cur) {
 			if (S.gfx->frameSurf && S.gfx->frameSurf != cur) { ++S.frameSurfaceChanges; crumb("display: the frame surface changed, wrapping the new one"); }
 			S.gfx->frame = std::make_unique<Surface>(e.rhPtr, cur, true);

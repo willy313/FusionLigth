@@ -321,6 +321,18 @@ int main() {
 			x9.CreateLight(1, 100, 100, 60, 100, 0); x9.LumenHandle(); x9.LumenDisplay();
 			CHECK(x9.lx->strategy == 3 && std::wcsstr(x9.DebugInfo(), L"direct: skipped: an earlier run reported LockBuffer gave no memory") != nullptr);
 		}
+		{   // every run tries the best method again if it only fell back cleanly before (GPU outside Direct3D 11), even when a
+			// slower method was confirmed since
+			const std::string d11 = makeDir("lumen_t11");
+			std::ofstream(d11 + "/Lumen-method.txt") << header << "tried 5\ngpu failed: not a Direct3D display mode (driver 0)\nclean 5\ntried 4\nok 4\n";
+			setenv("TMPDIR", d11.c_str(), 1);
+			Frame fr11; RunHeader r11; r11.rhFrame = &fr11; EDITDATA e11; RunObject s11;
+			Extension x11(&r11, &s11, &e11);
+			x11.CreateLight(1, 100, 100, 60, 100, 0); x11.LumenHandle(); x11.LumenDisplay();
+			const std::string st = slurp(d11 + "/Lumen-method.txt");
+			CHECK((x11.lx->failedMethods & (1u << 5)) != 0);                   // GPU was tried in this run
+			CHECK(st.find("tried 5", st.find("ok 4")) != std::string::npos);    // after direct had been confirmed
+		}
 		auto r = launch("lumen_t8", header + "tried 3\n");
 		CHECK(r.second.find("tried 2\n") != std::string::npos && r.second.find("ok 2\n") != std::string::npos);
 		setenv("TMPDIR", dir1.c_str(), 1);
