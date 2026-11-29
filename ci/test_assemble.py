@@ -132,7 +132,7 @@ def run(variant):
     need(not os.path.exists(os.path.join(p, "DarkExt.PostMinify.json")), "stale PostMinify removed")
     need(os.path.exists(os.path.join(p, "Lumen.Windows.vcxproj")) and os.path.exists(os.path.join(p, "Lumen.Shared.vcxitems")), "renamed files")
     need("FUSION_INTERNAL_ACCESS;DARKEDIF_LOG_MIN_LEVEL=6;" in rd("Lumen.Windows.vcxproj"), "defines")
-    need("lumen.cpp" in rd("Lumen.Shared.vcxitems") and "LumenExt.cpp" in rd("Lumen.Shared.vcxitems"), "sources")
+    need("lumen.cpp" in rd("Lumen.Shared.vcxitems") and "LumenExt.cpp" in rd("Lumen.Shared.vcxitems") and "lumen_gpu_d3d11.cpp" in rd("Lumen.Shared.vcxitems"), "sources")
     j = json.loads(rd("DarkExt.json"))
     lang = j["UK English"]
     ak, ck = ("about", "actions") if variant == "B" else ("About", "Actions")
@@ -146,7 +146,7 @@ def run(variant):
     need(len(obj) == 1 and obj[0]["Parameters"][1][0] == "Object", "object parameter in JSON")
     props = [x.get("Title") for x in (lang.get("Properties") or lang.get("properties"))]
     need(props == [p[1] for p in GEN.PROPERTIES], "properties %s" % props)
-    for n in ("lumen.hpp", "lumen.cpp", "lumen_png.hpp", "lumen_mask.hpp", "lumen_direct.hpp", "LumenState.hpp", "LumenGfx.hpp", "LumenExt.cpp", "LumenMembers.inc", "LumenCtor.inc"):
+    for n in ("lumen.hpp", "lumen.cpp", "lumen_png.hpp", "lumen_mask.hpp", "lumen_direct.hpp", "lumen_gpu.hpp", "lumen_gpu_d3d11.cpp", "lumen_gpu_vs.h", "lumen_gpu_ps.h", "LumenState.hpp", "LumenGfx.hpp", "LumenExt.cpp", "LumenMembers.inc", "LumenCtor.inc"):
         need(os.path.exists(os.path.join(p, n)), "missing " + n)
     need(os.path.exists(os.path.join(out, "template-reference", "Extension.hpp")), "reference snapshot")
     shutil.rmtree(tmp)

@@ -596,6 +596,56 @@ static void test_direct_writers() {
 	}
 }
 
+// The GPU path (rays from the engine in GPU mode + the shader's maths in gpuReferencePixel) must match the CPU picture.
+static void test_gpu_matches_cpu() {
+	auto build = [](Engine& e) {
+		e.addObstacle(0, { 240, 100, 256, 300 });
+		e.addObstacle(1, { 100, 60, 140, 100 });
+		std::vector<std::pair<int, int>> bd; for (int cy = 280 / 8; cy < 300 / 8; ++cy) for (int cx = 60 / 8; cx < 120 / 8; ++cx) bd.push_back({ cx, cy });
+		e.addBackdropCells(bd, IRect{ 60, 280, 120, 300 });
+		Light a = mk(1, 200, 200, 150); a.edge = 6; e.setLight(a);
+		Light b = mk(2, 120, 150, 110, 1, 0.8f); b.color = 0xFF3010; b.falloff = 1.5f; e.setLight(b);
+		Light c = mk(3, 330, 330, 90); c.color = 0x40A0FF; e.setLight(c);
+		e.setAmbient(0.12f); e.setAmbientColor(0x101830);
+	};
+	for (int div : { 1, 2 }) {
+		Engine cpu(400, 400, S(div)), gpu(400, 400, S(div));
+		build(cpu); build(gpu);
+		gpu.setGpuMode(true);
+		cpu.render(V);
+		CHECK(gpu.render(V) && gpu.pixels().empty());
+		GpuFrame f; gpu.gpuFrame(f);
+		CHECK(f.width == cpu.mapWidth() && f.height == cpu.mapHeight() && f.lights.size() == 3 && f.mask && f.maskW > 0);
+		CHECK(f.lights[0].rays > 0 && f.lights[0].solidMask == 0x81 && f.lights[1].solidMask == 0x82);
+		int worstA = 0, worstC = 0;
+		for (int j = 0; j < f.height; ++j)
+			for (int i = 0; i < f.width; ++i) {
+				const uint32_t c = cpu.pixels()[(size_t)j * f.width + i], g = gpuReferencePixel(f, i, j);
+				worstA = std::max(worstA, std::abs((int)(c >> 24) - (int)(g >> 24)));
+				// colour error as it shows on screen: weighted by how much the overlay covers there
+				for (int sh : { 0, 8, 16 }) worstC = std::max(worstC, std::abs((int)((c >> sh) & 0xFF) - (int)((g >> sh) & 0xFF)) * (int)(c >> 24) / 255);
+			}
+		CHECK(worstA <= 4);                                   // the CPU rounds each light to 8 bits before adding them up
+		CHECK(worstC <= 4);
+		if (worstA > 4 || worstC > 4) std::printf("gpu vs cpu: worst alpha %d, colour %d (pixel size %d)\n", worstA, worstC, div);
+	}
+	// GPU mode: a light moving only re-casts its own rays; nothing changes -> no new frame
+	Engine e(400, 400, S(2)); e.setGpuMode(true);
+	e.addObstacle(0, { 240, 100, 256, 300 });
+	e.setLight(mk(1, 200, 200, 150)); e.setLight(mk(2, 100, 100, 50));
+	e.render(V);
+	GpuFrame f1; e.gpuFrame(f1);
+	const auto v1 = f1.lights[1].hitsVersion, m1 = f1.maskVersion;
+	CHECK(!e.render(V));
+	e.setPosition(1, 210, 200); CHECK(e.render(V) && e.stats().lightsRecomputed == 1);
+	GpuFrame f2; e.gpuFrame(f2);
+	CHECK(f2.lights[1].hitsVersion == v1 && f2.lights[0].hitsVersion != f1.lights[0].hitsVersion && f2.maskVersion == m1);
+	e.addObstacle(0, { 300, 300, 310, 310 }); e.render(V);
+	GpuFrame f3; e.gpuFrame(f3);
+	CHECK(f3.maskVersion != m1);                              // the obstacle mask is sent again only when the grid changed
+	e.setGpuMode(false); CHECK(e.render(V) && !e.pixels().empty());   // and back to the CPU picture
+}
+
 static void test_mask_decoders() {
 	// alpha plane with padded rows
 	const int w = 5, h = 3, pitch = 8;
@@ -657,7 +707,7 @@ int main() {
 	test_light_inside_caster(); test_culling_and_cache(); test_selective_invalidation();
 	test_upsert_and_limits(); test_brightness_sum_clamps(); test_attachment(); test_dynamic_caster();
 	test_clear_obstacles_and_resize(); test_divisors(); test_set_divisor(); test_huge_radius(); test_shaped_casters(); test_resize_changes_cell();
-	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_align(); test_mask_decoders(); test_direct_writers();
+	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_align(); test_mask_decoders(); test_direct_writers(); test_gpu_matches_cpu();
 	std::printf("%d checks, %d failed\n", g_checks, g_fail);
 	bench();
 	return g_fail ? 1 : 0;

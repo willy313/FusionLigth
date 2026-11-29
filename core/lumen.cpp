@@ -97,6 +97,12 @@ const uint16_t* ObstacleGrid::layerData(int layer) const {
 	return it == layers_.end() ? nullptr : it->second.data();
 }
 
+std::vector<int> ObstacleGrid::layerIds() const {
+	std::vector<int> ids;
+	for (auto& kv : layers_) ids.push_back(kv.first);
+	return ids;
+}
+
 std::vector<ObstacleGrid::Dirty> ObstacleGrid::takeDirty() {
 	std::vector<Dirty> d; d.swap(dirty_); return d;
 }
@@ -260,6 +266,56 @@ void Engine::setAmbient(float a) {
 void Engine::setAmbientColor(uint32_t rgb) {
 	rgb &= 0xFFFFFF;
 	if (rgb != ambientColor_) { ambientColor_ = rgb; dirty_ = true; }
+}
+
+void Engine::setGpuMode(bool on) {
+	if (on == gpuMode_) return;
+	gpuMode_ = on;
+	for (auto& kv : caches_) kv.second.valid = false;
+	out_.clear(); gpuMaskStale_ = true;
+	dirty_ = true;
+}
+
+void Engine::gpuFrame(GpuFrame& f) {
+	const int d = s_.divisor, C = grid_.cell();
+	f.width = gw_; f.height = gh_;
+	f.originX = (float)(ox_ * d); f.originY = (float)(oy_ * d); f.pixel = (float)d;
+	f.cell = (float)C; f.soft = C * 0.5f;
+	f.ambient = ambient_; f.ambientColor = ambientColor_; f.tint = tintEnabled_;
+	// obstacle mask over the cells the output covers: bit k = layer k (layers above 6 share bit 6), bit 7 = backdrops
+	const IRect r{ std::max(0, floorDiv(ox_ * d, C)), std::max(0, floorDiv(oy_ * d, C)),
+		std::min(grid_.cellsWide(), ceilDiv((ox_ + gw_) * d, C)), std::min(grid_.cellsHigh(), ceilDiv((oy_ + gh_) * d, C)) };
+	if (gpuMaskStale_ || !(r == gpuMaskRect_)) {
+		const int w = std::max(0, r.r - r.l), h = std::max(0, r.b - r.t);
+		gpuMask_.assign((size_t)w * h, 0);
+		const int cw = grid_.cellsWide();
+		for (int id : grid_.layerIds()) {
+			const uint16_t* src = grid_.layerData(id);
+			if (!src) continue;
+			const std::uint8_t bit = id == kBackdropLayer ? 0x80 : (std::uint8_t)(1u << std::min(6, std::max(0, id)));
+			for (int y = 0; y < h; ++y)
+				for (int x = 0; x < w; ++x)
+					if (src[(size_t)(r.t + y) * cw + r.l + x]) gpuMask_[(size_t)y * w + x] |= bit;
+		}
+		gpuMaskRect_ = r; gpuMaskStale_ = false; ++gpuMaskVersion_;
+	}
+	f.maskX = r.l; f.maskY = r.t; f.maskW = std::max(0, r.r - r.l); f.maskH = std::max(0, r.b - r.t);
+	f.mask = gpuMask_.empty() ? nullptr : gpuMask_.data();
+	f.maskVersion = gpuMaskVersion_;
+	f.lights.clear();
+	for (int id : visibleIds_) {
+		if ((int)f.lights.size() >= kGpuMaxLights) break;
+		const Light* L = find(id);
+		auto it = caches_.find(id);
+		if (!L || it == caches_.end() || !it->second.valid) continue;
+		const Cache& c = it->second;
+		GpuLight g;
+		g.id = id; g.x = L->x; g.y = L->y; g.radius = L->radius; g.brightness = L->brightness; g.falloff = L->falloff; g.edge = L->edge;
+		g.color = L->color; g.solidMask = gpuSolidBits(L->layer, backdropAffects(L->layer));
+		g.rays = std::min(c.rays, kGpuMaxRays); g.hits = c.hits.empty() ? nullptr : c.hits.data(); g.hitsVersion = c.hitsVersion;
+		if (!g.hits) g.rays = 0;
+		f.lights.push_back(g);
+	}
 }
 
 void Engine::setTintEnabled(bool on) {
@@ -450,7 +506,7 @@ float Engine::castRay(const uint16_t* a, const uint16_t* b, float ox, float oy, 
 	}
 }
 
-void Engine::computeLight(const Light& L, Cache& c, const IRect& region) {
+void Engine::computeLight(const Light& L, Cache& c, const IRect& region, bool pixels) {
 	const int d = s_.divisor;
 	const float C = (float)grid_.cell();
 	c.x = L.x; c.y = L.y; c.radius = L.radius; c.brightness = L.brightness; c.falloff = L.falloff; c.edge = L.edge; c.layer = L.layer;
@@ -478,6 +534,8 @@ void Engine::computeLight(const Light& L, Cache& c, const IRect& region) {
 		});
 		stats_.raysCast += N;
 	}
+	c.hits = hit; c.rays = N; c.hitsVersion = ++hitsCounter_;
+	if (!pixels) { c.data.clear(); c.w = c.h = 0; return; }   // GPU mode: the shader does the rest
 	// Edge lighting: inside a blocking cell the light counts as visible up to `edge` pixels past the first blocking cell
 	// along its ray, so the side of a wall or object facing the light is lit that deep. Pixels in EMPTY space are lit only
 	// up to the blocking cell: otherwise a large edge value let light pass straight through a thin object and the shadow
@@ -557,6 +615,7 @@ bool Engine::render(const View& v) {
 
 	// Obstacle changes invalidate only the lights whose box they touch (same layer).
 	const auto dirtyRects = grid_.takeDirty();
+	if (!dirtyRects.empty()) gpuMaskStale_ = true;
 	if (!dirtyRects.empty()) {
 		const float C = (float)grid_.cell();
 		for (auto& kv : caches_) {
@@ -578,6 +637,15 @@ bool Engine::render(const View& v) {
 		if (gx1 < ox_ || gx0 >= ox_ + gw_ || gy1 < oy_ || gy0 >= oy_ + gh_) continue;
 		visible.push_back(&L);
 		Cache& c = caches_[L.id];
+		if (gpuMode_) {                                      // rays only; they do not depend on the view
+			if (!c.valid || c.x != L.x || c.y != L.y || c.radius != L.radius || c.brightness != L.brightness ||
+				c.falloff != L.falloff || c.edge != L.edge || c.layer != L.layer) {
+				computeLight(L, c, IRect{}, false);
+				++stats_.lightsRecomputed;
+				dirty_ = true;
+			}
+			continue;
+		}
 		// The part of the light that is on screen must be inside the cached region; otherwise (first draw, a move, or a
 		// scroll past the margin) the region is recomputed around the current view.
 		const IRect need{ std::max(gx0, ox_), std::max(gy0, oy_), std::min(gx1 + 1, ox_ + gw_), std::min(gy1 + 1, oy_ + gh_) };
@@ -592,7 +660,10 @@ bool Engine::render(const View& v) {
 		}
 	}
 	stats_.lightsVisible = (int)visible.size();
+	visibleIds_.clear();
+	for (const Light* L : visible) visibleIds_.push_back(L->id);
 	if (!dirty_) return false;
+	if (gpuMode_) { out_.clear(); dirty_ = false; ++stats_.composes; return true; }
 
 	// Colour. The overlay can only blend a colour over the scene: result = scene * (1 - a) + C * a. Darkness uses the ambient
 	// colour. A coloured light tints what it lights: on top of the darkness it adds coverage s in the light's colour, where s

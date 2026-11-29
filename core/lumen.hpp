@@ -2,6 +2,7 @@
 // Lights are rasterised on the CPU into a small, world-aligned "lightmap" that the
 // extension layer stretches over the window as one black overlay with per-pixel alpha.
 #pragma once
+#include "lumen_gpu.hpp"
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -52,6 +53,7 @@ public:
 	bool hasLayer(int layer) const { return layers_.count(layer) != 0; }
 	bool solid(int layer, int cx, int cy) const;
 	const uint16_t* layerData(int layer) const;   // cw x ch counts, row-major; nullptr if the layer is empty
+	std::vector<int> layerIds() const;
 	struct Dirty { int layer; IRect rect; };
 	std::vector<Dirty> takeDirty();
 private:
@@ -104,6 +106,11 @@ public:
 	Engine& operator=(const Engine&) = delete;
 	void setThreads(int n);                    // worker threads besides the caller; default: CPU cores - 1, at most 7
 	int threads() const;
+	// GPU mode: render() casts the shadow rays of changed lights but leaves the pixels to the GPU (pixels() stays empty);
+	// gpuFrame() then describes everything the shader needs.
+	void setGpuMode(bool on);
+	bool gpuMode() const { return gpuMode_; }
+	void gpuFrame(GpuFrame& f);
 	Engine(int frameW, int frameH) : Engine(frameW, frameH, Settings()) {}
 
 	// --- lights ---
@@ -186,6 +193,9 @@ private:
 		int gx0 = 0, gy0 = 0, w = 0, h = 0;
 		std::vector<uint8_t> data;
 		float x = 0, y = 0, radius = 0, brightness = 0, falloff = 0, edge = 0;
+		std::vector<float> hits;                 // ray hit distances (GPU mode reads them)
+		int rays = 0;
+		std::uint64_t hitsVersion = 0;
 		int layer = 0;
 	};
 	struct Caster {
@@ -196,7 +206,7 @@ private:
 	};
 	void unstamp(Caster& c);
 	void stamp(Caster& c, const CasterInfo& ci);
-	void computeLight(const Light& L, Cache& c, const IRect& region);
+	void computeLight(const Light& L, Cache& c, const IRect& region, bool pixels = true);
 	float castRay(const uint16_t* a, const uint16_t* b, float ox, float oy, float dx, float dy, float maxDist) const;
 	static bool sameShape(const Light& a, const Light& b);
 
@@ -217,6 +227,12 @@ private:
 	int lastW_ = -1, lastH_ = -1;
 	Stats stats_;
 	std::unique_ptr<WorkerPool> pool_;
+	bool gpuMode_ = false;
+	std::vector<int> visibleIds_;
+	std::vector<std::uint8_t> gpuMask_;
+	IRect gpuMaskRect_{ 0, 0, 0, 0 };
+	bool gpuMaskStale_ = true;
+	std::uint64_t gpuMaskVersion_ = 0, hitsCounter_ = 0;
 	// runs fn(begin, end) over [0, count) in pieces on the pool; serially for small counts
 	void parallelFor(int count, int minPerPiece, const std::function<void(int, int)>& fn);
 };

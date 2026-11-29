@@ -79,6 +79,7 @@ struct LumenState {
 	int alphaPitch = 0;
 	long handles = 0, draws = 0;     // Handle() and Display() calls that drew (DebugInfo)
 	int frameSurfaceChanges = 0;
+	bool gpuPremultiply = false;     // GPU method: output premultiplied colour (Debug: GPU premultiplied alpha)
 
 	LumenState(int fw, int fh, const lumen::Engine::Settings& s) : engine(fw, fh, s), frameW(fw), frameH(fh) {}
 	~LumenState();

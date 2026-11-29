@@ -141,8 +141,8 @@ In the order of the action menu.
   - Integer: Updates per second (0 = no limit)
 
 ### Light debug
-- **Debug: render options**: Debug: method <Method> (-1 auto, 0-4), shade levels <Shade levels>, invert blend <Invert blend direction>, transparent <Transparent flag of the blit>, copy-alpha <Copy-alpha blit flag>, smooth <Anti-alias> (-1 = default, 0 = off, 1 = on)
-  - Integer: Method (-1 = automatic, 0 = alpha lock, 1 = alpha surface, 2 = rectangles, 3 = PNG texture, 4 = direct)
+- **Debug: render options**: Debug: method <Method> (-1 auto, 0-5), shade levels <Shade levels>, invert blend <Invert blend direction>, transparent <Transparent flag of the blit>, copy-alpha <Copy-alpha blit flag>, smooth <Anti-alias> (-1 = default, 0 = off, 1 = on)
+  - Integer: Method (-1 = automatic, 0 = alpha lock, 1 = alpha surface, 2 = rectangles, 3 = PNG texture, 4 = direct, 5 = GPU)
   - Integer: Shade levels (4 to 64; rectangles method)
   - Integer: Invert blend direction (1/0, rectangles method)
   - Integer: Transparent flag of the blit (-1 = method default, 0, 1)
@@ -161,6 +161,8 @@ In the order of the action menu.
   - Integer: Source (0 = copy + collision mask, 1 = copy + alpha plane, 2 = image bank's own mask)
 - **Debug: backdrop test meaning**: Debug: Fusion's backdrop test answers TRUE for <Meaning> (0 = detect, 1 = obstacle, 2 = free space)
   - Integer: Meaning (0 = detect, 1 = obstacle, 2 = free space)
+- **Debug: GPU premultiplied alpha**: Debug: GPU method writes premultiplied colour <Premultiplied> (1/0)
+  - Integer: Premultiplied (1) or not (0)
 
 ## Conditions
 

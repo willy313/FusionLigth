@@ -61,8 +61,8 @@ ACTIONS = [
  Act("RemoveShadowCasterObject", "Remove shadow at active object", "Stop %0 casting shadows", [(O, "Object")], "Shadows"),
  Act("SetQuality", "Set lightmap pixel size", "Set lightmap pixel size to %0 (1 = sharpest, 2 = balanced, 4 or more = faster and softer)", [(I, "Pixel size (1 to 16)")], "Performance"),
  Act("SetRenderOptions", "Debug: render options",
-     "Debug: method %0 (-1 auto, 0-4), shade levels %1, invert blend %2, transparent %3, copy-alpha %4, smooth %5 (-1 = default, 0 = off, 1 = on)",
-     [(I, "Method (-1 = automatic, 0 = alpha lock, 1 = alpha surface, 2 = rectangles, 3 = PNG texture, 4 = direct)"),
+     "Debug: method %0 (-1 auto, 0-5), shade levels %1, invert blend %2, transparent %3, copy-alpha %4, smooth %5 (-1 = default, 0 = off, 1 = on)",
+     [(I, "Method (-1 = automatic, 0 = alpha lock, 1 = alpha surface, 2 = rectangles, 3 = PNG texture, 4 = direct, 5 = GPU)"),
       (I, "Shade levels (4 to 64; rectangles method)"),
       (I, "Invert blend direction (1/0, rectangles method)"),
       (I, "Transparent flag of the blit (-1 = method default, 0, 1)"),
@@ -113,6 +113,8 @@ ACTIONS = [
  Act("SetFrameSkipping", "Set light calculation frame skipping",
      "Let the lighting skip up to %0 frames after an expensive update (0 = never skip)",
      [(I, "Most frames to skip (0 = never, 3 = default; higher = smoother frame rate, lights trail more)")], "Performance"),
+ Act("DebugGpuPremultiply", "Debug: GPU premultiplied alpha", "Debug: GPU method writes premultiplied colour %0 (1/0)",
+     [(I, "Premultiplied (1) or not (0)")], "Light debug"),
 ]
 
 # The action menu, in the order it appears in Fusion. Names are action functions; "---" is a separator line, which
@@ -136,7 +138,7 @@ ACTION_MENU = [
    ("Shadow settings", ["SetShadowShape", "SetObjectShadowLayer"]),
  ]),
  ("Performance", ["SetQuality", "SetColoredLights", "SetFrameSkipping", "SetMaxTextureUpdates"]),
- ("Light debug", ["SetRenderOptions", "ShowBlendTest", "SetTextureTiles", "SetTextureFormat", "DebugShadowMask", "DebugShadowSource", "DebugBackdropMeaning"]),
+ ("Light debug", ["SetRenderOptions", "ShowBlendTest", "SetTextureTiles", "SetTextureFormat", "DebugShadowMask", "DebugShadowSource", "DebugBackdropMeaning", "DebugGpuPremultiply"]),
  "---",
 ]
 

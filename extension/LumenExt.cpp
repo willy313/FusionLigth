@@ -52,9 +52,9 @@ static void crumb(const std::string& msg) {
 	if (f) { f << msg << "\n"; f.flush(); ++n; }
 }
 
-enum { M_ALPHA_LOCK = 0, M_ALPHA_SURFACE = 1, M_RECTS = 2, M_PNG = 3, M_DIRECT = 4, M_COUNT = 5 };
+enum { M_ALPHA_LOCK = 0, M_ALPHA_SURFACE = 1, M_RECTS = 2, M_PNG = 3, M_DIRECT = 4, M_GPU = 5, M_COUNT = 6 };
 static const char* methodName(int m) {
-	return m == M_ALPHA_LOCK ? "alpha lock" : m == M_ALPHA_SURFACE ? "alpha surface" : m == M_RECTS ? "rectangles" : m == M_PNG ? "png texture" : m == M_DIRECT ? "direct" : "unset";
+	return m == M_ALPHA_LOCK ? "alpha lock" : m == M_ALPHA_SURFACE ? "alpha surface" : m == M_RECTS ? "rectangles" : m == M_PNG ? "png texture" : m == M_DIRECT ? "direct" : m == M_GPU ? "gpu" : "unset";
 }
 static const std::string kBuildId = std::string(__DATE__) + " " + __TIME__;   // a new build forgets old verdicts
 
@@ -91,10 +91,10 @@ static void markShape(const char* what) {
 	if (f) { f << "shape " << what << "\n"; f.flush(); }
 }
 // A method is "bad" when it was tried but never confirmed (the app died while using it).
-static std::string g_directHistory;              // what earlier runs of this build said about the direct method (DebugInfo)
+static std::string g_directHistory, g_gpuHistory;              // what earlier runs of this build said about the direct method (DebugInfo)
 static int chooseMethod() {
 	bool tried[M_COUNT] = { false }, ok[M_COUNT] = { false };
-	std::string directFailed;
+	std::string directFailed, gpuFailed;
 	{
 		ensureStateHeader();
 		std::ifstream f(tempDir() / "Lumen-method.txt");
@@ -102,6 +102,7 @@ static int chooseMethod() {
 		std::getline(f, line);                                   // header
 		while (std::getline(f, line)) {
 			if (line.rfind("direct failed: ", 0) == 0) { directFailed = line.substr(15); continue; }
+			if (line.rfind("gpu failed: ", 0) == 0) { gpuFailed = line.substr(12); continue; }
 			char w[16] = { 0 }; int m = -1;
 			if (std::sscanf(line.c_str(), "%15s %d", w, &m) == 2 && m >= 0 && m < M_COUNT) {
 				if (std::string(w) == "tried") tried[m] = true;
@@ -114,11 +115,15 @@ static int chooseMethod() {
 	// "Unexpected depth 8" on the tested SDK build and stay available through the debug action.
 	// The direct method (pixels written into a memory surface, no PNG file) is tried first; if it fails or the application
 	// dies while using it, the PNG texture is next.
-	static const int order[M_COUNT] = { M_DIRECT, M_PNG, M_RECTS, M_ALPHA_LOCK, M_ALPHA_SURFACE };
+	// The GPU method (Direct3D 11 shader) comes first, then direct.
+	static const int order[M_COUNT] = { M_GPU, M_DIRECT, M_PNG, M_RECTS, M_ALPHA_LOCK, M_ALPHA_SURFACE };
 	int pick = -1;
 	for (int i = 0; i < M_COUNT && pick < 0; ++i) if (ok[order[i]]) pick = order[i];       // a confirmed method wins
 	for (int i = 0; i < M_COUNT && pick < 0; ++i) if (!tried[order[i]]) pick = order[i];   // else the first not tried yet
 	if (pick < 0) pick = M_RECTS;                                                           // everything died: most conservative
+	if (pick != M_GPU && tried[M_GPU] && !ok[M_GPU])
+		g_gpuHistory = gpuFailed.empty() ? "skipped: an earlier run stopped while using it (see Lumen-debug-previous.log)"
+		                                 : "skipped: an earlier run reported " + gpuFailed;
 	if (pick != M_DIRECT && tried[M_DIRECT] && !ok[M_DIRECT])
 		g_directHistory = directFailed.empty() ? "skipped: an earlier run stopped while using it (see Lumen-debug-previous.log)"
 		                                      : "skipped: an earlier run reported " + directFailed;
@@ -167,7 +172,7 @@ static int cellFor(int frameW, int frameH) {
 
 // Resolved blit options: the debug action's value, or the method's default.
 // The methods that end in one GPU texture drawn over the window (PNG file, or written directly).
-static bool texMethod(const LumenState& S) { return S.strategy == M_PNG || S.strategy == M_DIRECT; }
+static bool texMethod(const LumenState& S) { return S.strategy == M_PNG || S.strategy == M_DIRECT || S.strategy == M_GPU; }
 static bool optTransparent(const LumenState& S) { return S.optTransparent >= 0 ? S.optTransparent != 0 : texMethod(S); }
 static bool optCopyAlpha(const LumenState& S)   { return S.optCopyAlpha >= 0 ? S.optCopyAlpha != 0 : texMethod(S); }   // the flag the notes use for textures
 static bool optSmooth(const LumenState& S)      { return S.optSmooth >= 0 ? S.optSmooth != 0 : S.strategy != M_RECTS; }
@@ -348,7 +353,7 @@ static bool uploadCoversView(const LumenState& S, int camX, int camY) {
 	const LumenGfx& G = *S.gfx;
 	if (G.fullMode || S.tileSize <= 0) {
 		const int d = S.engine.settings().divisor;
-		return (G.tex || G.directTex) && camX >= G.texOriginX && camY >= G.texOriginY &&
+		return (G.tex || G.directTex || G.gpuRT) && camX >= G.texOriginX && camY >= G.texOriginY &&
 			camX + S.winW <= G.texOriginX + G.mw * d && camY + S.winH <= G.texOriginY + G.mh * d;
 	}
 	return G.lastOriginX == S.engine.originPxX() && G.lastOriginY == S.engine.originPxY() &&
@@ -591,12 +596,108 @@ static bool writeDirect(Extension& e, LumenState& S) {
 static bool writeDirect(Extension&, LumenState& S) { S.gfx->directNote = "not available in this build"; return false; }
 #endif
 
+// ------------------------------------------------------------------ GPU method (Direct3D 11)
+// The engine casts the shadow rays (GPU mode: no pixel work on the CPU); a pixel shader shades the lightmap into a Fusion
+// render-target texture (cSurface of type HWA_RenderTargetTexture, bound with BeginRendering), which is then stretched
+// over the window like the other textures. Fusion's device and context come from the frame surface's GetDriverInfo.
+static Surface& frameSurface(Extension& e, LumenState& S);
+#if defined(_WIN32) && defined(FUSION_INTERNAL_ACCESS)
+static bool gpuSetup(Extension& e, LumenState& S, cSurface* fs) {
+	LumenGfx& G = *S.gfx;
+	if (G.gpu) return true;
+	if (!fs) { G.gpuNote = "no frame surface"; return false; }
+	if (fs->GetDriver() != (int)SurfaceDriver::Direct3D11) { G.gpuNote = "the display mode is not Direct3D 11"; return false; }
+	const ULONG size = fs->GetDriverInfo(nullptr);
+	if (size < sizeof(std::uint32_t) * 2 || size > 4096) { G.gpuNote = "no driver information (size " + std::to_string((unsigned long)size) + ")"; return false; }
+	std::vector<std::uint8_t> buf((std::max)((size_t)size, sizeof(FusionD3DSurfDriverInfo)), 0);
+	FusionD3DSurfDriverInfo* info = reinterpret_cast<FusionD3DSurfDriverInfo*>(buf.data());
+	info->surfInfoSize = size;
+	fs->GetDriverInfo(info);
+	if (info->D3DVersion != 11) { G.gpuNote = "driver reports Direct3D " + std::to_string(info->D3DVersion); return false; }
+	std::string err;
+	G.gpu = lumen::GpuRenderer::createD3D11(info->D3DDevice.D3DGenericDevice, info->D3DContextOrTech.D3DGenericDeviceCtxOrTech, err);
+	if (!G.gpu) { G.gpuNote = err; return false; }
+	G.gpuNote = G.gpu->describe();
+	crumb("gpu: " + G.gpuNote);
+	(void)e;
+	return true;
+}
+
+static bool gpuTarget(LumenState& S, cSurface* fs, int w, int h) {
+	LumenGfx& G = *S.gfx;
+	if (G.gpuRT && G.gpuW == w && G.gpuH == h) return true;
+	G.gpuRT.reset();
+	cSurface* proto = nullptr;
+	if (!GetSurfacePrototype(&proto, 32, (int)SurfaceType::HWA_RenderTargetTexture, fs->GetDriver()) || !proto) { G.gpuNote = "no render target prototype"; return false; }
+	std::unique_ptr<cSurface, CSurfaceDelete> rt(new cSurface());
+	rt->Create(w, h, proto);
+	if (!rt->IsValid()) { G.gpuNote = "render target not created"; return false; }
+	G.gpuRT = std::move(rt); G.gpuW = w; G.gpuH = h;
+	return true;
+}
+
+static bool writeGpu(Extension& e, LumenState& S) {
+	LumenGfx& G = *S.gfx;
+	using clk = std::chrono::steady_clock;
+	Surface& D = frameSurface(e, S);
+	if (!gpuSetup(e, S, D.surf)) return false;
+	if (!S.engine.gpuMode()) {                       // switch the engine over and recalculate this frame at once
+		S.engine.setGpuMode(true);
+		lumen::View v; v.camX = S.lastCamX; v.camY = S.lastCamY; v.width = S.winW; v.height = S.winH;
+		S.engine.render(v);
+	}
+	lumen::GpuFrame f;
+	S.engine.gpuFrame(f);
+	f.premultiply = S.gpuPremultiply;
+	if (!gpuTarget(S, D.surf, f.width, f.height)) return false;
+	static int logged = 0;
+	const bool logIt = logged < 3;
+	const auto t0 = clk::now();
+	const int begin = G.gpuRT->BeginRendering(TRUE, 0);
+	if (logIt) { ++logged; crumb("gpu: render " + std::to_string(f.width) + "x" + std::to_string(f.height) + ", " + std::to_string(f.lights.size()) + " lights, BeginRendering " + std::to_string(begin)); }
+	std::string err;
+	const bool ok = G.gpu->render(f, err);
+	G.gpuRT->EndRendering();
+	const auto t1 = clk::now();
+	if (logIt) crumb(ok ? "gpu: rendered" : "gpu: " + err);
+	if (!ok) { G.gpuNote = err; return false; }
+	S.encodeMs = S.writeMs = 0;
+	S.loadMs = std::chrono::duration<double, std::milli>(t1 - t0).count();   // reported as "load": the GPU render call
+	S.lastUploadMs = S.loadMs; ++S.uploads; S.lastUploads = 1;
+	if (S.measureCosts) S.avgFullMs = S.avgFullMs > 0 ? S.avgFullMs * 0.7 + S.lastUploadMs * 0.3 : S.lastUploadMs;
+	G.mw = f.width; G.mh = f.height; G.texOriginX = (int)f.originX; G.texOriginY = (int)f.originY;
+	G.fullMode = true; G.uploaded = true;
+	G.lastOriginX = S.engine.originPxX(); G.lastOriginY = S.engine.originPxY(); G.lastMw = f.width; G.lastMh = f.height;
+	return true;
+}
+#else
+static bool writeGpu(Extension&, LumenState& S) { S.gfx->gpuNote = "not available in this build"; return false; }
+#endif
+
 static void rebuildMask(Extension& e, LumenState& S) {
 	const auto t0 = std::chrono::steady_clock::now();
-	const std::vector<uint32_t>& px = S.engine.pixels();
 	const int mw = S.engine.mapWidth(), mh = S.engine.mapHeight();
-	if (px.size() != (size_t)mw * mh) return;
 	if (S.strategy < 0) S.strategy = S.forcedStrategy >= 0 ? S.forcedStrategy : chooseMethod();
+	if (S.strategy == M_GPU) {
+		if (!S.gfx) S.gfx = new LumenGfx();
+		if (writeGpu(e, S)) { S.lastMaskMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); return; }
+		crumb("gpu: " + S.gfx->gpuNote + ", choosing another method");
+		{
+			ensureStateHeader();
+			std::ofstream mf(tempDir() / "Lumen-method.txt", std::ios::app);
+			if (mf) mf << "gpu failed: " << S.gfx->gpuNote << "\n";
+		}
+		S.gfx->gpuNote = "failed: " + S.gfx->gpuNote;
+		S.gfx->gpu.reset(); S.gfx->gpuRT.reset();
+		S.forcedStrategy = -1; S.strategyConfirmed = false;
+		S.strategy = chooseMethod();
+		if (S.engine.gpuMode()) {                    // back to CPU pixels for the method chosen instead
+			S.engine.setGpuMode(false);
+			lumen::View v; v.camX = S.lastCamX; v.camY = S.lastCamY; v.width = S.winW; v.height = S.winH;
+			S.engine.render(v);
+		}
+	}
+	if (S.engine.pixels().size() != (size_t)mw * mh) return;
 	if (S.strategy == M_DIRECT) {
 		if (!S.gfx) S.gfx = new LumenGfx();
 		if (!writeDirect(e, S)) {
@@ -1012,7 +1113,7 @@ REFLAG Extension::LumenDisplay() {
 	static int displayCalls = 0;
 	const bool logIt = displayCalls < 3;
 	if (logIt) { ++displayCalls; crumb("display #" + std::to_string(displayCalls) + ": begin"); }
-	if (S.engine.pixels().empty()) return (REFLAG)0;
+	if (S.engine.mapWidth() <= 0 || (S.engine.pixels().empty() && !S.engine.gpuMode())) return (REFLAG)0;
 	if (S.maskDirty) {
 		// The optional cap on uploads per second (frame skipping happens in LumenHandle). A deferred upload keeps the old
 		// textures, so it only happens while they still cover the window.
@@ -1042,7 +1143,15 @@ REFLAG Extension::LumenDisplay() {
 	BlitOptions flags = BlitOptions::None;
 	if (optCopyAlpha(S)) flags = flags | BlitOptions::CopyAlpha;
 	if (optSmooth(S)) flags = flags | BlitOptions::AntiAliasing;
-	if (S.strategy == M_DIRECT) {
+	if (S.strategy == M_GPU) {
+#if defined(_WIN32) && defined(FUSION_INTERNAL_ACCESS)
+		const int tx = G.texOriginX - rhPtr->get_WindowX(), ty = G.texOriginY - rhPtr->get_WindowY();
+		if (logIt) crumb("display: gpu texture blit " + std::to_string(G.mw) + "x" + std::to_string(G.mh));
+		if (G.gpuRT && D.surf)
+			G.gpuRT->Stretch(*D.surf, tx, ty, G.mw * d, G.mh * d, 0, 0, G.mw, G.mh,
+				optTransparent(S) ? BMODE_TRANSP : BMODE_OPAQUE, BOP_COPY, 0, (ULONG)flags);
+#endif
+	} else if (S.strategy == M_DIRECT) {
 		// the part of the direct texture that was last written (the visible part of the lightmap), stretched over the window
 		const int tx = G.texOriginX - rhPtr->get_WindowX(), ty = G.texOriginY - rhPtr->get_WindowY();
 		const Rect src(G.directSrcX, G.directSrcY, G.directSrcX + G.mw, G.directSrcY + G.mh);
@@ -1268,6 +1377,8 @@ void Extension::SetTextureFormat(int p0) {
 
 void Extension::SetMaxTextureUpdates(int p0) { lx->maxUploadsPerSec = (std::max)(0, p0); }
 
+void Extension::DebugGpuPremultiply(int p0) { lx->gpuPremultiply = p0 != 0; lx->maskDirty = true; lx->forceRedraw = true; }
+
 void Extension::DebugBackdropMeaning(int p0) {
 	lx->backdropMeaning = (p0 >= 0 && p0 <= 2) ? p0 : 0;
 	lx->backdropReset = true;
@@ -1311,7 +1422,7 @@ const TCHAR* Extension::DebugInfo() {
 		"lights %d (visible %d, rebuilt %d), rays %ld, composes %d, lightmap %dx%d at pixel size %d, "
 		"window %dx%d, handle %.2f ms, mask write %.2f ms, method %s%s (blits %d, levels %d), transparent %d, copyalpha %d, smooth %d, "
 		"shadow shape mode %d state %d masks %d (copy alpha %d, copy mask %d, bank mask %d, box %d), last [%s], mask layout %s, "
-		"direct: %s, color %s, textures %s tile %d format %s: last update %d uploads (%d of %d tiles changed), encode %.2f write %.2f load %.2f ms, "
+		"gpu: %s, direct: %s, color %s, textures %s tile %d format %s: last update %d uploads (%d of %d tiles changed), encode %.2f write %.2f load %.2f ms, "
 		"uploads %ld skipped %ld deferred %ld, frame skipping up to %d (skipped %ld, calculation %.2f ms on %d threads, upload cost one texture %.1f ms, tile %.1f ms), "
 		"backdrops %s (%s, %s): tiles %d queued %d, cells %ld, tests %ld, "
 		"handles %ld draws %ld frame surface changes %d",
@@ -1320,6 +1431,7 @@ const TCHAR* Extension::DebugInfo() {
 		S.winW, S.winH, S.lastRenderMs, S.lastMaskMs, methodName(S.strategy), S.strategyConfirmed ? " (confirmed)" : "",
 		S.runCount, S.levels, optTransparent(S) ? 1 : 0, optCopyAlpha(S) ? 1 : 0, optSmooth(S) ? 1 : 0,
 		S.shapeMode, S.shapeState, S.shapeMasks, S.shapeFrom[1], S.shapeFrom[2], S.shapeFrom[3], S.shapeFrom[0], S.shapeLast.c_str(), S.maskLayoutNote.c_str(),
+		(G && G->gpuNote == "not used" && !g_gpuHistory.empty()) ? g_gpuHistory.c_str() : G ? G->gpuNote.c_str() : "-",
 		(G && G->directNote == "not used" && !g_directHistory.empty()) ? g_directHistory.c_str() : G ? G->directNote.c_str() : "-", S.engine.colorInUse() ? (S.engine.tintEnabled() ? "on" : "on (ambient only, colored lights off)") : (S.engine.tintEnabled() ? "off" : "off (colored lights off)"), (G && !G->fullMode && S.tileSize > 0) ? "tiles" : "full", S.tileSize, fmtName[S.pngFormat],
 		S.lastUploads, S.lastTilesChanged, S.tilesTotal, S.encodeMs, S.writeMs, S.loadMs,
 		S.uploads, S.uploadsSkipped, S.uploadsDeferred, S.frameSkipMax, S.framesSkipped, S.lastCalcMs, S.engine.threads() + 1, S.avgFullMs, S.avgTileMs,

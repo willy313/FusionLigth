@@ -3,6 +3,7 @@
 #pragma once
 #include "Common.hpp"
 #include "lumen_direct.hpp"
+#include "lumen_gpu.hpp"
 #include <map>
 #include <string>
 #include <memory>
@@ -47,5 +48,10 @@ struct LumenGfx {
 	int directBlitMode = -1;             // which copy into the texture Fusion accepted: 0 with copy-alpha, 1 plain, -1 not yet
 	lumen::RowLayout colourRows, alphaRows;
 	std::string directNote = "not used";
+	// method 5, gpu: the Direct3D 11 renderer and the Fusion render target it draws into (see writeGpu in LumenExt.cpp)
+	std::unique_ptr<lumen::GpuRenderer> gpu;
+	std::unique_ptr<cSurface, CSurfaceDelete> gpuRT;
+	int gpuW = 0, gpuH = 0;
+	std::string gpuNote = "not used";
 };
 
