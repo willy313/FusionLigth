@@ -1160,39 +1160,37 @@ static Surface& frameSurface(Extension& e, LumenState& S) {
 // the lightmap in itself, keeping a copy of the scene without Lumen (lumen::SoftCompositor), on its worker threads.
 #ifdef _WIN32
 static bool softMeasure(LumenGfx& G, cSurface* fs, int w, int h) {
+	// Measured once with probe pixels: known values written at the start of memory rows 0 and (height - 1), read back with
+	// GetPixel at the top and bottom of the screen, then the old bytes are put back. (Comparing the picture itself could
+	// not decide when the top and bottom rows look the same, and retrying locked the frame on every frame.)
+	(void)w; (void)h;
+	G.softLayout = -1;                                   // whatever happens below, never measured twice
 	const int depth = fs->GetDepth();
-	if (depth != 24 && depth != 32) { G.softNote = "colour depth " + std::to_string(depth); G.softLayout = -1; return false; }
-	const int bpp = depth / 8, P = fs->GetPitch();
-	if (std::abs(P) < w * bpp) { G.softNote = "pitch too small"; G.softLayout = -1; return false; }
+	if (depth != 24 && depth != 32) { G.softNote = "colour depth " + std::to_string(depth); return false; }
+	const int bpp = depth / 8, P = fs->GetPitch(), sw = fs->GetWidth(), sh = fs->GetHeight();
+	if (sw < 1 || sh < 2 || std::abs(P) < sw * bpp) { G.softNote = "pitch too small"; return false; }
 	std::uint8_t* buf = fs->LockBuffer();
-	if (!buf) { G.softNote = "LockBuffer gave no memory"; G.softLayout = -1; return false; }
-	const int sh = fs->GetHeight(), N = 64;
-	std::vector<std::array<std::uint8_t, 3>> first(N), lastRow(N);
-	std::vector<int> xs(N);
-	for (int i = 0; i < N; ++i) {
-		xs[i] = (int)((long long)(w - 1) * i / (N - 1));
-		std::memcpy(first[i].data(), buf + (size_t)xs[i] * bpp, 3);
-		std::memcpy(lastRow[i].data(), buf + (std::ptrdiff_t)P * (sh - 1) + (size_t)xs[i] * bpp, 3);
-	}
+	if (!buf) { G.softNote = "LockBuffer gave no memory"; return false; }
+	std::uint8_t* r0 = buf;
+	std::uint8_t* rl = buf + (std::ptrdiff_t)P * (sh - 1);
+	std::uint8_t keep0[3], keepL[3];
+	std::memcpy(keep0, r0, 3); std::memcpy(keepL, rl, 3);
+	r0[0] = 11; r0[1] = 22; r0[2] = 33;
+	rl[0] = 44; rl[1] = 55; rl[2] = 66;
 	fs->UnlockBuffer(buf);
-	// Which screen row is memory row 0, and the channel order: compared with GetPixel along the top and bottom rows.
-	int topBgr = 0, topRgb = 0, botBgr = 0, botRgb = 0, differ = 0;
-	for (int i = 0; i < N; ++i) {
-		COLORREF t = 0, b = 0;
-		fs->GetPixel(xs[i], 0, t); fs->GetPixel(xs[i], sh - 1, b);
-		if (t != b) ++differ;
-		auto bgr = [](const std::array<std::uint8_t, 3>& p, COLORREF c) { return p[0] == GetBValue(c) && p[1] == GetGValue(c) && p[2] == GetRValue(c); };
-		auto rgb = [](const std::array<std::uint8_t, 3>& p, COLORREF c) { return p[0] == GetRValue(c) && p[1] == GetGValue(c) && p[2] == GetBValue(c); };
-		topBgr += bgr(first[i], t) && bgr(lastRow[i], b); topRgb += rgb(first[i], t) && rgb(lastRow[i], b);
-		botBgr += bgr(first[i], b) && bgr(lastRow[i], t); botRgb += rgb(first[i], b) && rgb(lastRow[i], t);
-	}
-	if (differ < 4) { G.softNote = "waiting for a picture that tells the layout"; return false; }   // try again next frame
+	COLORREF top = 0, bottom = 0;
+	fs->GetPixel(0, 0, top); fs->GetPixel(0, sh - 1, bottom);
+	buf = fs->LockBuffer();
+	if (buf) { std::memcpy(buf, keep0, 3); std::memcpy(buf + (std::ptrdiff_t)P * (sh - 1), keepL, 3); fs->UnlockBuffer(buf); }
 	bool topDown, isBgr;
-	if (topBgr == N) { topDown = true; isBgr = true; }
-	else if (botBgr == N) { topDown = false; isBgr = true; }
-	else if (topRgb == N) { topDown = true; isBgr = false; }
-	else if (botRgb == N) { topDown = false; isBgr = false; }
-	else { G.softNote = "pixel layout not recognised"; G.softLayout = -1; return false; }
+	if (top == RGB(33, 22, 11) && bottom == RGB(66, 55, 44)) { topDown = true; isBgr = true; }
+	else if (top == RGB(11, 22, 33) && bottom == RGB(44, 55, 66)) { topDown = true; isBgr = false; }
+	else if (top == RGB(66, 55, 44) && bottom == RGB(33, 22, 11)) { topDown = false; isBgr = true; }
+	else if (top == RGB(44, 55, 66) && bottom == RGB(11, 22, 33)) { topDown = false; isBgr = false; }
+	else {
+		char b[96]; std::snprintf(b, sizeof b, "pixel layout not recognised (top %06lX, bottom %06lX)", (unsigned long)top, (unsigned long)bottom);
+		G.softNote = b; crumb(std::string("soft: ") + b); return false;
+	}
 	G.softTopDown = topDown; G.softR = isBgr ? 2 : 0; G.softG = 1; G.softB = isBgr ? 0 : 2;
 	G.softLayout = 1;
 	G.softNote = std::string(topDown ? "top-down " : "bottom-up ") + std::to_string(depth) + "-bit " + (isBgr ? "BGR" : "RGB");
