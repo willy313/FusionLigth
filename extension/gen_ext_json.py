@@ -110,9 +110,9 @@ ACTIONS = [
      [(O, "Object"), (I, "Lumen layer")], "Shadows"),
  Act("SetColoredLights", "Set colored lights on/off", "Set colored lights %0 (1 = on, 0 = off: lights are white, which is faster)",
      [(I, "On (1) or off (0)")], "Performance"),
- Act("SetFrameRateProtection", "Set frame-rate protection on/off",
-     "Set frame-rate protection %0 (1 = on: moving lights may trail by a frame or two instead of slowing the game, 0 = off)",
-     [(I, "On (1) or off (0)")], "Performance"),
+ Act("SetFrameSkipping", "Set light calculation frame skipping",
+     "Let the lighting skip up to %0 frames after an expensive update (0 = never skip)",
+     [(I, "Most frames to skip (0 = never, 3 = default; higher = smoother frame rate, lights trail more)")], "Performance"),
 ]
 
 # The action menu, in the order it appears in Fusion. Names are action functions; "---" is a separator line, which
@@ -135,7 +135,7 @@ ACTION_MENU = [
    ("Remove shadow casting", ["RemoveShadowCasterObject", "RemoveObstacleRect", "RemoveAllShadowCasterObjects", "ClearAllObstacles", "ClearObstacles"]),
    ("Shadow settings", ["SetShadowShape", "SetObjectShadowLayer"]),
  ]),
- ("Performance", ["SetQuality", "SetTextureTiles", "SetColoredLights", "SetFrameRateProtection", "SetMaxTextureUpdates"]),
+ ("Performance", ["SetQuality", "SetTextureTiles", "SetColoredLights", "SetFrameSkipping", "SetMaxTextureUpdates"]),
  ("Light debug", ["SetRenderOptions", "ShowBlendTest", "SetTextureFormat", "DebugShadowMask", "DebugShadowSource", "DebugBackdropMeaning"]),
  "---",
 ]
@@ -181,13 +181,16 @@ PROPERTIES = [
  ("heading", "Performance", "Speed against sharpness", None, None),
  ("combo", "Lightmap pixel size", "Resolution of the lighting. Larger is faster and softer; this setting has the biggest effect on speed",
   "2 (balanced)", ["1 (sharpest)", "2 (balanced)", "4 (fast)", "8 (fastest)"]),
- ("combo", "Texture tile size", "How the lighting is sent to the graphics card. Smaller tiles are faster when only small parts change "
-  "(small moving lights, scrolling); larger tiles or one texture are faster when most of the screen changes at once (big lights, "
-  "ambient changes). Lumen already switches to one texture by itself when most of the screen changes, so 128 suits almost every game",
-  "128 (balanced, recommended)", ["64 (best for small moving lights and scrolling)", "128 (balanced, recommended)", "256",
-                                  "One texture (best for mostly still scenes)"]),
+ ("combo", "Texture tile size", "How the lighting is sent to the graphics card. Fusion has a large fixed cost for every texture it loads, so "
+  "one texture is fastest in most games. Tiles re-send only the parts that changed, which can help when lights are small and "
+  "only a little of the screen changes; Lumen measures both and uses one texture whenever that is cheaper",
+  "One texture (recommended)", ["One texture (recommended)", "64", "128", "256"]),
  ("checkbox", "Colored lights", "Lights tint what they light in their colour. Off: every light is white, which makes updating the lighting several times cheaper when many coloured lights move", True, None),
- ("checkbox", "Frame-rate protection", "Keeps the game smooth when lights move every frame: after an expensive lighting update the next one or two wait, so a moving light may trail by a frame or two instead of the frame rate dropping. Still scenes are not affected", True, None),
+ ("spin", "Light calculation frame skipping", "Keeps the frame rate up when the lighting is expensive to update, for example a big light moving every frame. "
+  "Lumen times each lighting update; when one takes long, the lighting skips up to this many frames before the next update, so "
+  "the game keeps its speed and a moving light trails a little behind its object instead. Cheap updates never skip, and still "
+  "scenes are not affected. 0 = never skip: the lighting is always exact, but the frame rate may drop. Higher = smoother, "
+  "with more trailing. 3 suits most games", 3, (0, 10)),
 ]
 
 
@@ -442,7 +445,7 @@ def members_inc():
     L += ["std::unique_ptr<LumenState> lx;",
           "void LumenInit(float ambientPercent, int ambientColor, int lightColor, const std::wstring& lightFade, float edgeLighting,",
           "               bool backdropObstacles, const std::wstring& shadowShape,",
-          "               const std::wstring& pixelSize, const std::wstring& tileSize, bool coloredLights, bool frameRateProtection,",
+          "               const std::wstring& pixelSize, const std::wstring& tileSize, bool coloredLights, float frameSkipping,",
           "               int objW, int objH);",
           "REFLAG LumenHandle();", "REFLAG LumenDisplay();", ""]
     L += ["// Actions"] + [decl("void", a.fn, a.params) for a in ACTIONS]
@@ -466,7 +469,7 @@ def ctor_inc():
           "          std::wstring(edPtr->Props.GetPropertyStr(std::string_view(\"Lightmap pixel size\"))),",
           "          std::wstring(edPtr->Props.GetPropertyStr(std::string_view(\"Texture tile size\"))),",
           "          edPtr->Props.IsPropChecked(std::string_view(\"Colored lights\")),",
-          "          edPtr->Props.IsPropChecked(std::string_view(\"Frame-rate protection\")),",
+          "          edPtr->Props.GetPropertyNum(std::string_view(\"Light calculation frame skipping\")),",
           "          (int)edPtr->objSize.width, (int)edPtr->objSize.height);"]
     return "\n".join(L) + "\n"
 

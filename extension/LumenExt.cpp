@@ -278,6 +278,7 @@ static bool uploadPng(Extension& e, LumenState& S, const std::uint32_t* argb, in
 	out = Surface::CreateFromFilePath(&e, path.wstring(), false, false, true);   // no bitmap/text funcs: a hardware texture with alpha
 	const auto t3 = clk::now();
 	if (logIt) crumb(out ? "png: texture loaded" : "png: CreateFromFilePath returned null");
+	S.lastUploadMs = std::chrono::duration<double, std::milli>(t3 - t0).count();
 	S.encodeMs += std::chrono::duration<double, std::milli>(t1 - t0).count();
 	S.writeMs += std::chrono::duration<double, std::milli>(t2 - t1).count();
 	S.loadMs += std::chrono::duration<double, std::milli>(t3 - t2).count();
@@ -319,6 +320,7 @@ static bool pngFull(Extension& e, LumenState& S) {
 		return true;
 	}
 	if (!uploadPng(e, S, cur.data(), w, h, w, G.tex)) return false;
+	if (S.measureCosts) S.avgFullMs = S.avgFullMs > 0 ? S.avgFullMs * 0.7 + S.lastUploadMs * 0.3 : S.lastUploadMs;
 	G.lastFull.swap(cur);
 	G.mw = w; G.mh = h; G.texOriginX = tox; G.texOriginY = toy;
 	G.fullMode = true;
@@ -326,13 +328,13 @@ static bool pngFull(Extension& e, LumenState& S) {
 	return true;
 }
 
-// Whether what was uploaded last still covers the window, so an upload may wait a frame or two.
-static bool uploadCoversView(const LumenState& S) {
+// Whether what was uploaded last still covers the window at camera (camX, camY), so the lighting may skip a frame.
+static bool uploadCoversView(const LumenState& S, int camX, int camY) {
 	const LumenGfx& G = *S.gfx;
 	if (G.fullMode || S.tileSize <= 0) {
 		const int d = S.engine.settings().divisor;
-		return G.tex && S.lastCamX >= G.texOriginX && S.lastCamY >= G.texOriginY &&
-			S.lastCamX + S.winW <= G.texOriginX + G.mw * d && S.lastCamY + S.winH <= G.texOriginY + G.mh * d;
+		return G.tex && camX >= G.texOriginX && camY >= G.texOriginY &&
+			camX + S.winW <= G.texOriginX + G.mw * d && camY + S.winH <= G.texOriginY + G.mh * d;
 	}
 	return G.lastOriginX == S.engine.originPxX() && G.lastOriginY == S.engine.originPxY() &&
 		G.lastMw == S.engine.mapWidth() && G.lastMh == S.engine.mapHeight();
@@ -373,15 +375,18 @@ static bool pngTiles(Extension& e, LumenState& S) {
 	G.tiles.swap(next);                                  // tiles that left the lightmap are dropped
 	const bool sameWindow = G.lastOriginX == S.engine.originPxX() && G.lastOriginY == S.engine.originPxY() && G.lastMw == mw && G.lastMh == mh;
 	S.lastTilesChanged = changed; S.tilesTotal = total;
+	// Costs measured in Fusion decide too: each texture load has a large fixed cost (first measurement: about 4 ms per
+	// 130 x 130 tile against about 10 ms for the whole screen), so tiles only pay when very few change.
+	const bool tilesCostMore = S.avgFullMs > 0 && S.avgTileMs > 0 && changed * S.avgTileMs >= S.avgFullMs * (G.fullMode ? 0.5 : 1.0);
 	if (G.fullMode) {
 		if (changed == 0 && sameWindow && G.tex) { ++S.uploadsSkipped; return true; }
-		if (changed * 10 >= total * 6 || ++G.smallStreak < 3) {
-			if (changed * 10 >= total * 6) G.smallStreak = 0;
+		if (changed * 10 >= total * 6 || tilesCostMore || ++G.smallStreak < 3) {
+			if (changed * 10 >= total * 6 || tilesCostMore) G.smallStreak = 0;
 			return pngFull(e, S);
 		}
 		G.fullMode = false;                              // three small updates in a row: switch to tiles
 		G.tex.reset();
-	} else if (total > 1 && changed * 10 >= total * 6) {
+	} else if ((total > 1 && changed * 10 >= total * 6) || tilesCostMore) {
 		G.smallStreak = 0;
 		return pngFull(e, S);
 	}
@@ -390,6 +395,7 @@ static bool pngTiles(Extension& e, LumenState& S) {
 	for (auto& kv : G.tiles) {
 		if (kv.second.tex) continue;
 		if (!uploadPng(e, S, kv.second.px.data(), T + 2, T + 2, T + 2, kv.second.tex)) return false;
+		if (S.measureCosts) S.avgTileMs = S.avgTileMs > 0 ? S.avgTileMs * 0.8 + S.lastUploadMs * 0.2 : S.lastUploadMs;
 		++uploaded;
 	}
 	if (!uploaded) ++S.uploadsSkipped;
@@ -680,7 +686,7 @@ static std::uint32_t rgbFrom(int r, int g, int b) {
 // leading number of the text is used ("2 (balanced)" -> 2, "One texture" -> 0).
 void Extension::LumenInit(float ambientPercent, int ambientColor, int lightColor, const std::wstring& lightFade, float edgeLighting,
 	bool backdropObstacles, const std::wstring& shadowShape,
-	const std::wstring& pixelSize, const std::wstring& tileSize, bool coloredLights, bool frameRateProtection, int objW, int objH) {
+	const std::wstring& pixelSize, const std::wstring& tileSize, bool coloredLights, float frameSkipping, int objW, int objH) {
 	crumb("init: begin");
 	lumen::Engine::Settings st;
 	const long ps = std::wcstol(pixelSize.c_str(), nullptr, 10);
@@ -702,7 +708,7 @@ void Extension::LumenInit(float ambientPercent, int ambientColor, int lightColor
 	lx->engine.setAmbientColor(fromColorRef((std::uint32_t)ambientColor));
 	lx->shapeMode = shadowShape.rfind(L"Bounding", 0) == 0 ? 0 : 1;
 	lx->engine.setTintEnabled(coloredLights);
-	lx->frameRateProtection = frameRateProtection;
+	lx->frameSkipMax = (std::max)(0, (std::min)(10, (int)frameSkipping));
 	lx->defaultColor = fromColorRef((std::uint32_t)lightColor);
 	const double fade = std::wcstod(lightFade.c_str(), nullptr);   // "2 (smooth)" -> 2
 	lx->defaultFalloff = fade >= 0.1 && fade <= 16 ? (float)fade : 2.0f;
@@ -752,7 +758,17 @@ REFLAG Extension::LumenHandle() {
 	S.engine.updateCasters([this, &S](long o, lumen::CasterInfo& ci) { return objCaster(*this, S, o, ci); });
 	scanBackdrops(*this, S, v);
 
-	const bool changed = S.engine.render(v);
+	// Light calculation frame skipping: right after an expensive update (calculation + upload), up to frameSkipMax frames
+	// neither recalculate nor upload, as long as the last upload still covers the window. Pending changes are kept by the
+	// engine and shown at the next frame that runs.
+	bool changed = false;
+	if (S.frameSkipMax > 0 && S.skipLeft > 0 && !S.maskDirty && S.strategy == M_PNG && S.gfx && S.gfx->uploaded &&
+		uploadCoversView(S, v.camX, v.camY)) {
+		--S.skipLeft; ++S.framesSkipped;
+	} else {
+		changed = S.engine.render(v);
+		S.lastCalcMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+	}
 	if (changed) S.maskDirty = true;
 	const bool camMoved = v.camX != S.lastCamX || v.camY != S.lastCamY;
 	if (camMoved) Runtime.SetPosition(v.camX, v.camY);   // keeps Fusion treating the object as on screen
@@ -812,21 +828,19 @@ REFLAG Extension::LumenDisplay() {
 	if (logIt) { ++displayCalls; crumb("display #" + std::to_string(displayCalls) + ": begin"); }
 	if (S.engine.pixels().empty()) return (REFLAG)0;
 	if (S.maskDirty) {
-		// Deferring an upload keeps the old textures, so it only happens while they still cover the window.
-		//  - Frame-rate protection: an upload that took U ms is followed by up to min(3, U / 5) frames without one, so
-		//    uploads use at most about a quarter of the frame time. A light that moves every frame then trails it by a frame
-		//    or two instead of slowing the game down. Still scenes never upload, so they are unaffected.
-		//  - The optional cap on uploads per second.
+		// The optional cap on uploads per second (frame skipping happens in LumenHandle). A deferred upload keeps the old
+		// textures, so it only happens while they still cover the window.
 		const auto now = std::chrono::steady_clock::now();
 		bool defer = false;
-		if (S.strategy == M_PNG && S.gfx && S.gfx->uploaded && uploadCoversView(S)) {
-			if (S.frameRateProtection && S.skipLeft > 0) { defer = true; --S.skipLeft; ++S.uploadsProtected; }
-			else if (S.maxUploadsPerSec > 0 && std::chrono::duration<double>(now - S.lastUpload).count() < 1.0 / S.maxUploadsPerSec) { defer = true; ++S.uploadsDeferred; }
-		}
+		if (S.strategy == M_PNG && S.gfx && S.gfx->uploaded && uploadCoversView(S, rhPtr->get_WindowX(), rhPtr->get_WindowY()) &&
+			S.maxUploadsPerSec > 0 && std::chrono::duration<double>(now - S.lastUpload).count() < 1.0 / S.maxUploadsPerSec) { defer = true; ++S.uploadsDeferred; }
 		if (defer) S.forceRedraw = true;
 		else {
 			rebuildMask(*this, S); S.maskDirty = false; S.lastUpload = now;
-			S.skipLeft = (S.frameRateProtection && S.strategy == M_PNG && S.lastUploads > 0) ? (std::min)(3, (int)(S.lastMaskMs / 5.0)) : 0;
+			// frames to skip next: enough to keep calculation + upload near 4 ms per frame on average, at most frameSkipMax
+			const double cost = S.lastMaskMs + S.lastCalcMs;
+			S.skipLeft = (S.frameSkipMax > 0 && S.strategy == M_PNG && S.lastUploads > 0) ? (std::min)(S.frameSkipMax, (int)std::ceil(cost / 4.0) - 1) : 0;
+			if (S.skipLeft < 0) S.skipLeft = 0;
 		}
 	}
 	if (!S.gfx || (S.strategy == M_RECTS ? !S.gfx->dot : S.strategy == M_PNG ? !S.gfx->uploaded : !S.gfx->mask)) return (REFLAG)0;
@@ -1034,7 +1048,7 @@ void Extension::SetDefaultFalloff(float p0) { lx->defaultFalloff = (std::max)(0.
 void Extension::SetDefaultEdge(float p0) { lx->defaultEdge = (std::max)(0.0f, (std::min)(64.0f, p0)); }
 void Extension::SetLightEdge(int p0, float p1) { if (!lx->engine.setEdge(p0, p1)) fail(*lx, "Edge lighting: no such light", p0); }
 
-void Extension::SetFrameRateProtection(int p0) { lx->frameRateProtection = p0 != 0; if (!p0) lx->skipLeft = 0; }
+void Extension::SetFrameSkipping(int p0) { lx->frameSkipMax = (std::max)(0, (std::min)(10, p0)); if (lx->skipLeft > lx->frameSkipMax) lx->skipLeft = lx->frameSkipMax; }
 
 void Extension::SetColoredLights(int p0) { lx->engine.setTintEnabled(p0 != 0); }
 
@@ -1105,7 +1119,7 @@ const TCHAR* Extension::DebugInfo() {
 		"window %dx%d, handle %.2f ms, mask write %.2f ms, method %s%s (blits %d, levels %d), transparent %d, copyalpha %d, smooth %d, "
 		"shadow shape mode %d state %d masks %d (copy alpha %d, copy mask %d, bank mask %d, box %d), last [%s], mask layout %s, "
 		"color %s, textures %s tile %d format %s: last update %d uploads (%d of %d tiles changed), encode %.2f write %.2f load %.2f ms, "
-		"uploads %ld skipped %ld deferred %ld, frame-rate protection %s (waited %ld), "
+		"uploads %ld skipped %ld deferred %ld, frame skipping up to %d (skipped %ld, calculation %.2f ms, upload cost one texture %.1f ms, tile %.1f ms), "
 		"backdrops %s (%s, %s): tiles %d queued %d, cells %ld, tests %ld, "
 		"handles %ld draws %ld frame surface changes %d",
 		st.lightsTotal, st.lightsVisible, st.lightsRecomputed, st.raysCast, st.composes,
@@ -1115,7 +1129,7 @@ const TCHAR* Extension::DebugInfo() {
 		S.shapeMode, S.shapeState, S.shapeMasks, S.shapeFrom[1], S.shapeFrom[2], S.shapeFrom[3], S.shapeFrom[0], S.shapeLast.c_str(), S.maskLayoutNote.c_str(),
 		S.engine.colorInUse() ? (S.engine.tintEnabled() ? "on" : "on (ambient only, colored lights off)") : (S.engine.tintEnabled() ? "off" : "off (colored lights off)"), (G && !G->fullMode && S.tileSize > 0) ? "tiles" : "full", S.tileSize, fmtName[S.pngFormat],
 		S.lastUploads, S.lastTilesChanged, S.tilesTotal, S.encodeMs, S.writeMs, S.loadMs,
-		S.uploads, S.uploadsSkipped, S.uploadsDeferred, S.frameRateProtection ? "on" : "off", S.uploadsProtected,
+		S.uploads, S.uploadsSkipped, S.uploadsDeferred, S.frameSkipMax, S.framesSkipped, S.lastCalcMs, S.avgFullMs, S.avgTileMs,
 		S.backdropObstacles ? "on" : "off", S.backdropStatus.c_str(), S.bdMeaningNote.c_str(), S.scanner.tilesDone(), S.scanner.tilesQueued(),
 		S.scanner.cellsFound(), S.scanner.tests(), S.handles, S.draws, S.frameSurfaceChanges);
 	return text(S, b);

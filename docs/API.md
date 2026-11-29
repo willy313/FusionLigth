@@ -137,8 +137,8 @@ In the order of the action menu.
   - Integer: Tile size (0 = one texture, 16 to 1024)
 - **Set colored lights on/off**: Set colored lights <On> (1 = on, 0 = off: lights are white, which is faster)
   - Integer: On (1) or off (0)
-- **Set frame-rate protection on/off**: Set frame-rate protection <On> (1 = on: moving lights may trail by a frame or two instead of slowing the game, 0 = off)
-  - Integer: On (1) or off (0)
+- **Set light calculation frame skipping**: Let the lighting skip up to <Most frames to skip> frames after an expensive update (0 = never skip)
+  - Integer: Most frames to skip (0 = never, 3 = default; higher = smoother frame rate, lights trail more)
 - **Set maximum lightmap updates per second**: Set maximum lightmap updates to <Updates per second> per second (0 = no limit)
   - Integer: Updates per second (0 = no limit)
 
@@ -195,6 +195,6 @@ In the order of the action menu.
   - **Shadow shape** (list: Follow image transparency, Bounding box): How objects cast shadows: the exact shape of their image, or their rectangle (slightly faster) (default: Follow image transparency)
 - **Performance** (heading): Speed against sharpness
   - **Lightmap pixel size** (list: 1 (sharpest), 2 (balanced), 4 (fast), 8 (fastest)): Resolution of the lighting. Larger is faster and softer; this setting has the biggest effect on speed (default: 2 (balanced))
-  - **Texture tile size** (list: 64 (best for small moving lights and scrolling), 128 (balanced, recommended), 256, One texture (best for mostly still scenes)): How the lighting is sent to the graphics card. Smaller tiles are faster when only small parts change (small moving lights, scrolling); larger tiles or one texture are faster when most of the screen changes at once (big lights, ambient changes). Lumen already switches to one texture by itself when most of the screen changes, so 128 suits almost every game (default: 128 (balanced, recommended))
+  - **Texture tile size** (list: One texture (recommended), 64, 128, 256): How the lighting is sent to the graphics card. Fusion has a large fixed cost for every texture it loads, so one texture is fastest in most games. Tiles re-send only the parts that changed, which can help when lights are small and only a little of the screen changes; Lumen measures both and uses one texture whenever that is cheaper (default: One texture (recommended))
   - **Colored lights** (checkbox): Lights tint what they light in their colour. Off: every light is white, which makes updating the lighting several times cheaper when many coloured lights move (default: True)
-  - **Frame-rate protection** (checkbox): Keeps the game smooth when lights move every frame: after an expensive lighting update the next one or two wait, so a moving light may trail by a frame or two instead of the frame rate dropping. Still scenes are not affected (default: True)
+  - **Light calculation frame skipping** (number 0 to 10): Keeps the frame rate up when the lighting is expensive to update, for example a big light moving every frame. Lumen times each lighting update; when one takes long, the lighting skips up to this many frames before the next update, so the game keeps its speed and a moving light trails a little behind its object instead. Cheap updates never skip, and still scenes are not affected. 0 = never skip: the lighting is always exact, but the frame rate may drop. Higher = smoother, with more trailing. 3 suits most games (default: 3)

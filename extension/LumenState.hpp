@@ -66,9 +66,12 @@ struct LumenState {
 	int pngFormat = 0;               // lumen::PNG_RGBA, PNG_GREY_ALPHA or PNG_PALETTE
 	int tileSize = 0;                // PNG method: texture tile size in lightmap pixels, 0 = one texture
 	int maxUploadsPerSec = 0;        // 0 = no cap
-	bool frameRateProtection = true; // skip uploads for a frame or two after an expensive one (see LumenDisplay)
-	int skipLeft = 0;                // frames still to wait
-	long uploadsProtected = 0;       // updates that waited because of frame-rate protection
+	int frameSkipMax = 3;            // light calculation frame skipping: most frames to skip after an expensive update
+	int skipLeft = 0;                // frames still to skip
+	long framesSkipped = 0;
+	double lastCalcMs = 0, lastUploadMs = 0;   // the last light calculation; the last single texture upload
+	double avgFullMs = 0, avgTileMs = 0;       // measured cost of one whole-window texture / one tile
+	bool measureCosts = true;                  // tests fix the costs instead
 	std::chrono::steady_clock::time_point lastUpload{};
 	double encodeMs = 0, writeMs = 0, loadMs = 0;   // last lightmap update, summed over its uploads
 	long uploads = 0, uploadsSkipped = 0, uploadsDeferred = 0, uploadedPixels = 0;
