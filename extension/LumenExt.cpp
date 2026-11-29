@@ -606,14 +606,18 @@ static bool gpuSetup(Extension& e, LumenState& S, cSurface* fs) {
 	LumenGfx& G = *S.gfx;
 	if (G.gpu) return true;
 	if (!fs) { G.gpuNote = "no frame surface"; return false; }
-	if (fs->GetDriver() != (int)SurfaceDriver::Direct3D11) { G.gpuNote = "the display mode is not Direct3D 11"; return false; }
+	// Decided by the version GetDriverInfo reports, as DarkEdif does: the first Fusion test, set to Direct3D 11, did not report
+	// SurfaceDriver::Direct3D11 from GetDriver(). Any driver from Direct3D9 up is a Direct3D mode.
+	const int drv = fs->GetDriver();
+	if (drv < (int)SurfaceDriver::Direct3D9) { G.gpuNote = "not a Direct3D display mode (driver " + std::to_string(drv) + ")"; return false; }
 	const ULONG size = fs->GetDriverInfo(nullptr);
 	if (size < sizeof(std::uint32_t) * 2 || size > 4096) { G.gpuNote = "no driver information (size " + std::to_string((unsigned long)size) + ")"; return false; }
 	std::vector<std::uint8_t> buf((std::max)((size_t)size, sizeof(FusionD3DSurfDriverInfo)), 0);
 	FusionD3DSurfDriverInfo* info = reinterpret_cast<FusionD3DSurfDriverInfo*>(buf.data());
 	info->surfInfoSize = size;
 	fs->GetDriverInfo(info);
-	if (info->D3DVersion != 11) { G.gpuNote = "driver reports Direct3D " + std::to_string(info->D3DVersion); return false; }
+	if (info->D3DVersion != 11) { G.gpuNote = "Direct3D " + std::to_string(info->D3DVersion) + " (driver " + std::to_string(drv) + "), the GPU method needs 11"; return false; }
+	crumb("gpu: driver " + std::to_string(drv) + ", Direct3D " + std::to_string(info->D3DVersion) + ", info size " + std::to_string((unsigned long)size));
 	std::string err;
 	G.gpu = lumen::GpuRenderer::createD3D11(info->D3DDevice.D3DGenericDevice, info->D3DContextOrTech.D3DGenericDeviceCtxOrTech, err);
 	if (!G.gpu) { G.gpuNote = err; return false; }
@@ -628,7 +632,9 @@ static bool gpuTarget(LumenState& S, cSurface* fs, int w, int h) {
 	if (G.gpuRT && G.gpuW == w && G.gpuH == h) return true;
 	G.gpuRT.reset();
 	cSurface* proto = nullptr;
-	if (!GetSurfacePrototype(&proto, 32, (int)SurfaceType::HWA_RenderTargetTexture, fs->GetDriver()) || !proto) { G.gpuNote = "no render target prototype"; return false; }
+	if (!GetSurfacePrototype(&proto, 32, (int)SurfaceType::HWA_RenderTargetTexture, fs->GetDriver()) || !proto) {
+		G.gpuNote = "no render target prototype (driver " + std::to_string(fs->GetDriver()) + ")"; return false;
+	}
 	std::unique_ptr<cSurface, CSurfaceDelete> rt(new cSurface());
 	rt->Create(w, h, proto);
 	if (!rt->IsValid()) { G.gpuNote = "render target not created"; return false; }
