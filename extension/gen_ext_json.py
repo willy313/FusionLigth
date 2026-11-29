@@ -156,8 +156,8 @@ EXPRESSIONS = [
  Exp("LightColor", "Light color (Fusion color value)", "LightColor(", I, [(I, "Light ID")], "Lights"),
 ]
 
-# Editor properties: (kind, title, info, default, extra). Kinds: heading (an always-visible bold text row; folders would
-# make collapsible sections) / checkbox / slider or spin (extra = (min, max)) / color / combo (extra = items; default = an
+# Editor properties: (kind, title, info, default, extra). Kinds: heading (Fusion's "Group" property: the blue section title
+# other extensions show; "Folder" would make collapsible sections, "Text" a plain row) / checkbox / slider or spin (extra = (min, max)) / color / combo (extra = items; default = an
 # item's text). Adding, removing or renaming one changes DarkEdif's property
 # hash, so objects placed with an older build may have to be inserted again: change these rarely, and all at once.
 PROPERTIES = [
@@ -168,7 +168,7 @@ PROPERTIES = [
  ("color", "Light color", "Colour new lights tint what they light. White = no tint (plain light)", 0xFFFFFF, None),
  ("combo", "Light fade from center", "How a light fades from its centre to its edge. 1 = evenly, like a wide flat light; 2 = smooth natural glow; "
   "higher = a bright core that drops off quickly, like a candle or a spotlight",
-  "2 (smooth, recommended)", ["1 (even)", "1.5", "2 (smooth, recommended)", "3 (tight)", "4 (very tight)"]),
+  "2 (smooth)", ["1 (even)", "1.5", "2 (smooth)", "3 (tight)", "4 (very tight)"]),
  ("slider", "Edge lighting (px)", "How many pixels deep a light reaches into the backdrops and objects that block it, so their side facing "
   "the light looks lit. 0 = the shadow starts right at their edge. Works in steps of the lightmap pixel size (2 px by default)", 2, (0, 32)),
  ("heading", "Shadows", "What casts shadows", None, None),
@@ -386,7 +386,7 @@ def build_lang(tmpl):
     # Minimum/Maximum and an integer DefaultState, "Color" with an integer DefaultState, "Combo Box" with Items and the
     # default item's text, "Folder" with a title, "FolderEnd" with nothing.
     tprops = lst("Properties")
-    TYPE = {"heading": "Text", "checkbox": "Checkbox", "slider": "Edit slider", "spin": "Edit spin",
+    TYPE = {"heading": "Group", "checkbox": "Checkbox", "slider": "Edit slider", "spin": "Edit spin",
             "color": "Color", "combo": "Combo Box"}
     def find(kind):
         for p in tprops:
@@ -401,9 +401,6 @@ def build_lang(tmpl):
                 p.pop(k)
         p["Title"] = title
         p["Info"] = info
-        if kind == "heading":
-            p["DefaultState"] = ""
-            p["Bold"] = True
         if kind in ("checkbox", "slider", "spin", "color", "combo"):
             p["DefaultState"] = default
         if kind in ("slider", "spin"):

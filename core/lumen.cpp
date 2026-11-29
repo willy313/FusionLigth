@@ -274,16 +274,20 @@ void Engine::stamp(Caster& c, const CasterInfo& ci) {
 			const int x0 = std::max(ci.rect.l, cx * C), x1 = std::min(ci.rect.r, (cx + 1) * C);
 			const int y0 = std::max(ci.rect.t, cy * C), y1 = std::min(ci.rect.b, (cy + 1) * C);
 			if (x1 <= x0 || y1 <= y0) continue;
-			bool hit = false;
-			for (int sy = 0; sy < 3 && !hit; ++sy) {
-				const int wy = y0 + ((y1 - y0 - 1) * sy) / 2;
+			// Solid when at least half the sampled pixels are opaque (every pixel of a small cell, else a 3 x 3 grid), so the
+			// solid cells follow the shape instead of sticking out up to a cell beyond it.
+			const int nx = std::min(3, x1 - x0), ny = std::min(3, y1 - y0);
+			int hits = 0;
+			for (int sy = 0; sy < ny; ++sy) {
+				const int wy = ny == 1 ? y0 : y0 + ((y1 - y0 - 1) * sy) / (ny - 1);
 				const int my = (int)(((std::int64_t)(wy - ci.rect.t) * m.h) / h);
-				for (int sx = 0; sx < 3 && !hit; ++sx) {
-					const int wx = x0 + ((x1 - x0 - 1) * sx) / 2;
+				for (int sx = 0; sx < nx; ++sx) {
+					const int wx = nx == 1 ? x0 : x0 + ((x1 - x0 - 1) * sx) / (nx - 1);
 					const int mx = (int)(((std::int64_t)(wx - ci.rect.l) * m.w) / w);
-					if (m.at(mx, my)) hit = true;
+					if (m.at(mx, my)) ++hits;
 				}
 			}
+			const bool hit = hits * 2 >= nx * ny;
 			if (hit) c.cells.push_back({ cx, cy });
 		}
 	grid_.addCells(c.layer, c.cells, ci.rect);
@@ -378,9 +382,19 @@ void Engine::computeLight(const Light& L, Cache& c, const IRect& region) {
 		}
 		stats_.raysCast += N;
 	}
-	// Edge lighting: the light counts as visible up to `edge` pixels past the first blocking cell, so the side of a wall or
-	// object facing the light is lit that deep; the last `soft` pixels fade out.
-	const float tol = L.edge, soft = C * 0.5f, r = L.radius;
+	// Edge lighting: inside a blocking cell the light counts as visible up to `edge` pixels past the first blocking cell
+	// along its ray, so the side of a wall or object facing the light is lit that deep. Pixels in EMPTY space are lit only
+	// up to the blocking cell: otherwise a large edge value let light pass straight through a thin object and the shadow
+	// started `edge` pixels behind it instead of at it. The last `soft` pixels fade out.
+	const float soft = C * 0.5f, r = L.radius;
+	const float tolEmpty = soft, tolSolid = std::max(soft, L.edge);
+	const int gcw = grid_.cellsWide(), gch = grid_.cellsHigh();
+	auto solidAt = [&](float wxw, float wyw) {
+		const int cx = (int)std::floor(wxw / C), cy = (int)std::floor(wyw / C);
+		if (cx < 0 || cy < 0 || cx >= gcw || cy >= gch) return false;
+		const size_t k = (size_t)cy * gcw + cx;
+		return (la && la[k]) || (lb && lb[k]);
+	};
 	const float scale = N / (2 * kPi);
 	for (int j = 0; j < c.h; ++j) {
 		const float wy = (c.gy0 + j + 0.5f) * d - L.y;
@@ -401,6 +415,7 @@ void Engine::computeLight(const Light& L, Cache& c, const IRect& region) {
 				const float fr = f - (float)k0;
 				if (k0 >= N) k0 -= N; else if (k0 < 0) k0 += N;      // no integer division in this loop
 				const int k1 = k0 + 1 == N ? 0 : k0 + 1;
+				const float tol = solidAt(L.x + wx, L.y + wy) ? tolSolid : tolEmpty;
 				const float v0 = std::min(1.0f, std::max(0.0f, (hit[k0] + tol - dist) / soft));
 				const float v1 = std::min(1.0f, std::max(0.0f, (hit[k1] + tol - dist) / soft));
 				vis = v0 + (v1 - v0) * fr;
@@ -567,7 +582,20 @@ void BackdropScanner::scan(int cx0, int cy0, int cx1, int cy1, const HitTest& te
 	if (r <= l || b <= t) return;
 	++used;
 	if (!test(l, t, r - l, b - t)) return;
-	if (cx1 - cx0 == 1 && cy1 - cy0 == 1) { out.push_back({ cx0, cy0 }); return; }
+	if (cx1 - cx0 == 1 && cy1 - cy0 == 1) {
+		// one cell touches an obstacle: it is solid when at least half its sampled pixels do (every pixel of a small cell,
+		// else a 3 x 3 grid), so the solid cells follow the backdrop's shape instead of sticking out beyond it
+		const int nx = std::min(3, r - l), ny = std::min(3, b - t);
+		int hits = 0;
+		for (int sy = 0; sy < ny; ++sy)
+			for (int sx = 0; sx < nx; ++sx) {
+				const int px = nx == 1 ? l : l + ((r - l - 1) * sx) / (nx - 1), py = ny == 1 ? t : t + ((b - t - 1) * sy) / (ny - 1);
+				++used;
+				if (test(px, py, 1, 1)) ++hits;
+			}
+		if (hits * 2 >= nx * ny) out.push_back({ cx0, cy0 });
+		return;
+	}
 	const int mx = cx1 - cx0 > 1 ? (cx0 + cx1) / 2 : cx1, my = cy1 - cy0 > 1 ? (cy0 + cy1) / 2 : cy1;
 	scan(cx0, cy0, mx, my, test, out, used);
 	if (mx < cx1) scan(mx, cy0, cx1, my, test, out, used);

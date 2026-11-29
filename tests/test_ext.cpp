@@ -20,7 +20,7 @@ int g_maskLayout = 2; bool g_maskInverted = false;
 static const std::map<std::string, std::wstring> kDefaultProps = {
 	{ "Ambient brightness (%)", L"0" }, { "Ambient color", L"0" }, { "Backdrops cast shadows", L"1" },
 	{ "Shadow shape", L"Follow image transparency" }, { "Lightmap pixel size", L"2 (balanced)" }, { "Texture tile size", L"128 (balanced, recommended)" },
-	{ "Colored lights", L"1" }, { "Light color", std::to_wstring(0xFFFFFF) }, { "Light fade from center", L"2 (smooth, recommended)" },
+	{ "Colored lights", L"1" }, { "Light color", std::to_wstring(0xFFFFFF) }, { "Light fade from center", L"2 (smooth)" },
 	{ "Edge lighting (px)", L"2" }, { "Shadow layer", L"1" } };
 std::map<std::string, std::wstring> g_props = kDefaultProps;
 int g_unknownProps = 0;
@@ -475,8 +475,10 @@ int main() {
 		g_colMaskFree = false; x.RescanBackdrops(); x.LumenHandle();
 		CHECK(x.lx->scanner.cellsFound() == cellsFree);
 		x.DebugBackdropMeaning(2); x.LumenHandle();                   // forced the wrong way round: nearly all cells solid
+		for (int i = 0; i < 50 && !x.lx->scanner.idle(); ++i) x.LumenHandle();
 		CHECK(x.lx->scanner.cellsFound() > 10000 && std::wcsstr(x.DebugInfo(), L"TRUE = free (set)") != nullptr);
 		x.DebugBackdropMeaning(0); x.LumenHandle();
+		for (int i = 0; i < 50 && !x.lx->scanner.idle(); ++i) x.LumenHandle();
 		CHECK(x.lx->scanner.cellsFound() == cellsFree);
 		// a window with no backdrops at all decides nothing: "free" is assumed, and nothing is found either way
 		r.winX = 640; r.winY = 1000; g_maskL = 640; g_maskT = 1000; g_maskR = 1280; g_maskB = 1480;
@@ -602,7 +604,7 @@ int main() {
 			CHECK(L && L->color == 0xFFA000 && L->falloff == 1.5f && L->edge == 6.0f && L->layer == 2 && std::fabs(L->brightness - 0.5f) < 1e-6f);
 			CHECK(std::fabs(x4.LightBrightness(1) - 50.0f) < 1e-4f);
 		}
-		g_props["Light color"] = std::to_wstring(0xFFFFFF); g_props["Light fade from center"] = L"2 (smooth, recommended)";
+		g_props["Light color"] = std::to_wstring(0xFFFFFF); g_props["Light fade from center"] = L"2 (smooth)";
 		g_props["Edge lighting (px)"] = L"2"; g_props["Shadow layer"] = L"1";
 		g_props["Texture tile size"] = L"64"; g_props["Shadow shape"] = L"Follow image transparency"; g_props["Lightmap pixel size"] = L"8 (fastest)";
 		Extension x2(&r, &so, &edq);

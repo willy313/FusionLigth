@@ -113,7 +113,7 @@ def run(variant):
         props = json.loads(rd("DarkExt.json"))["UK English"]["Properties"]
         titles = {x["Title"] for x in props if "Title" in x}     # FolderEnd entries have no title
         need(len(names) == len([q for q in GEN.PROPERTIES if q[0] != "heading"]), "constructor reads every value property (%s)" % sorted(names))
-        need(all(x["Type"] in ("Text", "Checkbox", "Edit slider", "Edit spin", "Color", "Combo Box") for x in props), "property types are DarkEdif names, no folders")
+        need(all(x["Type"] in ("Group", "Checkbox", "Edit slider", "Edit spin", "Color", "Combo Box") for x in props), "property types are DarkEdif names, no folders")
         need(all(x.get("DefaultState") in x["Items"] for x in props if x["Type"] == "Combo Box"), "combo defaults are items")
         need(names <= titles and names, "property reads %s not all in JSON %s" % (names, titles))
         need("Checkbox within folder" not in cpp and "Editable 6" not in cpp, "template example property reads removed")

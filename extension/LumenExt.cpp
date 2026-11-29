@@ -669,7 +669,7 @@ void Extension::LumenInit(float ambientPercent, int ambientColor, int lightColor
 	lx->shapeMode = shadowShape.rfind(L"Bounding", 0) == 0 ? 0 : 1;
 	lx->engine.setTintEnabled(coloredLights);
 	lx->defaultColor = fromColorRef((std::uint32_t)lightColor);
-	const double fade = std::wcstod(lightFade.c_str(), nullptr);   // "2 (smooth, recommended)" -> 2
+	const double fade = std::wcstod(lightFade.c_str(), nullptr);   // "2 (smooth)" -> 2
 	lx->defaultFalloff = fade >= 0.1 && fade <= 16 ? (float)fade : 2.0f;
 	lx->defaultEdge = (std::max)(0.0f, (std::min)(64.0f, edgeLighting));
 	lx->defaultLayer = lyr((int)shadowLayer);

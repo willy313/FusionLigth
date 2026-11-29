@@ -181,7 +181,7 @@ In the order of the action menu.
   - **Ambient color** (colour): Colour of the darkness. Black for plain night, dark blue for moonlight, dark red for a cave or an alarm (default: 0)
 - **Default light** (heading): What new lights start with. Each light can be changed afterwards (Lights > Update light)
   - **Light color** (colour): Colour new lights tint what they light. White = no tint (plain light) (default: 16777215)
-  - **Light fade from center** (list: 1 (even), 1.5, 2 (smooth, recommended), 3 (tight), 4 (very tight)): How a light fades from its centre to its edge. 1 = evenly, like a wide flat light; 2 = smooth natural glow; higher = a bright core that drops off quickly, like a candle or a spotlight (default: 2 (smooth, recommended))
+  - **Light fade from center** (list: 1 (even), 1.5, 2 (smooth), 3 (tight), 4 (very tight)): How a light fades from its centre to its edge. 1 = evenly, like a wide flat light; 2 = smooth natural glow; higher = a bright core that drops off quickly, like a candle or a spotlight (default: 2 (smooth))
   - **Edge lighting (px)** (slider 0 to 32): How many pixels deep a light reaches into the backdrops and objects that block it, so their side facing the light looks lit. 0 = the shadow starts right at their edge. Works in steps of the lightmap pixel size (2 px by default) (default: 2)
 - **Shadows** (heading): What casts shadows
   - **Backdrops cast shadows** (checkbox): Backdrops whose obstacle type is Obstacle or Platform block light (default: True)

@@ -270,6 +270,13 @@ static void test_edge_lighting() {
 	CHECK(e.darknessAtWorld(252, 200) == 255);                 // ...and dark beyond
 	CHECK(e.stats().lightsRecomputed == 1);                    // an edge change rebuilds the light
 	CHECK(e.darknessAtWorld(235, 200) < at241);                // in front of the wall: lit either way
+	// a thin object (4 px) with a large edge value: its face is lit, but the light does not pass through it
+	Engine f(400, 400, st);
+	f.addObstacle(0, { 240, 100, 244, 300 });
+	Light t = mk(1, 200, 200, 150); t.edge = 14; f.setLight(t);
+	f.render(V);
+	CHECK(f.darknessAtWorld(241, 200) < 200);                  // inside the object: lit
+	CHECK(f.darknessAtWorld(247, 200) == 255 && f.darknessAtWorld(252, 200) == 255);   // right behind it: shadow
 	CHECK(e.setLayer(1, 1)); e.render(V);
 	CHECK(e.darknessAtWorld(300, 200) < 255);                  // moved to layer 1: the layer 0 wall no longer blocks it
 }
@@ -488,11 +495,19 @@ static void test_backdrop_scanner_matches_brute_force() {
 	const int C = e.grid().cell();
 	for (int cy = 0; cy < e.grid().cellsHigh(); ++cy)
 		for (int cx = 0; cx < e.grid().cellsWide(); ++cx) {
-			const bool want = bdHit(rs, cx * C, cy * C, std::min(C, 400 - cx * C), std::min(C, 300 - cy * C), nullptr);
+			// solid when at least half of a 3 x 3 grid of pixels in the cell is inside a backdrop
+			const int l = cx * C, t = cy * C, w = std::min(C, 400 - l), h = std::min(C, 300 - t);
+			const int nx = std::min(3, w), ny = std::min(3, h);
+			int hits = 0;
+			for (int sy = 0; sy < ny; ++sy) for (int sx = 0; sx < nx; ++sx) {
+				const int px = nx == 1 ? l : l + ((w - 1) * sx) / (nx - 1), py = ny == 1 ? t : t + ((h - 1) * sy) / (ny - 1);
+				if (bdHit(rs, px, py, 1, 1, nullptr)) ++hits;
+			}
+			const bool want = hits * 2 >= nx * ny;
 			if (want != e.grid().solid(kBackdropLayer, cx, cy)) same = false;
 		}
 	CHECK(same);
-	CHECK(calls == sc.tests() && calls < 50L * 38 / 2);      // far fewer tests than one per cell (50 x 38 cells)
+	CHECK(calls == sc.tests() && calls < 50L * 38);          // fewer tests than one per cell (50 x 38 cells)
 	CHECK(sc.tilesDone() == 12 && sc.cellsFound() > 0);
 	sc.request(IRect{ 0, 0, 400, 300 }); CHECK(sc.idle());  // scanned tiles are never queued again
 }

@@ -98,7 +98,7 @@ restarting the application a couple of times finds one that works. See `docs/INS
 3. Tune from real numbers (`DebugInfo$(`). Coloured and spot lights if wanted.
 
 Editor properties (four always-visible headings: Ambient light, Default light, Shadows, Performance; see
-`docs/API.md`; headings are "Text" rows because "Folder" makes collapsible sections) were redone in one release; objects placed with an older build may need inserting again. DarkEdif hashes property titles and types, so
+`docs/API.md`; headings are Fusion "Group" rows, the blue section titles; "Folder" makes collapsible sections) were redone in one release; objects placed with an older build may need inserting again. DarkEdif hashes property titles and types, so
 change them rarely and all at once. Combo boxes are read with `GetPropertyStr` (DarkEdif's `GetPropertyNum` rejects
 them). The action menu is `ACTION_MENU` in `gen_ext_json.py` (nested groups, separators at both ends).
 Identifier `LUMN` and all action, condition and expression IDs are stable from the first release; only append.
