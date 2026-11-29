@@ -81,7 +81,10 @@ struct LumenState {
 	long handles = 0, draws = 0;     // Handle() and Display() calls that drew (DebugInfo)
 	int frameSurfaceChanges = 0;
 	bool softwareDisplay = false;    // Standard display mode (no Direct3D): Fusion keeps the old picture, so Lumen asks for full redraws
-	long redisplays = 0;             // full redraws asked for (Standard display mode)
+	long redisplays = 0;
+	bool redisplayAsked = false;     // this frame's Handle asked for a full redraw
+	bool alwaysRedisplay = false;    // Fusion drew Lumen on a frame without one: redraw every frame
+	long uniformMoves = 0;           // scrolls handled by moving the ambient-only picture (DebugInfo)             // full redraws asked for (Standard display mode)
 	long drawsAtHandle = 0;          // draws counted at the previous Handle(), for draws per frame
 	int drawsLastFrame = 0;
 	bool gpuPremultiply = false;     // GPU method: output premultiplied colour (Debug: GPU premultiplied alpha)

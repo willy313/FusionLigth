@@ -282,26 +282,6 @@ void Engine::gpuFrame(GpuFrame& f) {
 	f.originX = (float)(ox_ * d); f.originY = (float)(oy_ * d); f.pixel = (float)d;
 	f.cell = (float)C; f.soft = C * 0.5f;
 	f.ambient = ambient_; f.ambientColor = ambientColor_; f.tint = tintEnabled_;
-	// obstacle mask over the cells the output covers: bit k = layer k (layers above 6 share bit 6), bit 7 = backdrops
-	const IRect r{ std::max(0, floorDiv(ox_ * d, C)), std::max(0, floorDiv(oy_ * d, C)),
-		std::min(grid_.cellsWide(), ceilDiv((ox_ + gw_) * d, C)), std::min(grid_.cellsHigh(), ceilDiv((oy_ + gh_) * d, C)) };
-	if (gpuMaskStale_ || !(r == gpuMaskRect_)) {
-		const int w = std::max(0, r.r - r.l), h = std::max(0, r.b - r.t);
-		gpuMask_.assign((size_t)w * h, 0);
-		const int cw = grid_.cellsWide();
-		for (int id : grid_.layerIds()) {
-			const uint16_t* src = grid_.layerData(id);
-			if (!src) continue;
-			const std::uint8_t bit = id == kBackdropLayer ? 0x80 : (std::uint8_t)(1u << std::min(6, std::max(0, id)));
-			for (int y = 0; y < h; ++y)
-				for (int x = 0; x < w; ++x)
-					if (src[(size_t)(r.t + y) * cw + r.l + x]) gpuMask_[(size_t)y * w + x] |= bit;
-		}
-		gpuMaskRect_ = r; gpuMaskStale_ = false; ++gpuMaskVersion_;
-	}
-	f.maskX = r.l; f.maskY = r.t; f.maskW = std::max(0, r.r - r.l); f.maskH = std::max(0, r.b - r.t);
-	f.mask = gpuMask_.empty() ? nullptr : gpuMask_.data();
-	f.maskVersion = gpuMaskVersion_;
 	f.lights.clear();
 	for (int id : visibleIds_) {
 		if ((int)f.lights.size() >= kGpuMaxLights) break;
@@ -319,6 +299,37 @@ void Engine::gpuFrame(GpuFrame& f) {
 		if (!g.hits) g.rays = 0;
 		f.lights.push_back(g);
 	}
+	// Obstacle mask over the cells the output covers: bit k = layer k (layers above 6 share bit 6), bit 7 = backdrops. Built
+	// with a margin of 64 cells, so scrolling rebuilds and uploads it only every 64 cells, and only when some light casts
+	// rays (the shader reads it for nothing else).
+	const IRect r{ std::max(0, floorDiv(ox_ * d, C)), std::max(0, floorDiv(oy_ * d, C)),
+		std::min(grid_.cellsWide(), ceilDiv((ox_ + gw_) * d, C)), std::min(grid_.cellsHigh(), ceilDiv((oy_ + gh_) * d, C)) };
+	bool anyRays = false;
+	for (const GpuLight& g : f.lights) if (g.rays > 0) { anyRays = true; break; }
+	const IRect& m = gpuMaskRect_;
+	const bool inside = r.l >= m.l && r.t >= m.t && r.r <= m.r && r.b <= m.b;
+	if (anyRays && (gpuMaskStale_ || !inside)) {
+		const int M = 64;
+		const IRect e{ std::max(0, r.l - M), std::max(0, r.t - M), std::min(grid_.cellsWide(), r.r + M), std::min(grid_.cellsHigh(), r.b + M) };
+		const int w = std::max(0, e.r - e.l), h = std::max(0, e.b - e.t);
+		gpuMask_.assign((size_t)w * h, 0);
+		const int cw = grid_.cellsWide();
+		for (int id : grid_.layerIds()) {
+			const uint16_t* src = grid_.layerData(id);
+			if (!src) continue;
+			const std::uint8_t bit = id == kBackdropLayer ? 0x80 : (std::uint8_t)(1u << std::min(6, std::max(0, id)));
+			for (int y = 0; y < h; ++y) {
+				const uint16_t* row = src + (size_t)(e.t + y) * cw + e.l;
+				std::uint8_t* out = &gpuMask_[(size_t)y * w];
+				for (int x = 0; x < w; ++x) if (row[x]) out[x] |= bit;
+			}
+		}
+		gpuMaskRect_ = e; gpuMaskStale_ = false; ++gpuMaskVersion_;
+	}
+	f.maskX = gpuMaskRect_.l; f.maskY = gpuMaskRect_.t;
+	f.maskW = std::max(0, gpuMaskRect_.r - gpuMaskRect_.l); f.maskH = std::max(0, gpuMaskRect_.b - gpuMaskRect_.t);
+	f.mask = gpuMask_.empty() ? nullptr : gpuMask_.data();
+	f.maskVersion = gpuMaskVersion_;
 }
 
 void Engine::setTintEnabled(bool on) {
@@ -356,6 +367,7 @@ void Engine::resizeFrame(int w, int h, int cell) {
 	for (auto& r : rects_) grid_.addRect(r.first, r.second);   // user rectangles survive a frame resize
 	for (auto& kv : casters_) { kv.second.has = false; kv.second.usesCells = false; kv.second.cells.clear(); }
 	for (auto& kv : caches_) kv.second.valid = false;
+	gpuMaskStale_ = true;
 	dirty_ = true;
 }
 
@@ -614,8 +626,8 @@ bool Engine::render(const View& v) {
 		ngw = ceilDiv(x1 - nox, A) * A; ngh = ceilDiv(y1 - noy, A) * A;
 	}
 	if (nox != ox_ || noy != oy_ || ngw != gw_ || ngh != gh_) {
+		if (ngw != gw_ || ngh != gh_) dirty_ = true; else moved_ = true;
 		ox_ = nox; oy_ = noy; gw_ = ngw; gh_ = ngh;
-		dirty_ = true;
 	}
 	blitX_ = ox_ * d - v.camX;
 	blitY_ = oy_ * d - v.camY;
@@ -669,7 +681,11 @@ bool Engine::render(const View& v) {
 	stats_.lightsVisible = (int)visible.size();
 	visibleIds_.clear();
 	for (const Light* L : visible) visibleIds_.push_back(L->id);
+	// Ambient only, before and now: the picture is one colour everywhere, so a scroll changes nothing in it.
+	if (!dirty_ && moved_ && uniform_ && visible.empty() && (gpuMode_ || out_.size() == (size_t)gw_ * gh_)) moved_ = false;
+	if (moved_) { dirty_ = true; moved_ = false; }
 	if (!dirty_) return false;
+	uniform_ = visible.empty();
 	if (gpuMode_) { out_.clear(); dirty_ = false; ++stats_.composes; return true; }
 
 	// Colour. The overlay can only blend a colour over the scene: result = scene * (1 - a) + C * a. Darkness uses the ambient

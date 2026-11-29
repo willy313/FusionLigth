@@ -459,7 +459,14 @@ int main() {
 		Extension x(&r, &so, &ed6);
 		const int Bd = lumen::kBackdropLayer;
 		const auto& g = x.lx->engine.grid();
+		x.LumenHandle();
+		CHECK(g_colMaskCalls == 0 || !g.hasLayer(Bd));                   // no lights: no backdrop is read
+		const long noLightCalls = g_colMaskCalls;
 		x.CreateLight(1, 250, 230, 200, 100, 0);
+		x.LumenHandle();
+		CHECK(!g.solid(Bd, 510 / CELL, 120 / CELL));                       // out of every light's reach: not read
+		x.CreateLight(2, 560, 160, 120, 100, 0);                           // a light that reaches it
+		x.CreateLight(3, 1220, 980, 120, 100, 0);                          // and one outside the window
 		x.LumenHandle();
 		CHECK(g.solid(Bd, 320 / CELL, 230 / CELL));
 		CHECK(x.lx->engine.darknessAtWorld(400, 230) == 255);        // shadow behind the backdrop
@@ -469,7 +476,7 @@ int main() {
 		CHECK(!g.solid(Bd, 1220 / CELL, 930 / CELL));                      // outside the window: not read yet
 		CHECK(!g.solid(Bd, 260 / CELL, 230 / CELL) && !g.solid(Bd, 345 / CELL, 230 / CELL));   // exact to the cell
 		const long calls = g_colMaskCalls;
-		CHECK(calls > 0 && calls < 320 * 240 / CELL);                   // far fewer tests than cells in the window
+		CHECK(calls > noLightCalls && calls < 320 * 240 / CELL);                   // far fewer tests than cells in the window
 		x.LumenHandle(); CHECK(g_colMaskCalls == calls);             // read once, not every tick
 		r.winX = 1000; r.winY = 800; g_maskL = 1000; g_maskT = 800; g_maskR = 1640; g_maskB = 1280;
 		x.LumenHandle();                                              // scrolled there: that part is read now

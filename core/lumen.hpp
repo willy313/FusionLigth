@@ -183,6 +183,11 @@ public:
 	int originPxY() const { return oy_ * s_.divisor; }
 	int blitWidth() const { return gw_ * s_.divisor; }
 	int blitHeight() const { return gh_ * s_.divisor; }
+	// The last lightmap has no light in it (ambient only, one colour everywhere). While that holds, scrolling does not
+	// recompose it: render() returns false and the old picture may be drawn at any position that covers the window.
+	bool uniformOutput() const { return uniform_; }
+	// Calls f(light) for every enabled light.
+	template <class F> void forEachEnabledLight(F f) const { for (const auto& kv : lights_) if (kv.second.enabled) f(kv.second); }
 	int darknessAtWorld(float wx, float wy) const;   // 0..255, 255 outside the map (tests/debug)
 	const Stats& stats() const { return stats_; }
 	const Settings& settings() const { return s_; }
@@ -223,6 +228,8 @@ private:
 	bool tintEnabled_ = true;
 	int backdropTarget_ = -1;
 	bool dirty_ = true;
+	bool moved_ = false;       // the lightmap's window moved (scrolling); recomposed unless the picture is uniform
+	bool uniform_ = false;     // the last composition had no visible light
 	int ox_ = 0, oy_ = 0, gw_ = 0, gh_ = 0, blitX_ = 0, blitY_ = 0;
 	int lastW_ = -1, lastH_ = -1;
 	Stats stats_;

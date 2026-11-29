@@ -655,6 +655,26 @@ static void test_gpu_matches_cpu() {
 	e.setGpuMode(false); CHECK(e.render(V) && !e.pixels().empty());   // and back to the CPU picture
 }
 
+static void test_uniform_scroll() {
+	Engine e(2000, 2000, S());
+	e.setAmbient(0.3f);
+	View v = V;
+	CHECK(e.render(v) && e.uniformOutput());
+	v.camX += 40; v.camY += 24;
+	CHECK(!e.render(v));                                     // ambient only: scrolling recomposes nothing
+	CHECK(e.originPxX() <= v.camX && e.originPxX() + e.blitWidth() >= v.camX + v.width);   // the window still moves
+	e.setLight(mk(1, v.camX + 100.0f, v.camY + 100.0f, 80));
+	CHECK(e.render(v) && !e.uniformOutput());                // a light: composed again
+	v.camX += 40;
+	CHECK(e.render(v));                                      // and scrolling recomposes again
+	e.removeLight(1);
+	CHECK(e.render(v) && e.uniformOutput());
+	e.setAmbient(0.6f); v.camX += 40;
+	CHECK(e.render(v) && e.darknessAtWorld(v.camX + 10.0f, v.camY + 10.0f) <= 103);   // a changed ambient still shows
+	e.setGpuMode(true); e.render(v); v.camY += 30;
+	CHECK(!e.render(v));                                     // the same in GPU mode
+}
+
 static void test_mask_decoders() {
 	// alpha plane with padded rows
 	const int w = 5, h = 3, pitch = 8;
@@ -716,7 +736,7 @@ int main() {
 	test_light_inside_caster(); test_culling_and_cache(); test_selective_invalidation();
 	test_upsert_and_limits(); test_brightness_sum_clamps(); test_attachment(); test_dynamic_caster();
 	test_clear_obstacles_and_resize(); test_divisors(); test_set_divisor(); test_huge_radius(); test_shaped_casters(); test_resize_changes_cell();
-	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_align(); test_mask_decoders(); test_direct_writers(); test_gpu_matches_cpu();
+	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_align(); test_mask_decoders(); test_direct_writers(); test_gpu_matches_cpu(); test_uniform_scroll();
 	std::printf("%d checks, %d failed\n", g_checks, g_fail);
 	bench();
 	return g_fail ? 1 : 0;

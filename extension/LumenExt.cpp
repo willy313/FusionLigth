@@ -950,7 +950,16 @@ static void scanBackdrops(Extension& e, LumenState& S, const lumen::View& v) {
 		crumb("backdrops: window answers " + std::string(wAns ? "TRUE" : "FALSE") + ", points " + (anyT ? "some TRUE " : "") + (anyF ? "some FALSE" : "") + ": " + S.bdMeaningNote);
 	} else if (S.backdropMeaning == 1) S.bdMeaningNote = "TRUE = obstacle (set)";
 	else if (S.backdropMeaning == 2) S.bdMeaningNote = "TRUE = free (set)";
-	S.scanner.request(total ? lumen::IRect{ 0, 0, S.frameW, S.frameH } : win);
+	// Only where some light reaches: backdrops elsewhere cannot shadow anything, so with no lights nothing is tested. A light
+	// that appears later gets its area scanned then (its shadows fill in over the next frames, as at the start).
+	const lumen::IRect base = total ? lumen::IRect{ 0, 0, S.frameW, S.frameH } : win;
+	const int tile = S.engine.grid().cell() * 16;
+	S.engine.forEachEnabledLight([&](const lumen::Light& L) {
+		const int l = (int)std::floor((L.x - L.radius) / tile) * tile, t = (int)std::floor((L.y - L.radius) / tile) * tile;
+		const int r = (int)std::ceil((L.x + L.radius) / tile) * tile, b = (int)std::ceil((L.y + L.radius) / tile) * tile;
+		const lumen::IRect box{ (std::max)(base.l, l), (std::max)(base.t, t), (std::min)(base.r, r), (std::min)(base.b, b) };
+		if (!box.empty()) S.scanner.request(box);
+	});
 	if (S.scanner.idle()) return;
 	static int logged = 0;
 	if (logged < 2) { ++logged; crumb("backdrops: scanning, " + std::to_string(S.scanner.tilesQueued()) + " tiles queued, total mask " + (total ? "1" : "0")); }
@@ -1068,6 +1077,16 @@ REFLAG Extension::LumenHandle() {
 	}
 	if (changed) S.maskDirty = true;
 	const bool camMoved = v.camX != S.lastCamX || v.camY != S.lastCamY;
+	// Ambient only: the uploaded picture is one colour, so scrolling just moves it to cover the window again (no new
+	// lightmap, no upload, no GPU pass).
+	if (!changed && camMoved && S.engine.uniformOutput() && S.gfx && S.gfx->uploaded && !S.maskDirty &&
+		(S.strategy == M_GPU || S.gfx->fullMode || S.tileSize <= 0)) {
+		LumenGfx& G = *S.gfx;
+		const int d = S.engine.settings().divisor;
+		G.texOriginX = v.camX - (G.mw * d - S.winW) / 2;
+		G.texOriginY = v.camY - (G.mh * d - S.winH) / 2;
+		++S.uniformMoves;
+	}
 	if (camMoved) Runtime.SetPosition(v.camX, v.camY);   // keeps Fusion treating the object as on screen
 	S.lastCamX = v.camX; S.lastCamY = v.camY;
 	S.lastRenderMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -1079,7 +1098,11 @@ REFLAG Extension::LumenHandle() {
 	// A full redraw each frame gives Lumen a fresh picture to draw on. Direct3D modes redraw everything anyway.
 	S.drawsLastFrame = (int)(S.draws - S.drawsAtHandle);
 	S.drawsAtHandle = S.draws;
-	if (S.softwareDisplay) { Runtime.Redisplay(); ++S.redisplays; }
+	// Only on frames where Lumen's picture changes: on the others Fusion has nothing to redraw and keeps the finished frame.
+	// If Fusion draws Lumen on such a frame anyway (it does when objects move under it, in some setups), that frame would
+	// darken the kept picture once more, so from then on every frame is redrawn.
+	S.redisplayAsked = false;
+	if (S.softwareDisplay && (redraw || S.alwaysRedisplay)) { Runtime.Redisplay(); ++S.redisplays; S.redisplayAsked = true; }
 	return redraw ? REFLAG::DISPLAY : (REFLAG)0;
 }
 
@@ -1154,6 +1177,10 @@ REFLAG Extension::LumenDisplay() {
 	if (logIt) crumb("display: getting frame surface");
 	Surface& D = frameSurface(*this, S);
 	++S.draws;
+	if (S.softwareDisplay && !S.redisplayAsked && !S.alwaysRedisplay && S.redisplays > 0) {
+		S.alwaysRedisplay = true;
+		crumb("display: Fusion drew Lumen on a frame without a full redraw, redrawing every frame from now on");
+	}
 	// Camera read at draw time (no one-tick lag); the lightmap itself was built in Handle().
 	const int d = S.engine.settings().divisor;
 	const int ox = S.engine.originPxX() - rhPtr->get_WindowX(), oy = S.engine.originPxY() - rhPtr->get_WindowY();
@@ -1443,7 +1470,7 @@ const TCHAR* Extension::DebugInfo() {
 		"gpu: %s, direct: %s, color %s, textures %s tile %d format %s: last update %d uploads (%d of %d tiles changed), encode %.2f write %.2f load %.2f ms, "
 		"uploads %ld skipped %ld deferred %ld, frame skipping up to %d (skipped %ld, calculation %.2f ms on %d threads, upload cost one texture %.1f ms, tile %.1f ms), "
 		"backdrops %s (%s, %s): tiles %d queued %d, cells %ld, tests %ld, "
-		"handles %ld draws %ld (last frame %d) frame surface changes %d, display %s (full redraws %ld)",
+		"handles %ld draws %ld (last frame %d) frame surface changes %d, display %s (full redraws %ld%s), ambient-only scrolls %ld",
 		st.lightsTotal, st.lightsVisible, st.lightsRecomputed, st.raysCast, st.composes,
 		S.engine.mapWidth(), S.engine.mapHeight(), S.engine.settings().divisor,
 		S.winW, S.winH, S.lastRenderMs, S.lastMaskMs, methodName(S.strategy), S.strategyConfirmed ? " (confirmed)" : "",
@@ -1455,7 +1482,7 @@ const TCHAR* Extension::DebugInfo() {
 		S.uploads, S.uploadsSkipped, S.uploadsDeferred, S.frameSkipMax, S.framesSkipped, S.lastCalcMs, S.engine.threads() + 1, S.avgFullMs, S.avgTileMs,
 		S.backdropObstacles ? "on" : "off", S.backdropStatus.c_str(), S.bdMeaningNote.c_str(), S.scanner.tilesDone(), S.scanner.tilesQueued(),
 		S.scanner.cellsFound(), S.scanner.tests(), S.handles, S.draws, S.drawsLastFrame, S.frameSurfaceChanges,
-		S.softwareDisplay ? "standard" : "direct3d", S.redisplays);
+		S.softwareDisplay ? "standard" : "direct3d", S.redisplays, S.alwaysRedisplay ? ", every frame" : ", only on changes", S.uniformMoves);
 	return text(S, b);
 }
 
