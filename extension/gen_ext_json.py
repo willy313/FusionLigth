@@ -59,7 +59,7 @@ ACTIONS = [
  Act("AddShadowCasterObject", "Add shadow at active object", "Make %0 cast shadows on Lumen layer %1",
      [(O, "Object that casts shadows"), (I, "Lumen layer (lights and objects on the same Lumen layer cast shadows)")], "Shadows"),
  Act("RemoveShadowCasterObject", "Remove shadow at active object", "Stop %0 casting shadows", [(O, "Object")], "Shadows"),
- Act("SetQuality", "Set lightmap pixel size", "Set lightmap pixel size to %0 (1 = sharpest, 4 = fastest)", [(I, "Pixel size (1 to 16)")], "Performance"),
+ Act("SetQuality", "Set lightmap pixel size", "Set lightmap pixel size to %0 (1 = sharpest, 2 = balanced, 4 or more = faster and softer)", [(I, "Pixel size (1 to 16)")], "Performance"),
  Act("SetRenderOptions", "Debug: render options",
      "Debug: method %0 (-1 auto, 0-4), shade levels %1, invert blend %2, transparent %3, copy-alpha %4, smooth %5 (-1 = default, 0 = off, 1 = on)",
      [(I, "Method (-1 = automatic, 0 = alpha lock, 1 = alpha surface, 2 = rectangles, 3 = PNG texture, 4 = direct)"),
@@ -79,8 +79,8 @@ ACTIONS = [
      [(I, "On (1) or off (0)"), (I, "Fusion layer the backdrops are on (0 = all Fusion layers)"),
       (I, "Lumen layer whose lights they block (-1 = all Lumen layers)"), (I, "Platform backdrops cast shadows too (1/0)")], "Shadows"),
  Act("RescanBackdrops", "Update shadows on backdrops", "Update shadows on backdrops (after adding or removing backdrops)", [], "Shadows"),
- Act("SetTextureTiles", "Set texture tile size", "Set texture tile size to %0 lightmap pixels (0 = one texture for the whole lightmap)",
-     [(I, "Tile size (0 = one texture, 16 to 1024)")], "Performance"),
+ Act("SetTextureTiles", "Debug: texture tile size", "Debug: texture tile size %0 lightmap pixels (0 = one texture; only used by the PNG method)",
+     [(I, "Tile size (0 = one texture, 16 to 1024)")], "Light debug"),
  Act("SetTextureFormat", "Debug: texture format", "Debug: texture format %0 (0 = RGBA, 1 = grey + alpha, 2 = palette)",
      [(I, "Format (0 = RGBA, 1 = grey + alpha, 2 = palette)")], "Light debug"),
  Act("SetMaxTextureUpdates", "Set maximum lightmap updates per second", "Set maximum lightmap updates to %0 per second (0 = no limit)",
@@ -135,8 +135,8 @@ ACTION_MENU = [
    ("Remove shadow casting", ["RemoveShadowCasterObject", "RemoveObstacleRect", "RemoveAllShadowCasterObjects", "ClearAllObstacles", "ClearObstacles"]),
    ("Shadow settings", ["SetShadowShape", "SetObjectShadowLayer"]),
  ]),
- ("Performance", ["SetQuality", "SetTextureTiles", "SetColoredLights", "SetFrameSkipping", "SetMaxTextureUpdates"]),
- ("Light debug", ["SetRenderOptions", "ShowBlendTest", "SetTextureFormat", "DebugShadowMask", "DebugShadowSource", "DebugBackdropMeaning"]),
+ ("Performance", ["SetQuality", "SetColoredLights", "SetFrameSkipping", "SetMaxTextureUpdates"]),
+ ("Light debug", ["SetRenderOptions", "ShowBlendTest", "SetTextureTiles", "SetTextureFormat", "DebugShadowMask", "DebugShadowSource", "DebugBackdropMeaning"]),
  "---",
 ]
 
@@ -179,12 +179,9 @@ PROPERTIES = [
  ("combo", "Shadow shape", "How objects cast shadows: the exact shape of their image, or their rectangle (slightly faster)",
   "Follow image transparency", ["Follow image transparency", "Bounding box"]),
  ("heading", "Performance", "Speed against sharpness", None, None),
- ("combo", "Lightmap pixel size", "Resolution of the lighting. Larger is faster and softer; this setting has the biggest effect on speed",
-  "2 (balanced)", ["1 (sharpest)", "2 (balanced)", "4 (fast)", "8 (fastest)"]),
- ("combo", "Texture tile size", "How the lighting is sent to the graphics card. Fusion has a large fixed cost for every texture it loads, so "
-  "one texture is fastest in most games. Tiles re-send only the parts that changed, which can help when lights are small and "
-  "only a little of the screen changes; Lumen measures both and uses one texture whenever that is cheaper",
-  "One texture (recommended)", ["One texture (recommended)", "64", "128", "256"]),
+ ("spin", "Lightmap pixel size", "Resolution of the lighting: one lightmap pixel covers this many screen pixels each way. 1 is the "
+  "sharpest and slowest; 2 is balanced; 4 or more is faster and softer (4 has a quarter of the pixels of 2). This setting has the "
+  "biggest effect on speed", 2, (1, 16)),
  ("checkbox", "Colored lights", "Lights tint what they light in their colour. Off: every light is white, which makes updating the lighting several times cheaper when many coloured lights move", True, None),
  ("spin", "Light calculation frame skipping", "Keeps the frame rate up when the lighting is expensive to update, for example a big light moving every frame. "
   "Lumen times each lighting update; when one takes long, the lighting skips up to this many frames before the next update, so "
@@ -445,7 +442,7 @@ def members_inc():
     L += ["std::unique_ptr<LumenState> lx;",
           "void LumenInit(float ambientPercent, int ambientColor, int lightColor, const std::wstring& lightFade, float edgeLighting,",
           "               bool backdropObstacles, const std::wstring& shadowShape,",
-          "               const std::wstring& pixelSize, const std::wstring& tileSize, bool coloredLights, float frameSkipping,",
+          "               float pixelSize, bool coloredLights, float frameSkipping,",
           "               int objW, int objH);",
           "REFLAG LumenHandle();", "REFLAG LumenDisplay();", ""]
     L += ["// Actions"] + [decl("void", a.fn, a.params) for a in ACTIONS]
@@ -466,8 +463,7 @@ def ctor_inc():
           "          edPtr->Props.GetPropertyNum(std::string_view(\"Edge lighting (px)\")),",
           "          edPtr->Props.IsPropChecked(std::string_view(\"Backdrops cast shadows\")),",
           "          std::wstring(edPtr->Props.GetPropertyStr(std::string_view(\"Shadow shape\"))),",
-          "          std::wstring(edPtr->Props.GetPropertyStr(std::string_view(\"Lightmap pixel size\"))),",
-          "          std::wstring(edPtr->Props.GetPropertyStr(std::string_view(\"Texture tile size\"))),",
+          "          edPtr->Props.GetPropertyNum(std::string_view(\"Lightmap pixel size\")),",
           "          edPtr->Props.IsPropChecked(std::string_view(\"Colored lights\")),",
           "          edPtr->Props.GetPropertyNum(std::string_view(\"Light calculation frame skipping\")),",
           "          (int)edPtr->objSize.width, (int)edPtr->objSize.height);"]

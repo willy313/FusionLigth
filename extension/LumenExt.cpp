@@ -134,7 +134,6 @@ static int chooseMethod() {
 //  2 rectangles     no alpha plane: runs of equal darkness are drawn as stretched 1x1 black blits with a Blend
 //                   coefficient (a 1x1 surface stretched with CopySection is confirmed to fill a rectangle on the frame)
 // SetPixel moves colour only, never alpha, and SetAlpha() crashed in testing, so neither is used.
-static const int kDefaultTile = 128;   // PNG method: texture tile size in lightmap pixels (0 = one texture)
 
 static std::string pngTagFor() {
 	static int serial = 0;
@@ -874,13 +873,12 @@ static std::uint32_t rgbFrom(int r, int g, int b) {
 // leading number of the text is used ("2 (balanced)" -> 2, "One texture" -> 0).
 void Extension::LumenInit(float ambientPercent, int ambientColor, int lightColor, const std::wstring& lightFade, float edgeLighting,
 	bool backdropObstacles, const std::wstring& shadowShape,
-	const std::wstring& pixelSize, const std::wstring& tileSize, bool coloredLights, float frameSkipping, int objW, int objH) {
+	float pixelSize, bool coloredLights, float frameSkipping, int objW, int objH) {
 	crumb("init: begin");
 	lumen::Engine::Settings st;
-	const long ps = std::wcstol(pixelSize.c_str(), nullptr, 10);
-	st.divisor = (ps >= 1 && ps <= 8) ? (int)ps : 2;
-	const long ts = std::wcstol(tileSize.c_str(), nullptr, 10);   // "One texture" reads as 0
-	const int tile = ts >= 16 && ts <= 1024 ? (int)ts : (tileSize.rfind(L"One", 0) == 0 ? 0 : kDefaultTile);
+	const int ps = (int)std::lround(pixelSize);
+	st.divisor = (ps >= 1 && ps <= 16) ? ps : 2;
+	const int tile = 0;                    // one texture (texture tiles only through Debug: texture tile size)
 	int fw = 1024, fh = 768;
 #ifdef FUSION_INTERNAL_ACCESS
 	fw = rhPtr->rhFrame->hdr.Width;

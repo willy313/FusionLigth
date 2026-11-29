@@ -19,7 +19,7 @@ std::map<int, MockBankImage> g_bank; int g_bankLocks = 0, g_bankOpen = 0, g_alph
 int g_maskLayout = 2; bool g_maskInverted = false;
 static const std::map<std::string, std::wstring> kDefaultProps = {
 	{ "Ambient brightness (%)", L"0" }, { "Ambient color", L"0" }, { "Backdrops cast shadows", L"1" },
-	{ "Shadow shape", L"Follow image transparency" }, { "Lightmap pixel size", L"2 (balanced)" }, { "Texture tile size", L"128" },
+	{ "Shadow shape", L"Follow image transparency" }, { "Lightmap pixel size", L"2" },
 	{ "Colored lights", L"1" }, { "Light color", std::to_wstring(0xFFFFFF) }, { "Light fade from center", L"2 (smooth)" },
 	{ "Edge lighting (px)", L"2" }, { "Light calculation frame skipping", L"0" } };
 std::map<std::string, std::wstring> g_props = kDefaultProps;
@@ -230,7 +230,7 @@ int main() {
 		const LumenGfx& G3 = *e.lx->gfx; const int d3 = e.lx->engine.settings().divisor;
 		CHECK(g_blits[0].srcW == G3.mw && g_blits[0].dr - g_blits[0].dl == G3.mw * d3);
 		// only the visible part is uploaded: smaller than the tile-rounded lightmap, but covering the 640 x 480 window
-		CHECK(G3.mw < e.lx->engine.mapWidth() && G3.texOriginX <= rh.get_WindowX() && G3.texOriginX + G3.mw * d3 >= rh.get_WindowX() + 640);
+		CHECK(G3.mw <= e.lx->engine.mapWidth() && G3.texOriginX <= rh.get_WindowX() && G3.texOriginX + G3.mw * d3 >= rh.get_WindowX() + 640);
 		CHECK(G3.texOriginY <= rh.get_WindowY() && G3.texOriginY + G3.mh * d3 >= rh.get_WindowY() + 480);
 		const DarkEdif::Surface* tex = DarkEdif::g_lastBlitSource;
 		const int gx = (200 - G3.texOriginX) / 2, gy = (150 - G3.texOriginY) / 2;
@@ -520,6 +520,7 @@ int main() {
 		Frame fr; fr.hdr.Width = 4000; fr.hdr.Height = 4000; RunHeader r; r.rhFrame = &fr; EDITDATA ed7; RunObject so;
 		Extension x(&r, &so, &ed7);
 		x.SetRenderOptions(3, 16, 0, -1, -1, -1);
+		x.SetTextureTiles(128);                                             // tiles are a debug option now
 		x.SetAmbient(20);
 		x.CreateLight(1, 300, 200, 60, 100, 0);
 		x.LumenHandle(); g_blits.clear(); x.LumenDisplay();
@@ -638,7 +639,7 @@ int main() {
 		const std::string dirQ = makeDir("lumen_props"); setenv("TMPDIR", dirQ.c_str(), 1);
 		g_props = kDefaultProps;
 		g_props["Ambient brightness (%)"] = L"25"; g_props["Ambient color"] = std::to_wstring(0x804020);   // COLORREF: B=0x80 G=0x40 R=0x20
-		g_props["Shadow shape"] = L"Bounding box"; g_props["Lightmap pixel size"] = L"4 (fast)"; g_props["Texture tile size"] = L"One texture";
+		g_props["Shadow shape"] = L"Bounding box"; g_props["Lightmap pixel size"] = L"4";
 		g_props["Backdrops cast shadows"] = L"0";
 		Frame fr; RunHeader r; r.rhFrame = &fr; EDITDATA edq; RunObject so;
 		const int unknown0 = g_unknownProps;
@@ -664,9 +665,12 @@ int main() {
 		}
 		g_props["Light color"] = std::to_wstring(0xFFFFFF); g_props["Light fade from center"] = L"2 (smooth)";
 		g_props["Edge lighting (px)"] = L"2";
-		g_props["Texture tile size"] = L"64"; g_props["Shadow shape"] = L"Follow image transparency"; g_props["Lightmap pixel size"] = L"8 (fastest)";
-		Extension x2(&r, &so, &edq);
-		CHECK(x2.lx->tileSize == 64 && x2.lx->shapeMode == 1 && x2.lx->engine.settings().divisor == 8);
+		g_props["Shadow shape"] = L"Follow image transparency"; g_props["Lightmap pixel size"] = L"3";
+		{ Extension x2(&r, &so, &edq); CHECK(x2.lx->tileSize == 0 && x2.lx->shapeMode == 1 && x2.lx->engine.settings().divisor == 3); }   // any whole number
+		g_props["Lightmap pixel size"] = L"16";
+		{ Extension x5(&r, &so, &edq); CHECK(x5.lx->engine.settings().divisor == 16); }
+		g_props["Lightmap pixel size"] = L"40";
+		{ Extension x6(&r, &so, &edq); CHECK(x6.lx->engine.settings().divisor == 2); }   // out of range: the default
 		g_props = kDefaultProps;
 
 		// colour: the texture carries the darkness colour and the light's tint

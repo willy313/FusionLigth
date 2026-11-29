@@ -131,10 +131,8 @@ In the order of the action menu.
   - Integer: Lumen layer
 
 ### Performance
-- **Set lightmap pixel size**: Set lightmap pixel size to <Pixel size> (1 = sharpest, 4 = fastest)
+- **Set lightmap pixel size**: Set lightmap pixel size to <Pixel size> (1 = sharpest, 2 = balanced, 4 or more = faster and softer)
   - Integer: Pixel size (1 to 16)
-- **Set texture tile size**: Set texture tile size to <Tile size> lightmap pixels (0 = one texture for the whole lightmap)
-  - Integer: Tile size (0 = one texture, 16 to 1024)
 - **Set colored lights on/off**: Set colored lights <On> (1 = on, 0 = off: lights are white, which is faster)
   - Integer: On (1) or off (0)
 - **Set light calculation frame skipping**: Let the lighting skip up to <Most frames to skip> frames after an expensive update (0 = never skip)
@@ -152,6 +150,8 @@ In the order of the action menu.
   - Integer: Anti-alias (smooth) blit flag (-1 = method default, 0, 1)
 - **Debug: show blend test pattern**: Debug: show blend test pattern <On> (1 = on, 0 = off)
   - Integer: On (1) or off (0)
+- **Debug: texture tile size**: Debug: texture tile size <Tile size> lightmap pixels (0 = one texture; only used by the PNG method)
+  - Integer: Tile size (0 = one texture, 16 to 1024)
 - **Debug: texture format**: Debug: texture format <Format> (0 = RGBA, 1 = grey + alpha, 2 = palette)
   - Integer: Format (0 = RGBA, 1 = grey + alpha, 2 = palette)
 - **Debug: shadow mask bit layout**: Debug: shadow mask bit layout <Layout> (0 = measure, 1 = low bit first, 2 = high bit of 16-bit word, 3 = high bit of byte), invert <Invert> (1/0)
@@ -194,7 +194,6 @@ In the order of the action menu.
   - **Backdrops cast shadows** (checkbox): Backdrops whose obstacle type is Obstacle or Platform block light (default: True)
   - **Shadow shape** (list: Follow image transparency, Bounding box): How objects cast shadows: the exact shape of their image, or their rectangle (slightly faster) (default: Follow image transparency)
 - **Performance** (heading): Speed against sharpness
-  - **Lightmap pixel size** (list: 1 (sharpest), 2 (balanced), 4 (fast), 8 (fastest)): Resolution of the lighting. Larger is faster and softer; this setting has the biggest effect on speed (default: 2 (balanced))
-  - **Texture tile size** (list: One texture (recommended), 64, 128, 256): How the lighting is sent to the graphics card. Fusion has a large fixed cost for every texture it loads, so one texture is fastest in most games. Tiles re-send only the parts that changed, which can help when lights are small and only a little of the screen changes; Lumen measures both and uses one texture whenever that is cheaper (default: One texture (recommended))
+  - **Lightmap pixel size** (number 1 to 16): Resolution of the lighting: one lightmap pixel covers this many screen pixels each way. 1 is the sharpest and slowest; 2 is balanced; 4 or more is faster and softer (4 has a quarter of the pixels of 2). This setting has the biggest effect on speed (default: 2)
   - **Colored lights** (checkbox): Lights tint what they light in their colour. Off: every light is white, which makes updating the lighting several times cheaper when many coloured lights move (default: True)
   - **Light calculation frame skipping** (number 0 to 10): Keeps the frame rate up when the lighting is expensive to update, for example a big light moving every frame. Lumen times each lighting update; when one takes long, the lighting skips up to this many frames before the next update, so the game keeps its speed and a moving light trails a little behind its object instead. Cheap updates never skip, and still scenes are not affected. 0 = never skip: the lighting is always exact, but the frame rate may drop. Higher = smoother, with more trailing. 3 suits most games (default: 3)

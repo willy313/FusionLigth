@@ -21,7 +21,7 @@ How it works in one minute
     Ambient light:  Ambient brightness (%) 0-100, Ambient color (the colour of the darkness)
     Default light:  Light color, Light fade from center, Edge lighting (px) - what new lights start with
     Shadows:        Backdrops cast shadows, Shadow shape
-    Performance:    Lightmap pixel size, Texture tile size, Colored lights, Light calculation frame skipping
+    Performance:    Lightmap pixel size (1-16), Colored lights, Light calculation frame skipping
   Lumen objects placed with an older build may show a property error once: delete the Lumen object and insert
   it again (that also deletes its events, so try it on a copy of the project first).
 * Brightness is 0 to 100 everywhere (ambient, lights, and the expressions). Above 100 makes an extra-bright light.
@@ -133,14 +133,15 @@ Speed
     (calculation and upload). When one takes long, the lighting skips up to this many frames before the next update, so
     the game keeps its speed and a moving light trails a little behind its object instead. Cheap updates never skip and
     still scenes are not affected. 0 = never skip. DebugInfo$( shows how many frames were skipped.
-  * Texture tile size: Fusion has a large fixed cost per texture it loads (measured: about 4 ms for a small tile, about
-    10 ms for the whole window), so "One texture" is the default. With tiles chosen, Lumen still sends one texture
-    whenever its measurements say that is cheaper.
+  * Drawing method 4 ("direct", the default when it works) writes the lightmap straight into memory and copies it to the
+    graphics card: about 1.2 ms per update in the first test, against about 8.6 ms for the PNG method. Texture tile size
+    and texture format only matter for the PNG method and are Light debug actions now.
   * "Set maximum lightmap updates per second" caps uploads when many lights move every frame (0 = no limit).
   * "Debug: texture format" 1 (grey + alpha) or 2 (palette) makes the PNG files 2 or 4 times smaller. They are standard
     PNG formats, but not yet confirmed in Fusion: if the darkness looks wrong (solid black, or no smooth edges) go back
     to 0.
-  * The "Lightmap pixel size" property (or "Set lightmap pixel size") is the biggest lever: 4 has a quarter of the pixels of 2.
+  * The "Lightmap pixel size" property (any whole number from 1 to 16, or "Set lightmap pixel size") is the biggest lever:
+    4 has a quarter of the pixels of 2.
 
 If the application crashes without any message
 ----------------------------------------------
