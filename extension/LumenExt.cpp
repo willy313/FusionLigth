@@ -82,7 +82,8 @@ static bool shapeDisabledByFile() {
 	ensureStateHeader();
 	std::ifstream f(tempDir() / "Lumen-method.txt");
 	std::string line; bool tried = false, ok = false;
-	while (std::getline(f, line)) { if (line == "shape tried") tried = true; else if (line == "shape ok") ok = true; }
+	// "shape clean": a run that tried shapes ended normally before confirming them (closed quickly): not a crash.
+	while (std::getline(f, line)) { if (line == "shape tried") tried = true; else if (line == "shape ok") ok = true; else if (line == "shape clean") tried = false; }
 	return tried && !ok;
 }
 static void markShape(const char* what) {
@@ -161,6 +162,10 @@ static std::filesystem::path pngPath(const std::string& tag, int which) {
 }
 
 LumenState::~LumenState() {
+	// The run ends normally (Fusion destroys the object). Whatever was tried but not yet confirmed, because the application
+	// was closed before the first complete draw, did not crash: say so, or the next start would skip it as if it had.
+	if (strategy >= 0 && !strategyConfirmed && forcedStrategy < 0) markMethod("clean", strategy);
+	if (shapeState == 1) markShape("clean");
 	delete gfx;
 	if (!pngTag.empty()) {                           // only this object's files: other objects and other running copies keep theirs
 		std::error_code ec;

@@ -333,6 +333,19 @@ int main() {
 			CHECK((x11.lx->failedMethods & (1u << 5)) != 0);                   // GPU was tried in this run
 			CHECK(st.find("tried 5", st.find("ok 4")) != std::string::npos);    // after direct had been confirmed
 		}
+		{   // closed before the first complete draw: a normal end, not a crash, so the next start tries the same again
+			const std::string d12 = makeDir("lumen_t12");
+			std::ofstream(d12 + "/Lumen-method.txt") << header << "tried 3\nshape tried\n";
+			setenv("TMPDIR", d12.c_str(), 1);
+			{
+				Frame fr12; RunHeader r12; r12.rhFrame = &fr12; EDITDATA e12; RunObject s12;
+				Extension x12(&r12, &s12, &e12);
+				x12.lx->strategy = 3; x12.lx->strategyConfirmed = false; x12.lx->shapeState = 1;
+			}                                                                  // Fusion destroys the object: the run ends
+			const std::string st = slurp(d12 + "/Lumen-method.txt");
+			CHECK(st.find("clean 3\n") != std::string::npos && st.find("shape clean\n") != std::string::npos);
+			CHECK(launch("lumen_t12b", st).first == 3);                       // PNG chosen again, not skipped
+		}
 		auto r = launch("lumen_t8", header + "tried 3\n");
 		CHECK(r.second.find("tried 2\n") != std::string::npos && r.second.find("ok 2\n") != std::string::npos);
 		setenv("TMPDIR", dir1.c_str(), 1);
