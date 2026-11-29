@@ -17,10 +17,10 @@ open("extension/generated_for_tests/LumenMembers.inc", "w").write(g.members_inc(
 open("extension/generated_for_tests/LumenCtor.inc", "w").write(g.ctor_inc())
 PY
 INC="-Itests/mock -Icore -Iextension -I$GEN"
-$CXX -std=c++17 -O2 -Wall -Wextra -o /tmp/lumen_core_tests tests/test_core.cpp core/lumen.cpp
+$CXX -std=c++17 -O2 -Wall -Wextra -pthread -o /tmp/lumen_core_tests tests/test_core.cpp core/lumen.cpp
 /tmp/lumen_core_tests
 echo "extension mock test"
-$CXX -std=c++17 -O1 -Wall -Wextra -Wno-unused-parameter -DFUSION_INTERNAL_ACCESS $INC -o /tmp/lumen_ext_tests tests/test_ext.cpp extension/LumenExt.cpp core/lumen.cpp
+$CXX -std=c++17 -O1 -Wall -Wextra -pthread -Wno-unused-parameter -DFUSION_INTERNAL_ACCESS $INC -o /tmp/lumen_ext_tests tests/test_ext.cpp extension/LumenExt.cpp core/lumen.cpp
 /tmp/lumen_ext_tests
 echo "png encoder"
 rm -rf /tmp/lumen_png && mkdir -p /tmp/lumen_png

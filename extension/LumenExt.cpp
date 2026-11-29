@@ -1119,7 +1119,7 @@ const TCHAR* Extension::DebugInfo() {
 		"window %dx%d, handle %.2f ms, mask write %.2f ms, method %s%s (blits %d, levels %d), transparent %d, copyalpha %d, smooth %d, "
 		"shadow shape mode %d state %d masks %d (copy alpha %d, copy mask %d, bank mask %d, box %d), last [%s], mask layout %s, "
 		"color %s, textures %s tile %d format %s: last update %d uploads (%d of %d tiles changed), encode %.2f write %.2f load %.2f ms, "
-		"uploads %ld skipped %ld deferred %ld, frame skipping up to %d (skipped %ld, calculation %.2f ms, upload cost one texture %.1f ms, tile %.1f ms), "
+		"uploads %ld skipped %ld deferred %ld, frame skipping up to %d (skipped %ld, calculation %.2f ms on %d threads, upload cost one texture %.1f ms, tile %.1f ms), "
 		"backdrops %s (%s, %s): tiles %d queued %d, cells %ld, tests %ld, "
 		"handles %ld draws %ld frame surface changes %d",
 		st.lightsTotal, st.lightsVisible, st.lightsRecomputed, st.raysCast, st.composes,
@@ -1129,7 +1129,7 @@ const TCHAR* Extension::DebugInfo() {
 		S.shapeMode, S.shapeState, S.shapeMasks, S.shapeFrom[1], S.shapeFrom[2], S.shapeFrom[3], S.shapeFrom[0], S.shapeLast.c_str(), S.maskLayoutNote.c_str(),
 		S.engine.colorInUse() ? (S.engine.tintEnabled() ? "on" : "on (ambient only, colored lights off)") : (S.engine.tintEnabled() ? "off" : "off (colored lights off)"), (G && !G->fullMode && S.tileSize > 0) ? "tiles" : "full", S.tileSize, fmtName[S.pngFormat],
 		S.lastUploads, S.lastTilesChanged, S.tilesTotal, S.encodeMs, S.writeMs, S.loadMs,
-		S.uploads, S.uploadsSkipped, S.uploadsDeferred, S.frameSkipMax, S.framesSkipped, S.lastCalcMs, S.avgFullMs, S.avgTileMs,
+		S.uploads, S.uploadsSkipped, S.uploadsDeferred, S.frameSkipMax, S.framesSkipped, S.lastCalcMs, S.engine.threads() + 1, S.avgFullMs, S.avgTileMs,
 		S.backdropObstacles ? "on" : "off", S.backdropStatus.c_str(), S.bdMeaningNote.c_str(), S.scanner.tilesDone(), S.scanner.tilesQueued(),
 		S.scanner.cellsFound(), S.scanner.tests(), S.handles, S.draws, S.frameSurfaceChanges);
 	return text(S, b);

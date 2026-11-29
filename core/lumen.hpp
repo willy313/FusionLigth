@@ -86,6 +86,10 @@ struct Stats {
 	int composes = 0;          // number of frames where the pixel buffer was rebuilt
 };
 
+// A few worker threads that split a loop between them (and the calling thread). Owned by an Engine, so the threads stop
+// when the Lumen object is destroyed, never while Windows unloads the extension (joining threads then can hang).
+class WorkerPool;
+
 class Engine {
 public:
 	struct Settings {
@@ -95,6 +99,11 @@ public:
 		int align = 1;         // lightmap origin and size are multiples of this many lightmap pixels (texture tiles)
 	};
 	Engine(int frameW, int frameH, const Settings& s);
+	~Engine();
+	Engine(const Engine&) = delete;
+	Engine& operator=(const Engine&) = delete;
+	void setThreads(int n);                    // worker threads besides the caller; default: CPU cores - 1, at most 7
+	int threads() const;
 	Engine(int frameW, int frameH) : Engine(frameW, frameH, Settings()) {}
 
 	// --- lights ---
@@ -207,6 +216,9 @@ private:
 	int ox_ = 0, oy_ = 0, gw_ = 0, gh_ = 0, blitX_ = 0, blitY_ = 0;
 	int lastW_ = -1, lastH_ = -1;
 	Stats stats_;
+	std::unique_ptr<WorkerPool> pool_;
+	// runs fn(begin, end) over [0, count) in pieces on the pool; serially for small counts
+	void parallelFor(int count, int minPerPiece, const std::function<void(int, int)>& fn);
 };
 
 // Reads backdrop obstacles into the engine's backdrop layer, a tile at a time. Each tile is searched as a quadtree with a

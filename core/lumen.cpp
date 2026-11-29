@@ -1,6 +1,10 @@
 #include "lumen.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 
 namespace lumen {
 
@@ -97,12 +101,94 @@ std::vector<ObstacleGrid::Dirty> ObstacleGrid::takeDirty() {
 	std::vector<Dirty> d; d.swap(dirty_); return d;
 }
 
+// ------------------------------------------------------------------ WorkerPool
+
+class WorkerPool {
+	// One job at a time. Workers copy the job pointer under the lock and count themselves in `active_`; run() returns only
+	// when every piece is done AND no worker still holds the pointer, so the job (on run()'s stack) is never touched late.
+	struct Job {
+		const std::function<void(int, int)>* fn;
+		int count, pieces;
+		std::atomic<int> next{ 0 }, done{ 0 };
+	};
+public:
+	explicit WorkerPool(int n) {
+		for (int i = 0; i < n; ++i) threads_.emplace_back([this] { loop(); });
+	}
+	~WorkerPool() {
+		{ std::lock_guard<std::mutex> g(m_); quit_ = true; }
+		cv_.notify_all();
+		for (auto& t : threads_) t.join();
+	}
+	int size() const { return (int)threads_.size(); }
+	void run(int count, int pieces, const std::function<void(int, int)>& fn) {
+		Job job;
+		job.fn = &fn; job.count = count; job.pieces = pieces;
+		{ std::lock_guard<std::mutex> g(m_); job_ = &job; ++serial_; }
+		cv_.notify_all();
+		work(job);
+		std::unique_lock<std::mutex> g(m_);
+		job_ = nullptr;                              // no worker picks it up from now on
+		doneCv_.wait(g, [&] { return job.done.load() == job.pieces && active_ == 0; });
+	}
+private:
+	static void work(Job& j) {
+		for (;;) {
+			const int p = j.next.fetch_add(1);
+			if (p >= j.pieces) return;
+			const int b = (int)((long long)j.count * p / j.pieces), e = (int)((long long)j.count * (p + 1) / j.pieces);
+			if (e > b) (*j.fn)(b, e);
+			j.done.fetch_add(1);
+		}
+	}
+	void loop() {
+		long seen = 0;
+		for (;;) {
+			Job* j;
+			{
+				std::unique_lock<std::mutex> g(m_);
+				cv_.wait(g, [&] { return quit_ || (serial_ != seen && job_); });
+				if (quit_) return;
+				seen = serial_; j = job_; ++active_;
+			}
+			work(*j);
+			{ std::lock_guard<std::mutex> g(m_); --active_; }
+			doneCv_.notify_all();
+		}
+	}
+	std::vector<std::thread> threads_;
+	std::mutex m_;
+	std::condition_variable cv_, doneCv_;
+	Job* job_ = nullptr;
+	long serial_ = 0;
+	int active_ = 0;
+	bool quit_ = false;
+};
+
 // ---------------------------------------------------------------------- Engine
+
+Engine::~Engine() = default;
+
+void Engine::setThreads(int n) {
+	n = std::max(0, std::min(15, n));
+	if (n == 0) { pool_.reset(); return; }
+	if (!pool_ || pool_->size() != n) { pool_.reset(); pool_ = std::make_unique<WorkerPool>(n); }
+}
+
+int Engine::threads() const { return pool_ ? pool_->size() : 0; }
+
+void Engine::parallelFor(int count, int minPerPiece, const std::function<void(int, int)>& fn) {
+	if (!pool_ || count < 2 * minPerPiece) { if (count > 0) fn(0, count); return; }
+	const int pieces = std::min((pool_->size() + 1) * 4, std::max(1, count / std::max(1, minPerPiece)));
+	pool_->run(count, pieces, fn);
+}
 
 Engine::Engine(int frameW, int frameH, const Settings& s) : s_(s), grid_(frameW, frameH, s.cell) {
 	if (s_.divisor < 1) s_.divisor = 1;
 	if (s_.maxLights < 1) s_.maxLights = 1;
 	if (s_.align < 1) s_.align = 1;
+	const unsigned hw = std::thread::hardware_concurrency();
+	setThreads(hw > 1 ? (int)std::min(7u, hw - 1) : 0);   // the light calculation is split over the CPU's cores
 }
 
 bool Engine::sameShape(const Light& a, const Light& b) {
@@ -384,10 +470,12 @@ void Engine::computeLight(const Light& L, Cache& c, const IRect& region) {
 	if (la || lb) {
 		N = std::min(1024, std::max(32, (int)std::ceil(2 * kPi * L.radius / d)));
 		hit.resize(N);
-		for (int k = 0; k < N; ++k) {
-			const float a = -kPi + (2 * kPi) * k / N;
-			hit[k] = castRay(la, lb, L.x, L.y, std::cos(a), std::sin(a), L.radius + C + L.edge);
-		}
+		parallelFor(N, 64, [&](int k0, int k1) {
+			for (int k = k0; k < k1; ++k) {
+				const float a = -kPi + (2 * kPi) * k / N;
+				hit[k] = castRay(la, lb, L.x, L.y, std::cos(a), std::sin(a), L.radius + C + L.edge);
+			}
+		});
 		stats_.raysCast += N;
 	}
 	// Edge lighting: inside a blocking cell the light counts as visible up to `edge` pixels past the first blocking cell
@@ -404,7 +492,9 @@ void Engine::computeLight(const Light& L, Cache& c, const IRect& region) {
 		return (la && la[k]) || (lb && lb[k]);
 	};
 	const float scale = N / (2 * kPi);
-	for (int j = 0; j < c.h; ++j) {
+	// Rows are independent (each writes only its own row of c.data), so they are split over the worker threads.
+	parallelFor(c.h, 8, [&](int j0, int j1) {
+	for (int j = j0; j < j1; ++j) {
 		const float wy = (c.gy0 + j + 0.5f) * d - L.y;
 		if (std::fabs(wy) >= r) continue;
 		// only the pixels whose centre is inside the circle: |wx| < sqrt(r^2 - wy^2)
@@ -423,10 +513,16 @@ void Engine::computeLight(const Light& L, Cache& c, const IRect& region) {
 				const float fr = f - (float)k0;
 				if (k0 >= N) k0 -= N; else if (k0 < 0) k0 += N;      // no integer division in this loop
 				const int k1 = k0 + 1 == N ? 0 : k0 + 1;
-				const float tol = solidAt(L.x + wx, L.y + wy) ? tolSolid : tolEmpty;
-				const float v0 = std::min(1.0f, std::max(0.0f, (hit[k0] + tol - dist) / soft));
-				const float v1 = std::min(1.0f, std::max(0.0f, (hit[k1] + tol - dist) / soft));
-				vis = v0 + (v1 - v0) * fr;
+				const float h0 = hit[k0], h1 = hit[k1];
+				const float hmin = std::min(h0, h1), hmax = std::max(h0, h1);
+				if (dist <= hmin + tolEmpty - soft) vis = 1;            // plainly in front of anything: lit, no lookup needed
+				else if (dist >= hmax + tolSolid) vis = 0;              // past even the edge lighting: shadow
+				else {
+					const float tol = solidAt(L.x + wx, L.y + wy) ? tolSolid : tolEmpty;
+					const float v0 = std::min(1.0f, std::max(0.0f, (h0 + tol - dist) / soft));
+					const float v1 = std::min(1.0f, std::max(0.0f, (h1 + tol - dist) / soft));
+					vis = v0 + (v1 - v0) * fr;
+				}
 			}
 			const float u = 1 - dist / r;
 			const float shape = L.falloff == 1 ? u : L.falloff == 2 ? u * u : std::pow(u, L.falloff);
@@ -434,6 +530,7 @@ void Engine::computeLight(const Light& L, Cache& c, const IRect& region) {
 			row[i] = (uint8_t)std::min(255.0f, std::max(0.0f, v));
 		}
 	}
+	});
 }
 
 bool Engine::render(const View& v) {

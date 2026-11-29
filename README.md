@@ -19,7 +19,7 @@ run shaders, so this is the efficient design it allows. Cost control:
 * shadow casters: Active objects follow their image's transparency (read from Fusion's image bank); backdrops with
   obstacle type Obstacle or Platform are read from Fusion's background collision mask
 
-Benchmark (core only, 1280x720, pixel size 4, 100 lights of radius 200, 300 obstacles): full rebuild about 21 ms
+The light calculation is split over the CPU's cores (worker threads owned by each Lumen object). Benchmark (core only, 1280x720, pixel size 4, 100 lights of radius 200, 300 obstacles): full rebuild about 21 ms
 (was 38 ms), one moving light about 0.8 ms per frame, scrolling about 0.5 ms per frame. Encoding a 642x386 lightmap
 PNG takes about 1.2 ms (was 5 ms).
 

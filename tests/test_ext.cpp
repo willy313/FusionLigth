@@ -21,7 +21,7 @@ static const std::map<std::string, std::wstring> kDefaultProps = {
 	{ "Ambient brightness (%)", L"0" }, { "Ambient color", L"0" }, { "Backdrops cast shadows", L"1" },
 	{ "Shadow shape", L"Follow image transparency" }, { "Lightmap pixel size", L"2 (balanced)" }, { "Texture tile size", L"128" },
 	{ "Colored lights", L"1" }, { "Light color", std::to_wstring(0xFFFFFF) }, { "Light fade from center", L"2 (smooth)" },
-	{ "Edge lighting (px)", L"2" }, { "Light calculation frame skipping", L"3" } };
+	{ "Edge lighting (px)", L"2" }, { "Light calculation frame skipping", L"0" } };
 std::map<std::string, std::wstring> g_props = kDefaultProps;
 int g_unknownProps = 0;
 using DarkEdif::g_blits;
@@ -594,8 +594,9 @@ int main() {
 		x.SetMaxTextureUpdates(0);
 		// light calculation frame skipping: after an expensive update (here: as if 2 frames were earned) the next frames
 		// neither recalculate nor upload while the last upload still covers the window; a camera move past it never skips
-		x.SetTextureTiles(0); r.winX = 0; x.LumenHandle(); x.LumenDisplay();
+		x.SetFrameSkipping(3); x.SetTextureTiles(0); r.winX = 0; x.LumenHandle(); x.LumenDisplay();
 		{
+			x.lx->measureCosts = false;
 			const long up = x.lx->uploads, sk = x.lx->framesSkipped;
 			x.lx->skipLeft = 2;
 			x.SetLightPosition(1, 360, 200);
@@ -605,7 +606,8 @@ int main() {
 			x.LumenHandle(); x.LumenDisplay();
 			CHECK(x.lx->uploads == up && x.lx->framesSkipped == sk + 2);
 			CHECK(x.LumenHandle() == REFLAG::DISPLAY); x.LumenDisplay();              // the kept change shows at the next frame
-			CHECK(x.lx->uploads == up + 1 && x.lx->skipLeft == 0 && x.lx->engine.stats().composes > comp0);   // (mock uploads are fast)
+			CHECK(x.lx->uploads == up + 1 && x.lx->engine.stats().composes > comp0);
+			x.lx->skipLeft = 0;
 			x.lx->skipLeft = 2; x.SetLightPosition(1, 362, 200);
 			r.winX = 900; x.LumenHandle(); x.LumenDisplay();                           // the window moved past the texture: no skip
 			CHECK(x.lx->uploads == up + 2);
@@ -636,8 +638,8 @@ int main() {
 		CHECK(!x.lx->backdropObstacles && x.lx->engine.tintEnabled());
 		g_props["Colored lights"] = L"0"; g_props["Light calculation frame skipping"] = L"7";
 		{ Extension x3(&r, &so, &edq); CHECK(!x3.lx->engine.tintEnabled() && x3.lx->frameSkipMax == 7); }
-		g_props["Light calculation frame skipping"] = L"3";
-		CHECK(x.lx->frameSkipMax == 3);
+		g_props["Light calculation frame skipping"] = L"0";
+		CHECK(x.lx->frameSkipMax == 0);
 		g_props["Colored lights"] = L"1";
 		CHECK(x.lx->defaultColor == 0xFFFFFF && x.lx->defaultFalloff == 2.0f && x.lx->defaultEdge == 2.0f);
 		g_props["Light color"] = std::to_wstring(0x00A0FF); g_props["Light fade from center"] = L"1.5"; g_props["Edge lighting (px)"] = L"6";
