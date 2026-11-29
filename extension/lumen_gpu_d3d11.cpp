@@ -37,7 +37,7 @@ static_assert(sizeof(LightCB) == 48, "matches struct LightData");
 struct SavedState {
 	ID3D11InputLayout* layout = nullptr; D3D11_PRIMITIVE_TOPOLOGY topo = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
 	ID3D11VertexShader* vs = nullptr; ID3D11PixelShader* ps = nullptr; ID3D11GeometryShader* gs = nullptr;
-	ID3D11Buffer* psCB[2] = { nullptr, nullptr }; ID3D11ShaderResourceView* psSRV[2] = { nullptr, nullptr };
+	ID3D11Buffer* psCB[2] = { nullptr, nullptr }; ID3D11ShaderResourceView* psSRV[4] = { nullptr, nullptr, nullptr, nullptr };
 	ID3D11RasterizerState* rs = nullptr; D3D11_VIEWPORT vp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]; UINT vpCount = 0;
 	ID3D11BlendState* bs = nullptr; FLOAT blendFactor[4] = { 0, 0, 0, 0 }; UINT sampleMask = 0xFFFFFFFF;
 	ID3D11DepthStencilState* dss = nullptr; UINT stencilRef = 0;
@@ -45,7 +45,7 @@ struct SavedState {
 	void save(ID3D11DeviceContext* c) {
 		c->IAGetInputLayout(&layout); c->IAGetPrimitiveTopology(&topo);
 		c->VSGetShader(&vs, nullptr, nullptr); c->PSGetShader(&ps, nullptr, nullptr); c->GSGetShader(&gs, nullptr, nullptr);
-		c->PSGetConstantBuffers(0, 2, psCB); c->PSGetShaderResources(0, 2, psSRV);
+		c->PSGetConstantBuffers(0, 2, psCB); c->PSGetShaderResources(0, 4, psSRV);
 		c->RSGetState(&rs); vpCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE; c->RSGetViewports(&vpCount, vp);
 		c->OMGetBlendState(&bs, blendFactor, &sampleMask); c->OMGetDepthStencilState(&dss, &stencilRef);
 		c->OMGetRenderTargets(1, &rtv, &dsv);
@@ -53,12 +53,12 @@ struct SavedState {
 	void restore(ID3D11DeviceContext* c) {
 		c->IASetInputLayout(layout); c->IASetPrimitiveTopology(topo);
 		c->VSSetShader(vs, nullptr, 0); c->PSSetShader(ps, nullptr, 0); c->GSSetShader(gs, nullptr, 0);
-		c->PSSetConstantBuffers(0, 2, psCB); c->PSSetShaderResources(0, 2, psSRV);
+		c->PSSetConstantBuffers(0, 2, psCB); c->PSSetShaderResources(0, 4, psSRV);
 		c->RSSetState(rs); if (vpCount) c->RSSetViewports(vpCount, vp);
 		c->OMSetBlendState(bs, blendFactor, sampleMask); c->OMSetDepthStencilState(dss, stencilRef);
 		c->OMSetRenderTargets(1, &rtv, dsv);
 		release(layout); release(vs); release(ps); release(gs); release(psCB[0]); release(psCB[1]);
-		release(psSRV[0]); release(psSRV[1]); release(rs); release(bs); release(dss); release(rtv); release(dsv);
+		release(psSRV[0]); release(psSRV[1]); release(psSRV[2]); release(psSRV[3]); release(rs); release(bs); release(dss); release(rtv); release(dsv);
 	}
 };
 
@@ -68,6 +68,8 @@ public:
 	~D3D11Renderer() override {
 		release(vs_); release(ps_); release(cbFrame_); release(cbLights_); release(rs_); release(dss_);
 		release(hitsTex_); release(hitsSrv_); release(maskTex_); release(maskSrv_);
+		release(tilesTex_); release(tilesSrv_); release(indexBuf_); release(indexSrv_);
+		for (Timer& t : timers_) { release(t.disjoint); release(t.begin); release(t.end); }
 		release(ctx_); release(dev_);
 	}
 
@@ -88,8 +90,17 @@ public:
 		D3D11_DEPTH_STENCIL_DESC dd = {};
 		dd.DepthEnable = FALSE; dd.StencilEnable = FALSE; dd.DepthFunc = D3D11_COMPARISON_ALWAYS; dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
 		if (FAILED(dev_->CreateDepthStencilState(&dd, &dss_))) { err = "depth state not created"; return false; }
+		// GPU timing (optional: without it everything else works)
+		for (Timer& t : timers_) {
+			D3D11_QUERY_DESC qd = {}; qd.Query = D3D11_QUERY_TIMESTAMP_DISJOINT;
+			if (FAILED(dev_->CreateQuery(&qd, &t.disjoint))) break;
+			qd.Query = D3D11_QUERY_TIMESTAMP;
+			if (FAILED(dev_->CreateQuery(&qd, &t.begin)) || FAILED(dev_->CreateQuery(&qd, &t.end))) break;
+		}
 		return ensureHits(16, err) && ensureMask(1, 1, err);
 	}
+
+	double gpuMs() const override { return gpuMs_; }
 
 	std::string describe() const override {
 		const char* lv = level_ >= D3D_FEATURE_LEVEL_11_0 ? "11" : level_ >= D3D_FEATURE_LEVEL_10_1 ? "10.1" : "10";
@@ -135,6 +146,14 @@ public:
 			c.color = L.color; c.solidMask = L.solidMask;
 		}
 		ctx_->UpdateSubresource(cbLights_, 0, nullptr, lights_.data(), 0, 0);
+		// tile light lists (lights move every frame, so they are rebuilt with every pass; a few microseconds)
+		gpuBuildTiles(f, tiles_);
+		if (!ensureTiles(tiles_.tilesX, tiles_.tilesY, (int)tiles_.indices.size(), err)) return false;
+		ctx_->UpdateSubresource(tilesTex_, 0, nullptr, tiles_.ranges.data(), (UINT)(tiles_.tilesX * 2 * sizeof(std::uint32_t)), 0);
+		if (!tiles_.indices.empty()) {
+			D3D11_BOX box = { 0, 0, 0, (UINT)(tiles_.indices.size() * sizeof(std::uint32_t)), 1, 1 };
+			ctx_->UpdateSubresource(indexBuf_, 0, &box, tiles_.indices.data(), 0, 0);
+		}
 
 		SavedState st;
 		st.save(ctx_);
@@ -144,8 +163,8 @@ public:
 		ctx_->VSSetShader(vs_, nullptr, 0); ctx_->PSSetShader(ps_, nullptr, 0); ctx_->GSSetShader(nullptr, nullptr, 0);
 		ID3D11Buffer* cbs[2] = { cbFrame_, cbLights_ };
 		ctx_->PSSetConstantBuffers(0, 2, cbs);
-		ID3D11ShaderResourceView* srvs[2] = { hitsSrv_, maskSrv_ };
-		ctx_->PSSetShaderResources(0, 2, srvs);
+		ID3D11ShaderResourceView* srvs[4] = { hitsSrv_, maskSrv_, tilesSrv_, indexSrv_ };
+		ctx_->PSSetShaderResources(0, 4, srvs);
 		ctx_->RSSetState(rs_);
 		D3D11_VIEWPORT vp = { 0, 0, (FLOAT)f.width, (FLOAT)f.height, 0, 1 };
 		ctx_->RSSetViewports(1, &vp);
@@ -154,14 +173,35 @@ public:
 		ctx_->OMSetDepthStencilState(dss_, 0);
 		ID3D11RenderTargetView* rtv = st.rtv;
 		ctx_->OMSetRenderTargets(1, &rtv, nullptr);
+		collectTimers();
+		Timer* tm = nullptr;
+		for (Timer& t : timers_) if (t.end && !t.pending) { tm = &t; break; }
+		if (tm) { ctx_->Begin(tm->disjoint); ctx_->End(tm->begin); }
 		ctx_->Draw(3, 0);
-		ID3D11ShaderResourceView* none[2] = { nullptr, nullptr };
-		ctx_->PSSetShaderResources(0, 2, none);
+		if (tm) { ctx_->End(tm->end); ctx_->End(tm->disjoint); tm->pending = true; }
+		ID3D11ShaderResourceView* none[4] = { nullptr, nullptr, nullptr, nullptr };
+		ctx_->PSSetShaderResources(0, 4, none);
 		st.restore(ctx_);
 		return true;
 	}
 
 private:
+	struct Timer { ID3D11Query* disjoint = nullptr; ID3D11Query* begin = nullptr; ID3D11Query* end = nullptr; bool pending = false; };
+	// Reads finished measurements without waiting (DONOTFLUSH); a slot still in flight is simply skipped.
+	void collectTimers() {
+		for (Timer& t : timers_) {
+			if (!t.pending) continue;
+			D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj = {};
+			UINT64 a = 0, b = 0;
+			if (ctx_->GetData(t.disjoint, &dj, sizeof dj, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) continue;
+			if (ctx_->GetData(t.begin, &a, sizeof a, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) continue;
+			if (ctx_->GetData(t.end, &b, sizeof b, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) continue;
+			t.pending = false;
+			if (dj.Disjoint || dj.Frequency == 0 || b < a) continue;
+			const double ms = (double)(b - a) * 1000.0 / (double)dj.Frequency;
+			gpuMs_ = gpuMs_ < 0 ? ms : gpuMs_ * 0.9 + ms * 0.1;
+		}
+	}
 	bool ensureHits(int rows, std::string& err) {
 		if (hitsTex_ && rows <= hitsRows_) return true;
 		int want = (std::max)(16, hitsRows_);
@@ -176,6 +216,32 @@ private:
 		}
 		hitsRows_ = want;
 		rowIds_.assign(hitsRows_, -1); rowVersions_.assign(hitsRows_, 0);   // new texture: every row goes up again
+		return true;
+	}
+	bool ensureTiles(int tw, int th, int indexCount, std::string& err) {
+		if (!tilesTex_ || tw != tilesW_ || th != tilesH_) {
+			release(tilesSrv_); release(tilesTex_);
+			D3D11_TEXTURE2D_DESC td = {};
+			td.Width = (UINT)(std::max)(1, tw); td.Height = (UINT)(std::max)(1, th); td.MipLevels = 1; td.ArraySize = 1;
+			td.Format = DXGI_FORMAT_R32G32_UINT; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+			if (FAILED(dev_->CreateTexture2D(&td, nullptr, &tilesTex_)) || FAILED(dev_->CreateShaderResourceView(tilesTex_, nullptr, &tilesSrv_))) {
+				err = "tile texture not created"; return false;
+			}
+			tilesW_ = tw; tilesH_ = th;
+		}
+		if (!indexBuf_ || indexCount > indexCap_) {
+			int cap = (std::max)(1024, indexCap_);
+			while (cap < indexCount) cap *= 2;
+			release(indexSrv_); release(indexBuf_);
+			D3D11_BUFFER_DESC bd = {};
+			bd.ByteWidth = (UINT)(cap * sizeof(std::uint32_t)); bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+			D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+			sd.Format = DXGI_FORMAT_R32_UINT; sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER; sd.Buffer.FirstElement = 0; sd.Buffer.NumElements = (UINT)cap;
+			if (FAILED(dev_->CreateBuffer(&bd, nullptr, &indexBuf_)) || FAILED(dev_->CreateShaderResourceView(indexBuf_, &sd, &indexSrv_))) {
+				err = "light index buffer not created"; return false;
+			}
+			indexCap_ = cap;
+		}
 		return true;
 	}
 	bool ensureMask(int w, int h, std::string& err) {
@@ -201,6 +267,11 @@ private:
 	std::uint64_t maskVersion_ = ~0ull; bool maskFilled_ = false;
 	std::vector<int> rowIds_; std::vector<std::uint64_t> rowVersions_;
 	std::vector<LightCB> lights_;
+	GpuTiles tiles_;
+	ID3D11Texture2D* tilesTex_ = nullptr; ID3D11ShaderResourceView* tilesSrv_ = nullptr; int tilesW_ = 0, tilesH_ = 0;
+	ID3D11Buffer* indexBuf_ = nullptr; ID3D11ShaderResourceView* indexSrv_ = nullptr; int indexCap_ = 0;
+	Timer timers_[4];
+	double gpuMs_ = -1;
 };
 
 } // namespace

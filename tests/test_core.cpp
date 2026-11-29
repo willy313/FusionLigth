@@ -602,6 +602,20 @@ static void test_direct_writers() {
 }
 
 // The GPU path (rays from the engine in GPU mode + the shader's maths in gpuReferencePixel) must match the CPU picture.
+// Tiles at the edges of the output (partial tiles) and lights far outside it, with many lights.
+static void test_gpu_tiles_edges() {
+	GpuFrame f; f.width = 77; f.height = 41; f.originX = -13; f.originY = 7; f.pixel = 3; f.cell = 2; f.soft = 1; f.ambient = 0.1f;
+	std::vector<float> hits(64, 1e9f);
+	for (int k = 0; k < 40; ++k) {
+		GpuLight L; L.id = k; L.x = -100.0f + (k * 37) % 400; L.y = -60.0f + (k * 53) % 250; L.radius = 10.0f + (k * 7) % 60;
+		L.rays = 0; f.lights.push_back(L);
+	}
+	GpuTiles t; gpuBuildTiles(f, t);
+	int diff = 0;
+	for (int j = 0; j < f.height; ++j) for (int i = 0; i < f.width; ++i) if (gpuReferencePixel(f, i, j, &t) != gpuReferencePixel(f, i, j)) ++diff;
+	CHECK(diff == 0 && t.tilesX == 5 && t.tilesY == 3);
+}
+
 static void test_gpu_matches_cpu() {
 	auto build = [](Engine& e) {
 		e.addObstacle(0, { 240, 100, 256, 300 });
@@ -630,6 +644,18 @@ static void test_gpu_matches_cpu() {
 				// colour error as it shows on screen: weighted by how much the overlay covers there
 				for (int sh : { 0, 8, 16 }) worstC = std::max(worstC, std::abs((int)((c >> sh) & 0xFF) - (int)((g >> sh) & 0xFF)) * (int)(c >> 24) / 255);
 			}
+		{   // tile culling (what the shader does) gives exactly the same pixels, visiting fewer lights
+			GpuTiles t; gpuBuildTiles(f, t);
+			CHECK(t.tilesX == (f.width + kGpuTile - 1) / kGpuTile && t.ranges.size() == (size_t)t.tilesX * t.tilesY * 2);
+			int diff = 0; long visits = 0;
+			for (int j = 0; j < f.height; ++j)
+				for (int i = 0; i < f.width; ++i) {
+					if (gpuReferencePixel(f, i, j, &t) != gpuReferencePixel(f, i, j)) ++diff;
+					visits += t.ranges[((size_t)(j / kGpuTile) * t.tilesX + i / kGpuTile) * 2 + 1];
+				}
+			CHECK(diff == 0);
+			CHECK(visits < (long)f.width * f.height * 3);         // fewer than all 3 lights per pixel on average
+		}
 		CHECK(worstA <= 4);                                   // the CPU rounds each light to 8 bits before adding them up
 		CHECK(worstC <= 4);
 		if (worstA > 4 || worstC > 4) std::printf("gpu vs cpu: worst alpha %d, colour %d (pixel size %d)\n", worstA, worstC, div);
@@ -811,7 +837,7 @@ int main() {
 	test_light_inside_caster(); test_culling_and_cache(); test_selective_invalidation();
 	test_upsert_and_limits(); test_brightness_sum_clamps(); test_attachment(); test_dynamic_caster();
 	test_clear_obstacles_and_resize(); test_divisors(); test_set_divisor(); test_huge_radius(); test_shaped_casters(); test_resize_changes_cell();
-	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_align(); test_mask_decoders(); test_direct_writers(); test_gpu_matches_cpu(); test_uniform_scroll(); test_soft_compositor();
+	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_align(); test_mask_decoders(); test_direct_writers(); test_gpu_matches_cpu(); test_uniform_scroll(); test_soft_compositor(); test_gpu_tiles_edges();
 	std::printf("%d checks, %d failed\n", g_checks, g_fail);
 	bench();
 	return g_fail ? 1 : 0;

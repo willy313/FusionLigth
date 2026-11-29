@@ -30,6 +30,9 @@ cbuffer Lights : register(b1)
 
 Texture2D<float> gHits : register(t0);    // one row per light: distance to the first blocking cell, per ray
 Texture2D<uint> gMaskTex : register(t1);  // one byte per cell: bit k = Lumen layer k, bit 7 = backdrops
+Texture2D<uint2> gTiles : register(t2);   // per 16 x 16 pixel tile: first entry in gIndex, number of lights
+Buffer<uint> gIndex : register(t3);       // light numbers, tile after tile (see gpuBuildTiles in core/lumen_gpu.hpp)
+static const uint TILE = 16;
 
 static const float PI = 3.14159265358979;
 
@@ -45,9 +48,10 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 	const float2 w = gOrigin + (floor(pos.xy) + 0.5) * gPixel;
 	float lit = 0, tw = 0;
 	float3 tc = float3(0, 0, 0);
-	[loop] for (uint k = 0; k < gLightCount; ++k)
+	const uint2 se = gTiles.Load(int3(uint2(pos.xy) / TILE, 0));   // only the lights that reach this tile
+	[loop] for (uint q = 0; q < se.y; ++q)
 	{
-		const LightData L = gLights[k];
+		const LightData L = gLights[gIndex.Load((int)(se.x + q))];
 		const float2 dv = w - L.a.xy;
 		const float dist = length(dv);
 		if (dist >= L.a.z) continue;

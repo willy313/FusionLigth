@@ -48,11 +48,67 @@ public:
 	// Draws the frame into the render target currently bound on the device context (Fusion's BeginRendering).
 	virtual bool render(const GpuFrame& f, std::string& error) = 0;
 	virtual std::string describe() const = 0;
+	// How long the graphics card took for Lumen's pass, in ms, averaged over recent frames (measured with timestamp queries,
+	// read a few frames later so nothing waits for the card). Negative until a measurement arrived.
+	virtual double gpuMs() const { return -1; }
 #ifdef _WIN32
 	// device: ID3D11Device*, context: ID3D11DeviceContext* (from Fusion's GetDriverInfo). Null + error if it cannot start.
 	static std::unique_ptr<GpuRenderer> createD3D11(void* device, void* context, std::string& error);
 #endif
 };
+
+// Tile culling: the output is cut into kGpuTile x kGpuTile pixel tiles; each tile lists the lights whose circle reaches one
+// of its pixel centres, so the shader loops over those only (pixels no light reaches loop over none). A light is left out
+// only if every pixel centre of the tile is at least its radius away, where its contribution is exactly zero anyway.
+constexpr int kGpuTile = 16;
+struct GpuTiles {
+	int tilesX = 0, tilesY = 0;
+	std::vector<std::uint32_t> ranges;    // per tile (row-major): first index into `indices`, count
+	std::vector<std::uint32_t> indices;   // light numbers (positions in GpuFrame::lights)
+};
+inline void gpuBuildTiles(const GpuFrame& f, GpuTiles& t) {
+	t.tilesX = (f.width + kGpuTile - 1) / kGpuTile; t.tilesY = (f.height + kGpuTile - 1) / kGpuTile;
+	const size_t nt = (size_t)t.tilesX * t.tilesY;
+	std::vector<std::uint32_t> counts(nt, 0);
+	const int n = (int)(std::min)((size_t)kGpuMaxLights, f.lights.size());
+	struct Span { int tx0, tx1, ty0, ty1; };
+	std::vector<Span> spans((size_t)n);
+	// pixel centre of output pixel i: originX + (i + 0.5) * pixel
+	auto tileOf = [&](float w, float origin) { return (int)std::floor((w - origin) / f.pixel / kGpuTile); };
+	for (int k = 0; k < n; ++k) {
+		const GpuLight& L = f.lights[k];
+		Span sp{ (std::max)(0, tileOf(L.x - L.radius, f.originX)), (std::min)(t.tilesX - 1, tileOf(L.x + L.radius, f.originX)),
+		         (std::max)(0, tileOf(L.y - L.radius, f.originY)), (std::min)(t.tilesY - 1, tileOf(L.y + L.radius, f.originY)) };
+		spans[(size_t)k] = sp;
+		for (int ty = sp.ty0; ty <= sp.ty1; ++ty)
+			for (int tx = sp.tx0; tx <= sp.tx1; ++tx) {
+				// nearest pixel centre of the tile to the light
+				const float cx0 = f.originX + (tx * kGpuTile + 0.5f) * f.pixel, cx1 = f.originX + ((std::min)(f.width, (tx + 1) * kGpuTile) - 0.5f) * f.pixel;
+				const float cy0 = f.originY + (ty * kGpuTile + 0.5f) * f.pixel, cy1 = f.originY + ((std::min)(f.height, (ty + 1) * kGpuTile) - 0.5f) * f.pixel;
+				const float nx = (std::min)(cx1, (std::max)(cx0, L.x)) - L.x, ny = (std::min)(cy1, (std::max)(cy0, L.y)) - L.y;
+				if (std::sqrt(nx * nx + ny * ny) < L.radius + 0.01f) ++counts[(size_t)ty * t.tilesX + tx];
+			}
+	}
+	t.ranges.assign(nt * 2, 0);
+	std::uint32_t total = 0;
+	for (size_t i = 0; i < nt; ++i) { t.ranges[i * 2] = total; total += counts[i]; }
+	t.indices.assign(total, 0);
+	std::fill(counts.begin(), counts.end(), 0);
+	for (int k = 0; k < n; ++k) {
+		const GpuLight& L = f.lights[k];
+		const Span& sp = spans[(size_t)k];
+		for (int ty = sp.ty0; ty <= sp.ty1; ++ty)
+			for (int tx = sp.tx0; tx <= sp.tx1; ++tx) {
+				const float cx0 = f.originX + (tx * kGpuTile + 0.5f) * f.pixel, cx1 = f.originX + ((std::min)(f.width, (tx + 1) * kGpuTile) - 0.5f) * f.pixel;
+				const float cy0 = f.originY + (ty * kGpuTile + 0.5f) * f.pixel, cy1 = f.originY + ((std::min)(f.height, (ty + 1) * kGpuTile) - 0.5f) * f.pixel;
+				const float nx = (std::min)(cx1, (std::max)(cx0, L.x)) - L.x, ny = (std::min)(cy1, (std::max)(cy0, L.y)) - L.y;
+				if (!(std::sqrt(nx * nx + ny * ny) < L.radius + 0.01f)) continue;
+				const size_t ti = (size_t)ty * t.tilesX + tx;
+				t.indices[t.ranges[ti * 2] + counts[ti]++] = (std::uint32_t)k;
+			}
+	}
+	for (size_t i = 0; i < nt; ++i) t.ranges[i * 2 + 1] = counts[i];
+}
 
 inline std::uint32_t gpuSolidBits(int layer, bool backdropsBlock) {
 	return (1u << (std::min)(6, (std::max)(0, layer))) | (backdropsBlock ? 0x80u : 0u);
@@ -60,11 +116,15 @@ inline std::uint32_t gpuSolidBits(int layer, bool backdropsBlock) {
 
 // The pixel shader, in C++: lightmap pixel (i, j) as ARGB (alpha = coverage). Mirrors Engine::computeLight and the colour
 // composition in Engine::render, in floating point.
-inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j) {
+// With tiles (as the shader uses them) only the tile's lights are visited; without, every light.
+inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const GpuTiles* tiles = nullptr) {
 	const float kPi = 3.14159265358979f;
 	const float wx = f.originX + (i + 0.5f) * f.pixel, wy = f.originY + (j + 0.5f) * f.pixel;
 	float lit = 0, tw = 0, tr = 0, tg = 0, tb = 0;
-	for (const GpuLight& L : f.lights) {
+	std::uint32_t first = 0, count = (std::uint32_t)(std::min)((size_t)kGpuMaxLights, f.lights.size());
+	if (tiles) { const size_t ti = (size_t)(j / kGpuTile) * tiles->tilesX + (i / kGpuTile); first = tiles->ranges[ti * 2]; count = tiles->ranges[ti * 2 + 1]; }
+	for (std::uint32_t q = 0; q < count; ++q) {
+		const GpuLight& L = f.lights[tiles ? tiles->indices[first + q] : q];
 		const float dx = wx - L.x, dy = wy - L.y, dist = std::sqrt(dx * dx + dy * dy);
 		if (dist >= L.radius) continue;
 		float vis = 1;

@@ -1510,6 +1510,10 @@ const TCHAR* Extension::DebugInfo() {
 	LumenState& S = *lx;
 	const lumen::Stats& st = S.engine.stats();
 	const LumenGfx* G = S.gfx;
+	std::string gpuText = (G && G->gpuNote == "not used" && !g_gpuHistory.empty()) ? g_gpuHistory : G ? G->gpuNote : "-";
+#if defined(_WIN32) && defined(FUSION_INTERNAL_ACCESS)
+	if (G && G->gpu && G->gpu->gpuMs() >= 0) { char t[64]; std::snprintf(t, sizeof t, ", card time %.3f ms per pass", G->gpu->gpuMs()); gpuText += t; }
+#endif
 	char b[2600];
 	std::snprintf(b, sizeof b,
 		"lights %d (visible %d, rebuilt %d), rays %ld, composes %d, lightmap %dx%d at pixel size %d, "
@@ -1524,7 +1528,7 @@ const TCHAR* Extension::DebugInfo() {
 		S.winW, S.winH, S.lastRenderMs, S.lastMaskMs, methodName(S.strategy), S.strategyConfirmed ? " (confirmed)" : "",
 		S.runCount, S.levels, optTransparent(S) ? 1 : 0, optCopyAlpha(S) ? 1 : 0, optSmooth(S) ? 1 : 0,
 		S.shapeMode, S.shapeState, S.shapeMasks, S.shapeFrom[1], S.shapeFrom[2], S.shapeFrom[3], S.shapeFrom[0], S.shapeLast.c_str(), S.maskLayoutNote.c_str(),
-		(G && G->gpuNote == "not used" && !g_gpuHistory.empty()) ? g_gpuHistory.c_str() : G ? G->gpuNote.c_str() : "-",
+		gpuText.c_str(),
 		(G && G->directNote == "not used" && !g_directHistory.empty()) ? g_directHistory.c_str() : G ? G->directNote.c_str() : "-", S.engine.colorInUse() ? (S.engine.tintEnabled() ? "on" : "on (ambient only, colored lights off)") : (S.engine.tintEnabled() ? "off" : "off (colored lights off)"),
 		S.lastUploads, S.encodeMs + S.writeMs, S.loadMs,
 		S.uploads, S.uploadsSkipped, S.uploadsDeferred, S.frameSkipMax, S.framesSkipped, S.lastCalcMs, S.engine.threads() + 1, S.avgFullMs,
