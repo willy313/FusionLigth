@@ -43,6 +43,11 @@ static std::filesystem::path tempDir() {
 static void crumb(const std::string& msg) {
 	static int n = 0;
 	if (n >= 80) return;
+	if (n == 0) {                                    // keep the previous run's log: it is the one that shows a crash
+		std::error_code ec;
+		std::filesystem::copy_file(tempDir() / "Lumen-debug.log", tempDir() / "Lumen-debug-previous.log",
+			std::filesystem::copy_options::overwrite_existing, ec);
+	}
 	std::ofstream f(tempDir() / "Lumen-debug.log", n == 0 ? std::ios::trunc : std::ios::app);
 	if (f) { f << msg << "\n"; f.flush(); ++n; }
 }
@@ -86,14 +91,17 @@ static void markShape(const char* what) {
 	if (f) { f << "shape " << what << "\n"; f.flush(); }
 }
 // A method is "bad" when it was tried but never confirmed (the app died while using it).
+static std::string g_directHistory;              // what earlier runs of this build said about the direct method (DebugInfo)
 static int chooseMethod() {
 	bool tried[M_COUNT] = { false }, ok[M_COUNT] = { false };
+	std::string directFailed;
 	{
 		ensureStateHeader();
 		std::ifstream f(tempDir() / "Lumen-method.txt");
 		std::string line;
 		std::getline(f, line);                                   // header
 		while (std::getline(f, line)) {
+			if (line.rfind("direct failed: ", 0) == 0) { directFailed = line.substr(15); continue; }
 			char w[16] = { 0 }; int m = -1;
 			if (std::sscanf(line.c_str(), "%15s %d", w, &m) == 2 && m >= 0 && m < M_COUNT) {
 				if (std::string(w) == "tried") tried[m] = true;
@@ -111,6 +119,9 @@ static int chooseMethod() {
 	for (int i = 0; i < M_COUNT && pick < 0; ++i) if (ok[order[i]]) pick = order[i];       // a confirmed method wins
 	for (int i = 0; i < M_COUNT && pick < 0; ++i) if (!tried[order[i]]) pick = order[i];   // else the first not tried yet
 	if (pick < 0) pick = M_RECTS;                                                           // everything died: most conservative
+	if (pick != M_DIRECT && tried[M_DIRECT] && !ok[M_DIRECT])
+		g_directHistory = directFailed.empty() ? "skipped: an earlier run stopped while using it (see Lumen-debug-previous.log)"
+		                                      : "skipped: an earlier run reported " + directFailed;
 	crumb(std::string("method: chose ") + methodName(pick));
 	markMethod("tried", pick);
 	return pick;
@@ -580,6 +591,12 @@ static void rebuildMask(Extension& e, LumenState& S) {
 			// Not available or something unexpected: choose again for this run ("tried 4" without "ok 4" also makes the
 			// next launch skip it).
 			crumb("direct: " + S.gfx->directNote + ", choosing another method");
+			{
+				ensureStateHeader();
+				std::ofstream mf(tempDir() / "Lumen-method.txt", std::ios::app);
+				if (mf) mf << "direct failed: " << S.gfx->directNote << "\n";
+			}
+			S.gfx->directNote = "failed: " + S.gfx->directNote;
 			S.gfx->directMem.reset(); S.gfx->directTex.reset();
 			S.forcedStrategy = -1; S.strategyConfirmed = false;
 			S.strategy = chooseMethod();
@@ -1292,7 +1309,7 @@ const TCHAR* Extension::DebugInfo() {
 		S.winW, S.winH, S.lastRenderMs, S.lastMaskMs, methodName(S.strategy), S.strategyConfirmed ? " (confirmed)" : "",
 		S.runCount, S.levels, optTransparent(S) ? 1 : 0, optCopyAlpha(S) ? 1 : 0, optSmooth(S) ? 1 : 0,
 		S.shapeMode, S.shapeState, S.shapeMasks, S.shapeFrom[1], S.shapeFrom[2], S.shapeFrom[3], S.shapeFrom[0], S.shapeLast.c_str(), S.maskLayoutNote.c_str(),
-		G ? G->directNote.c_str() : "-", S.engine.colorInUse() ? (S.engine.tintEnabled() ? "on" : "on (ambient only, colored lights off)") : (S.engine.tintEnabled() ? "off" : "off (colored lights off)"), (G && !G->fullMode && S.tileSize > 0) ? "tiles" : "full", S.tileSize, fmtName[S.pngFormat],
+		(G && G->directNote == "not used" && !g_directHistory.empty()) ? g_directHistory.c_str() : G ? G->directNote.c_str() : "-", S.engine.colorInUse() ? (S.engine.tintEnabled() ? "on" : "on (ambient only, colored lights off)") : (S.engine.tintEnabled() ? "off" : "off (colored lights off)"), (G && !G->fullMode && S.tileSize > 0) ? "tiles" : "full", S.tileSize, fmtName[S.pngFormat],
 		S.lastUploads, S.lastTilesChanged, S.tilesTotal, S.encodeMs, S.writeMs, S.loadMs,
 		S.uploads, S.uploadsSkipped, S.uploadsDeferred, S.frameSkipMax, S.framesSkipped, S.lastCalcMs, S.engine.threads() + 1, S.avgFullMs, S.avgTileMs,
 		S.backdropObstacles ? "on" : "off", S.backdropStatus.c_str(), S.bdMeaningNote.c_str(), S.scanner.tilesDone(), S.scanner.tilesQueued(),

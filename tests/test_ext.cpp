@@ -292,6 +292,7 @@ int main() {
 		const std::string header = first.second.substr(0, first.second.find('\n') + 1);   // "build <id>\n"
 		CHECK(header.rfind("build ", 0) == 0 && first.second.find("tried 3\n") != std::string::npos && first.second.find("ok 3\n") != std::string::npos);
 		CHECK(first.second.find("tried 4\n") < first.second.find("tried 3\n") && first.second.find("ok 4\n") == std::string::npos);   // direct first: not in this build
+		CHECK(first.second.find("direct failed: not available in this build\n") != std::string::npos);   // the reason is kept for later runs
 		CHECK(launch("lumen_t2", header + "tried 3\n").first == 2);                    // PNG died -> rectangles
 		CHECK(launch("lumen_t3", header + "tried 3\ntried 2\n").first == 0);           // ... then alpha lock
 		CHECK(launch("lumen_t3b", header + "tried 3\ntried 2\ntried 0\n").first == 1); // ... then alpha surface
@@ -299,6 +300,15 @@ int main() {
 		CHECK(launch("lumen_t5", header + "tried 3\ntried 2\ntried 0\nok 0\n").first == 0);    // a confirmed method wins
 		CHECK(launch("lumen_t6", header + "tried 3\nok 2\n").first == 2);
 		CHECK(launch("lumen_t7", "build some other build\ntried 3\ntried 2\n").first == 3);     // old build's verdicts are forgotten
+		{   // a later run says why the direct method is skipped
+			const std::string d9 = makeDir("lumen_t9");
+			std::ofstream(d9 + "/Lumen-method.txt") << header << "tried 4\ndirect failed: LockBuffer gave no memory\ntried 3\nok 3\n";
+			setenv("TMPDIR", d9.c_str(), 1);
+			Frame fr9; RunHeader r9; r9.rhFrame = &fr9; EDITDATA e9; RunObject s9;
+			Extension x9(&r9, &s9, &e9);
+			x9.CreateLight(1, 100, 100, 60, 100, 0); x9.LumenHandle(); x9.LumenDisplay();
+			CHECK(x9.lx->strategy == 3 && std::wcsstr(x9.DebugInfo(), L"direct: skipped: an earlier run reported LockBuffer gave no memory") != nullptr);
+		}
 		auto r = launch("lumen_t8", header + "tried 3\n");
 		CHECK(r.second.find("tried 2\n") != std::string::npos && r.second.find("ok 2\n") != std::string::npos);
 		setenv("TMPDIR", dir1.c_str(), 1);
