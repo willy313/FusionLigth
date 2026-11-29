@@ -84,6 +84,8 @@ struct LumenState {
 	long redisplays = 0;
 	bool redisplayAsked = false;     // this frame's Handle asked for a full redraw
 	bool alwaysRedisplay = false;    // Fusion drew Lumen on a frame without one: redraw every frame
+	long zoneDraws = 0;              // Standard mode: draws Fusion clipped to a redrawn zone
+	std::string clipFull = "-", clipZone = "-";   // clip rectangles seen (DebugInfo)
 	long uniformMoves = 0;           // scrolls handled by moving the ambient-only picture (DebugInfo)             // full redraws asked for (Standard display mode)
 	long drawsAtHandle = 0;          // draws counted at the previous Handle(), for draws per frame
 	int drawsLastFrame = 0;

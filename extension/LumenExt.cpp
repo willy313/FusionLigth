@@ -1177,9 +1177,28 @@ REFLAG Extension::LumenDisplay() {
 	if (logIt) crumb("display: getting frame surface");
 	Surface& D = frameSurface(*this, S);
 	++S.draws;
-	if (S.softwareDisplay && !S.redisplayAsked && !S.alwaysRedisplay && S.redisplays > 0) {
-		S.alwaysRedisplay = true;
-		crumb("display: Fusion drew Lumen on a frame without a full redraw, redrawing every frame from now on");
+	if (S.softwareDisplay) {
+		// Standard mode. Fusion also draws Lumen when it redraws a small zone (around an object that moved or changed, an
+		// fps counter for example), on frames where Lumen asked for nothing. If it clips drawing to that zone there, the
+		// zone was redrawn fresh and drawing over it is right, so no full redraw is needed. If it does not clip, the whole
+		// kept picture would be darkened again, so from then on every frame is redrawn.
+		int cx = 0, cy = 0, cw = 0, ch = 0;
+#ifdef _WIN32
+		if (D.surf) D.surf->GetClipRect(cx, cy, cw, ch);
+#endif
+		char clip[96]; std::snprintf(clip, sizeof clip, "%d,%d %dx%d", cx, cy, cw, ch);
+		const bool partial = cw > 0 && ch > 0 && (cw < S.winW || ch < S.winH);
+		if (S.redisplayAsked) S.clipFull = clip;
+		else {
+			S.clipZone = clip;
+			if (partial) ++S.zoneDraws;
+			else if (!S.alwaysRedisplay && S.redisplays > 0) {
+				S.alwaysRedisplay = true;
+				crumb(std::string("display: Fusion drew Lumen without a full redraw and without clipping (clip ") + clip + "), redrawing every frame from now on");
+			}
+		}
+		static int clipLogs = 0;
+		if (clipLogs < 8) { ++clipLogs; crumb(std::string("display: standard mode, ") + (S.redisplayAsked ? "full redraw" : "unasked") + ", clip " + clip); }
 	}
 	// Camera read at draw time (no one-tick lag); the lightmap itself was built in Handle().
 	const int d = S.engine.settings().divisor;
@@ -1470,7 +1489,7 @@ const TCHAR* Extension::DebugInfo() {
 		"gpu: %s, direct: %s, color %s, textures %s tile %d format %s: last update %d uploads (%d of %d tiles changed), encode %.2f write %.2f load %.2f ms, "
 		"uploads %ld skipped %ld deferred %ld, frame skipping up to %d (skipped %ld, calculation %.2f ms on %d threads, upload cost one texture %.1f ms, tile %.1f ms), "
 		"backdrops %s (%s, %s): tiles %d queued %d, cells %ld, tests %ld, "
-		"handles %ld draws %ld (last frame %d) frame surface changes %d, display %s (full redraws %ld%s), ambient-only scrolls %ld",
+		"handles %ld draws %ld (last frame %d) frame surface changes %d, display %s (full redraws %ld%s, zone draws %ld, clip at full redraw %s, at zone draw %s), ambient-only scrolls %ld",
 		st.lightsTotal, st.lightsVisible, st.lightsRecomputed, st.raysCast, st.composes,
 		S.engine.mapWidth(), S.engine.mapHeight(), S.engine.settings().divisor,
 		S.winW, S.winH, S.lastRenderMs, S.lastMaskMs, methodName(S.strategy), S.strategyConfirmed ? " (confirmed)" : "",
@@ -1482,7 +1501,7 @@ const TCHAR* Extension::DebugInfo() {
 		S.uploads, S.uploadsSkipped, S.uploadsDeferred, S.frameSkipMax, S.framesSkipped, S.lastCalcMs, S.engine.threads() + 1, S.avgFullMs, S.avgTileMs,
 		S.backdropObstacles ? "on" : "off", S.backdropStatus.c_str(), S.bdMeaningNote.c_str(), S.scanner.tilesDone(), S.scanner.tilesQueued(),
 		S.scanner.cellsFound(), S.scanner.tests(), S.handles, S.draws, S.drawsLastFrame, S.frameSurfaceChanges,
-		S.softwareDisplay ? "standard" : "direct3d", S.redisplays, S.alwaysRedisplay ? ", every frame" : ", only on changes", S.uniformMoves);
+		S.softwareDisplay ? "standard" : "direct3d", S.redisplays, S.alwaysRedisplay ? ", every frame" : ", only on changes", S.zoneDraws, S.clipFull.c_str(), S.clipZone.c_str(), S.uniformMoves);
 	return text(S, b);
 }
 
