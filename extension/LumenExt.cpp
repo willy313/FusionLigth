@@ -107,7 +107,10 @@ static int chooseMethod(unsigned excluded = 0) {
 			if (line.rfind("gpu failed: ", 0) == 0) { gpuFailed = line.substr(12); continue; }
 			char w[16] = { 0 }; int m = -1;
 			if (std::sscanf(line.c_str(), "%15s %d", w, &m) == 2 && m >= 0 && m < M_COUNT) {
-				if (std::string(w) == "tried") tried[m] = true;
+				// "clean N": method N reported its failure without crashing (e.g. the GPU method outside Direct3D 11). That
+				// depends on the display mode of that run, so the next run may try it again.
+				if (std::string(w) == "clean") { tried[m] = false; if (m == M_GPU) gpuFailed.clear(); if (m == M_DIRECT) directFailed.clear(); }
+				else if (std::string(w) == "tried") tried[m] = true;
 				else if (std::string(w) == "ok") ok[m] = true;
 			}
 		}
@@ -693,7 +696,7 @@ static void rebuildMask(Extension& e, LumenState& S) {
 		{
 			ensureStateHeader();
 			std::ofstream mf(tempDir() / "Lumen-method.txt", std::ios::app);
-			if (mf) mf << "gpu failed: " << S.gfx->gpuNote << "\n";
+			if (mf) mf << "gpu failed: " << S.gfx->gpuNote << "\nclean " << M_GPU << "\n";
 		}
 		S.gfx->gpuNote = "failed: " + S.gfx->gpuNote;
 		S.gfx->gpu.reset(); S.gfx->gpuRT.reset();
@@ -716,7 +719,7 @@ static void rebuildMask(Extension& e, LumenState& S) {
 			{
 				ensureStateHeader();
 				std::ofstream mf(tempDir() / "Lumen-method.txt", std::ios::app);
-				if (mf) mf << "direct failed: " << S.gfx->directNote << "\n";
+				if (mf) mf << "direct failed: " << S.gfx->directNote << "\nclean " << M_DIRECT << "\n";
 			}
 			S.gfx->directNote = "failed: " + S.gfx->directNote;
 			S.gfx->directMem.reset(); S.gfx->directTex.reset();
@@ -1159,6 +1162,11 @@ static Surface& frameSurface(Extension& e, LumenState& S) {
 // Lumen's draw routine every frame without redrawing what is under it). Instead Lumen locks the frame's pixels and blends
 // the lightmap in itself, keeping a copy of the scene without Lumen (lumen::SoftCompositor), on its worker threads.
 #ifdef _WIN32
+// In Standard mode Fusion copies only the zones it knows about from the frame to the screen; whatever Lumen changes
+// elsewhere must be added as a zone, or the screen keeps showing the old pixels there. Exported by mmfs2 (_WinAddZone@8),
+// not declared by DarkEdif.
+extern "C" FusionAPIImport void FusionAPI WinAddZone(int idWin, RECT* rc);
+
 static bool softMeasure(LumenGfx& G, cSurface* fs, int w, int h) {
 	// Measured once with probe pixels: known values written at the start of memory rows 0 and (height - 1), read back with
 	// GetPixel at the top and bottom of the screen, then the old bytes are put back. (Comparing the picture itself could
@@ -1224,6 +1232,21 @@ static bool drawSoft(Extension& e, LumenState& S, Surface& D) {
 		[&](int n, const std::function<void(int, int)>& fn) { S.engine.parallelFor(n, 16, fn); });
 	fs->UnlockBuffer(buf);
 	G.softComposes = composes;
+	// Screen update: one zone per band of 16 rows, around the columns whose result changed.
+	const std::vector<int>& x0s = G.soft.dirtyX0();
+	const std::vector<int>& x1s = G.soft.dirtyX1();
+	S.softZones = 0; S.softZonePixels = 0;
+	const int idWin = (int)Edif::SDK->mV->mvIdEditWin;
+	for (int y0 = 0; y0 < h; y0 += 16) {
+		const int y1 = (std::min)(h, y0 + 16);
+		int l = w, r = 0;
+		for (int y = y0; y < y1; ++y) if (x1s[(size_t)y] > 0) { l = (std::min)(l, x0s[(size_t)y]); r = (std::max)(r, x1s[(size_t)y]); }
+		if (r <= l) continue;
+		RECT rc = { l, y0, r, y1 };
+		if (S.softFullZone) { rc.left = 0; rc.right = w; }
+		WinAddZone(idWin, &rc);
+		++S.softZones; S.softZonePixels += (long)(rc.right - rc.left) * (y1 - y0);
+	}
 	return true;
 }
 #else
@@ -1593,7 +1616,7 @@ const TCHAR* Extension::DebugInfo() {
 		"gpu: %s, direct: %s, color %s, textures %s tile %d format %s: last update %d uploads (%d of %d tiles changed), encode %.2f write %.2f load %.2f ms, "
 		"uploads %ld skipped %ld deferred %ld, frame skipping up to %d (skipped %ld, calculation %.2f ms on %d threads, upload cost one texture %.1f ms, tile %.1f ms), "
 		"backdrops %s (%s, %s): tiles %d queued %d, cells %ld, tests %ld, "
-		"handles %ld draws %ld (last frame %d) frame surface changes %d, display %s (full redraws %ld%s, zone draws %ld, clip at full redraw %s, at zone draw %s, draw %.2f ms, frames [%s]), standard drawing %s (%s, %ld draws, last %ld pixels changed), ambient-only scrolls %ld",
+		"handles %ld draws %ld (last frame %d) frame surface changes %d, display %s (full redraws %ld%s, zone draws %ld, clip at full redraw %s, at zone draw %s, draw %.2f ms, frames [%s]), standard drawing %s (%s, %ld draws, last frame: %ld pixels redrawn by Fusion, %ld of them back to the scene, %d screen zones, %ld pixels), ambient-only scrolls %ld",
 		st.lightsTotal, st.lightsVisible, st.lightsRecomputed, st.raysCast, st.composes,
 		S.engine.mapWidth(), S.engine.mapHeight(), S.engine.settings().divisor,
 		S.winW, S.winH, S.lastRenderMs, S.lastMaskMs, methodName(S.strategy), S.strategyConfirmed ? " (confirmed)" : "",
@@ -1606,7 +1629,7 @@ const TCHAR* Extension::DebugInfo() {
 		S.backdropObstacles ? "on" : "off", S.backdropStatus.c_str(), S.bdMeaningNote.c_str(), S.scanner.tilesDone(), S.scanner.tilesQueued(),
 		S.scanner.cellsFound(), S.scanner.tests(), S.handles, S.draws, S.drawsLastFrame, S.frameSurfaceChanges,
 		S.softwareDisplay ? "standard" : "direct3d", S.redisplays, S.alwaysRedisplay ? ", every frame" : ", only on changes", S.zoneDraws, S.clipFull.c_str(), S.clipZone.c_str(), S.drawMs, S.frameTrace.c_str(),
-		!S.softDrawing ? "fusion (set)" : S.softActive ? "lumen" : "fusion", G ? G->softNote.c_str() : "-", S.softDraws, G ? G->soft.changedPixels() : 0L, S.uniformMoves);
+		!S.softDrawing ? "fusion (set)" : S.softActive ? "lumen" : "fusion", G ? G->softNote.c_str() : "-", S.softDraws, G ? G->soft.changedPixels() : 0L, G ? G->soft.restoredPixels() : 0L, S.softZones, S.softZonePixels, S.uniformMoves);
 	return text(S, b);
 }
 

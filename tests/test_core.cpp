@@ -726,9 +726,11 @@ static void test_soft_compositor() {
 	CHECK(check(cx, cy, sx, sy) == 0);
 	for (int i = 0; i < 3; ++i) compose(cx, cy);                  // kept picture: no pile-up
 	CHECK(check(cx, cy, sx, sy) == 0 && sc.changedPixels() == 0);
+	{ bool any = false; for (int x1 : sc.dirtyX1()) any |= x1 > 0; CHECK(!any); }   // nothing changed: no screen update
 	const int osx = sx; sx += 5;                                   // the sprite moves: Fusion redraws old and new place
 	drawScene(cx, cy, sx, sy, osx - cx, sy - cy, osx - cx + 13, sy - cy + 8); compose(cx, cy);
 	CHECK(check(cx, cy, sx, sy) == 0);
+	CHECK(sc.dirtyX1()[(size_t)(sy - cy)] > 0 && sc.dirtyX1()[0] == 0 && sc.dirtyX0()[(size_t)(sy - cy)] >= osx - cx);   // only the sprite rows
 	cx += 3; cy += 2;                                              // scroll, Fusion redraws everything
 	drawScene(cx, cy, sx, sy, 0, 0, W, H); compose(cx, cy);
 	CHECK(check(cx, cy, sx, sy) == 0);

@@ -87,6 +87,8 @@ struct LumenState {
 	bool softDrawing = true;         // Standard mode: Lumen blends into the frame itself (Debug: Standard mode drawing)
 	bool softActive = false;         // ...and that works
 	long softDraws = 0;
+	int softZones = 0; long softZonePixels = 0;   // screen zones added by the last soft draw
+	bool softFullZone = false;       // zones span the whole width
 	bool askedPrev = false;          // the frame before asked for a full redraw
 	std::string frameTrace;          // Standard mode, first frames: A = full redraw asked, digit = draws (DebugInfo)
 	double drawMs = 0;               // the last Display() call
