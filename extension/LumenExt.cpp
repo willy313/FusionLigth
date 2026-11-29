@@ -144,11 +144,12 @@ LumenState::~LumenState() {
 	}
 }
 
-// Obstacle grid cell size: 4 px is fine enough for silhouettes, but a huge frame would need hundreds of megabytes per layer,
-// so the cell grows to keep the grid at about 4 million cells.
+// Obstacle grid cell size: 2 px, so shadows hug their casters (with 4 px cells a round backdrop's shadow stood up to 4 px
+// proud of it); a big frame would need hundreds of megabytes per layer, so the cell grows to keep the grid at about
+// 4 million cells (a 4000 x 4000 frame still gets 2 px).
 static int cellFor(int frameW, int frameH) {
 	const double area = (double)(std::max)(1, frameW) * (double)(std::max)(1, frameH);
-	return (std::max)(4, (int)std::ceil(std::sqrt(area / 4.0e6)));
+	return (std::max)(2, (int)std::ceil(std::sqrt(area / 4.0e6)));
 }
 
 // Resolved blit options: the debug action's value, or the method's default.
@@ -447,7 +448,43 @@ static std::shared_ptr<const lumen::PixelMask> readCollisionMask(cSurface& surf,
 	if (mw > 0 && stride < (mw + 7) / 8 && stride * 2 >= (mw + 15) / 16 * 2) stride *= 2;   // a count of 16-bit words
 	const std::uint8_t* bits = reinterpret_cast<const std::uint8_t*>(m) + sizeof(sMask);
 	info += " mask " + std::to_string(mw) + "x" + std::to_string(mh) + " stride " + std::to_string(stride);
-	return lumen::maskFromBits(bits, (size_t)n - sizeof(sMask), mw, mh, stride, S.maskLsbFirst, S.maskInvert);
+	return lumen::maskFromBits(bits, (size_t)n - sizeof(sMask), mw, mh, stride, S.maskLayout, S.maskInvert);
+}
+
+// Measures the bit layout of Fusion's collision masks instead of guessing it: a 32 x 2 memory surface with a transparent
+// colour gets two opaque pixels at known places, and the layout is whichever one decodes its mask to exactly those two.
+// (The first guess, high bit of a little-endian 16-bit word, split shapes into 8 pixel strips in Fusion.)
+static void calibrateMaskLayout(LumenState& S) {
+	S.maskCalibrated = true;
+	const int w = 32, h = 2;
+	const std::vector<std::pair<int, int>> dots = { { 3, 0 }, { 20, 1 } };
+	cSurface* proto = nullptr;
+	cSurface probe;
+	std::string note = "failed";
+	if (GetSurfacePrototype(&proto, 24, (int)SurfaceType::Memory, (int)SurfaceDriver::Bitmap) && proto) {
+		probe.Create(w, h, proto);
+		if (probe.IsValid()) {
+			const COLORREF key = RGB(255, 0, 255);
+			probe.SetTransparentColor(key);
+			probe.Fill(key);
+			for (auto& d : dots) probe.SetPixel(d.first, d.second, RGB(0, 0, 0));
+			const ULONG n = probe.CreateMask(nullptr, 0);
+			if (n > sizeof(sMask) && n < 4096) {
+				std::vector<std::uint32_t> buf(n / 4 + 16, 0);
+				sMask* m = reinterpret_cast<sMask*>(buf.data());
+				if (probe.CreateMask(m, 0) == n && m->mkWidth == w && m->mkHeight == h) {
+					bool inv = false;
+					const int layout = lumen::detectMaskLayout(reinterpret_cast<const std::uint8_t*>(m) + sizeof(sMask), (size_t)n - sizeof(sMask),
+						w, h, (int)m->mkWidthBytes, dots, &inv);
+					if (layout >= 0) { S.maskLayout = layout; S.maskInvert = inv; note = "measured"; }
+					else note = "no layout matched";
+				}
+			}
+		}
+	}
+	static const char* names[] = { "word high bit", "low bit", "byte high bit" };
+	S.maskLayoutNote = std::string(names[S.maskLayout]) + (S.maskInvert ? " inverted" : "") + " (" + note + ")";
+	crumb("shape: mask layout " + S.maskLayoutNote);
 }
 #endif
 
@@ -461,6 +498,7 @@ static std::shared_ptr<const lumen::PixelMask> maskForImage(Extension& e, LumenS
 	int source = 0;                                       // 0 box, 1 copy + alpha plane, 2 copy + mask, 3 bank's own mask
 	std::string info = "img " + std::to_string(imageId);
 #ifdef FUSION_INTERNAL_ACCESS
+	if (!S.maskCalibrated && S.maskLayoutSetting == 0) calibrateMaskLayout(S);
 	cSurface bank;
 	if (LockImageSurface(e.rhPtr->rhIdAppli, (ULONG)imageId, bank, (int)LockImageSurfaceMode::ReadBlitOnly)) {
 		const int w = bank.GetWidth(), h = bank.GetHeight(), type = bank.GetType();
@@ -851,8 +889,15 @@ void Extension::SetShadowShape(int p0) {
 }
 
 void Extension::DebugShadowMask(int p0, int p1) {
-	lx->maskLsbFirst = p0 != 0;
-	lx->maskInvert = p1 != 0;
+	// 0 = measure (default); 1 = low bit first; 2 = high bit of a little-endian 16-bit word; 3 = high bit of each byte
+	LumenState& S = *lx;
+	S.maskLayoutSetting = (p0 >= 0 && p0 <= 3) ? p0 : 0;
+	if (S.maskLayoutSetting == 0) { S.maskCalibrated = false; S.maskLayout = lumen::MASK_BYTE_MSB; S.maskInvert = false; }
+	else {
+		S.maskLayout = S.maskLayoutSetting == 1 ? lumen::MASK_LSB : S.maskLayoutSetting == 2 ? lumen::MASK_WORD_MSB : lumen::MASK_BYTE_MSB;
+		S.maskInvert = p1 != 0;
+		S.maskLayoutNote = "set by Debug: shadow mask bit layout";
+	}
 	lx->maskCache.clear();                       // masks are read again with the new layout
 	++lx->shapeVersion;
 }
@@ -925,7 +970,7 @@ const TCHAR* Extension::DebugInfo() {
 	std::snprintf(b, sizeof b,
 		"lights %d (visible %d, rebuilt %d), rays %ld, composes %d, lightmap %dx%d at pixel size %d, "
 		"window %dx%d, handle %.2f ms, mask write %.2f ms, method %s%s (blits %d, levels %d), transparent %d, copyalpha %d, smooth %d, "
-		"shadow shape mode %d state %d masks %d (copy alpha %d, copy mask %d, bank mask %d, box %d), last [%s], "
+		"shadow shape mode %d state %d masks %d (copy alpha %d, copy mask %d, bank mask %d, box %d), last [%s], mask layout %s, "
 		"textures %s tile %d format %s: last update %d uploads (%d of %d tiles changed), encode %.2f write %.2f load %.2f ms, "
 		"uploads %ld skipped %ld deferred %ld, "
 		"backdrops %s (%s, %s): tiles %d queued %d, cells %ld, tests %ld",
@@ -933,7 +978,7 @@ const TCHAR* Extension::DebugInfo() {
 		S.engine.mapWidth(), S.engine.mapHeight(), S.engine.settings().divisor,
 		S.winW, S.winH, S.lastRenderMs, S.lastMaskMs, methodName(S.strategy), S.strategyConfirmed ? " (confirmed)" : "",
 		S.runCount, S.levels, optTransparent(S) ? 1 : 0, optCopyAlpha(S) ? 1 : 0, optSmooth(S) ? 1 : 0,
-		S.shapeMode, S.shapeState, S.shapeMasks, S.shapeFrom[1], S.shapeFrom[2], S.shapeFrom[3], S.shapeFrom[0], S.shapeLast.c_str(),
+		S.shapeMode, S.shapeState, S.shapeMasks, S.shapeFrom[1], S.shapeFrom[2], S.shapeFrom[3], S.shapeFrom[0], S.shapeLast.c_str(), S.maskLayoutNote.c_str(),
 		(G && !G->fullMode && S.tileSize > 0) ? "tiles" : "full", S.tileSize, fmtName[S.pngFormat],
 		S.lastUploads, S.lastTilesChanged, S.tilesTotal, S.encodeMs, S.writeMs, S.loadMs,
 		S.uploads, S.uploadsSkipped, S.uploadsDeferred,

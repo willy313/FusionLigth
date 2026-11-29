@@ -16,11 +16,12 @@
 namespace DarkEdif { std::vector<Blit> g_blits; int g_negViolations = 0; bool g_blitWhileLocked = false; int g_pngLoads = 0; std::wstring g_lastPngPath;
 	bool g_failPngLoad = false; const Surface* g_lastBlitSource = nullptr; }
 std::map<int, MockBankImage> g_bank; int g_bankLocks = 0, g_bankOpen = 0, g_alphaOpen = 0, g_maskCalls = 0, g_copies = 0;
-bool g_maskLsbFirst = false, g_maskInverted = false;
+int g_maskLayout = 2; bool g_maskInverted = false;
 using DarkEdif::g_blits;
 using DarkEdif::BlitOperation;
 using DarkEdif::BlitOptions;
 static int g_checks = 0, g_fail = 0;
+static const int CELL = 2;   // obstacle grid cell of the test frames (2000 x 1500 and smaller)
 #define CHECK(c) do { ++g_checks; if (!(c)) { ++g_fail; std::printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
 
 static RunObject makeObj(int fixed, int x, int y, int w, int h, int sx, int sy) {
@@ -176,7 +177,7 @@ int main() {
 	e.Runtime.objects[wall.fixed] = &wall;
 	e.AddShadowCasterObject(&wall, 1);
 	e.LumenHandle();
-	CHECK(e.lx->engine.grid().solid(0, 410 / 4 + 1, 200 / 4));  // object bounds became obstacle cells
+	CHECK(e.lx->engine.grid().solid(0, 410 / CELL + 1, 200 / CELL));  // object bounds became obstacle cells
 	e.CreateLight(6, 380, 200, 120, 1.0f, 1);                  // light left of the wall
 	e.LumenHandle();
 	CHECK(e.lx->engine.darknessAtWorld(480, 200) == 255);       // shadow behind the wall
@@ -184,7 +185,7 @@ int main() {
 	wall.ho.y = 800; e.LumenHandle();                           // wall moves away: caster follows
 	CHECK(e.lx->engine.darknessAtWorld(480, 200) < 255);
 	e.RemoveShadowCasterObject(&wall); e.LumenHandle();
-	CHECK(!e.lx->engine.grid().solid(0, 410 / 4 + 1, 800 / 4));
+	CHECK(!e.lx->engine.grid().solid(0, 410 / CELL + 1, 800 / CELL));
 	e.Runtime.objects.erase(player.fixed); e.LumenHandle();
 	CHECK(!e.LightExists(5));                                  // deleted with the object
 	e.AttachLightToObject(6, &player, 0, 0);                   // attach (object registered again below)
@@ -284,7 +285,7 @@ int main() {
 		setenv("TMPDIR", dirS.c_str(), 1);
 		Frame fr; RunHeader r3; r3.rhFrame = &fr; EDITDATA ed3; RunObject self3;
 		Extension x(&r3, &self3, &ed3);
-		CHECK(x.lx->engine.grid().cell() == 4);
+		CHECK(x.lx->engine.grid().cell() == 2);
 		g_bank[5] = MockBankImage{ diamondRows(21), true, 0 };          // alpha channel: read from the alpha plane
 		g_bank[6] = MockBankImage{ triangleRows(16), false, 0 };        // transparent colour: read from Fusion's collision mask
 		RunObject obj = makeActive(0x20001, 300, 200, 21, 21, 5);       // rect x 290..311, y 190..211
@@ -293,11 +294,11 @@ int main() {
 		const int loads0 = g_bankLocks, maskCalls0 = g_maskCalls;
 		x.LumenHandle();
 		const auto& g = x.lx->engine.grid();
-		CHECK(g.solid(0, 300 / 4, 200 / 4));                                   // centre
-		CHECK(!g.solid(0, 291 / 4, 191 / 4) && !g.solid(0, 309 / 4, 209 / 4)); // corners of the bounding box are see-through
-		CHECK(g.solid(0, 300 / 4, 192 / 4) && g.solid(0, 292 / 4, 200 / 4));   // the diamond's tips
+		CHECK(g.solid(0, 300 / CELL, 200 / CELL));                                   // centre
+		CHECK(!g.solid(0, 291 / CELL, 191 / CELL) && !g.solid(0, 309 / CELL, 209 / CELL)); // corners of the bounding box are see-through
+		CHECK(g.solid(0, 300 / CELL, 192 / CELL) && g.solid(0, 292 / CELL, 200 / CELL));   // the diamond's tips
 		CHECK(g_bankLocks == loads0 + 1 && x.lx->shapeState == 1);
-		CHECK(g_maskCalls == maskCalls0 + 1 && x.lx->shapeFrom[2] == 1);     // copied to a memory surface, then its collision mask
+		CHECK(g_maskCalls == maskCalls0 + 2 && x.lx->shapeFrom[2] == 1);     // layout measured once, then the copy's collision mask
 		CHECK(g_bankOpen == 0 && g_alphaOpen == 0);                            // bank image and alpha plane unlocked again
 		x.LumenHandle(); x.LumenHandle();
 		CHECK(g_bankLocks == loads0 + 1);                       // the mask is cached per image
@@ -308,51 +309,54 @@ int main() {
 		}
 		// box mode and back
 		x.SetShadowShape(0); x.LumenHandle();
-		CHECK(g.solid(0, 291 / 4, 191 / 4));
+		CHECK(g.solid(0, 291 / CELL, 191 / CELL));
 		x.SetShadowShape(1); x.LumenHandle();
-		CHECK(!g.solid(0, 291 / 4, 191 / 4) && g_bankLocks == loads0 + 1);
+		CHECK(!g.solid(0, 291 / CELL, 191 / CELL) && g_bankLocks == loads0 + 1);
 		// moving: the silhouette moves with the object
 		obj.ho.x = 400; x.LumenHandle();
-		CHECK(g.solid(0, 400 / 4, 200 / 4) && !g.solid(0, 300 / 4, 200 / 4));
+		CHECK(g.solid(0, 400 / CELL, 200 / CELL) && !g.solid(0, 300 / CELL, 200 / CELL));
 		obj.ho.x = 300; x.LumenHandle();
 		// scaled 2x: the mask is stretched over the bigger rectangle
 		obj.roc.scaleX = obj.roc.scaleY = 2; obj.ho.imgW = obj.ho.imgH = 42; obj.ho.spotX = obj.ho.spotY = 21;   // rect 279..321
 		x.LumenHandle();
-		CHECK(g.solid(0, 300 / 4, 200 / 4) && !g.solid(0, 282 / 4, 182 / 4) && g.solid(0, 300 / 4, 183 / 4));
+		CHECK(g.solid(0, 300 / CELL, 200 / CELL) && !g.solid(0, 282 / CELL, 182 / CELL) && g.solid(0, 300 / CELL, 183 / CELL));
 		obj.roc.scaleX = obj.roc.scaleY = 1; obj.ho.imgW = obj.ho.imgH = 21; obj.ho.spotX = obj.ho.spotY = 10; x.LumenHandle();
 		// fall back to the box for rotated, mirrored, non-Active objects and objects without rCom
 		obj.roc.rcAngle = 30; x.LumenHandle();
-		CHECK(g.solid(0, 291 / 4, 191 / 4));
+		CHECK(g.solid(0, 291 / CELL, 191 / CELL));
 		obj.roc.rcAngle = 0; obj.roc.scaleX = -1; x.LumenHandle();
-		CHECK(g.solid(0, 291 / 4, 191 / 4));
+		CHECK(g.solid(0, 291 / CELL, 191 / CELL));
 		obj.roc.scaleX = 1; obj.hasRoc = false; x.LumenHandle();
-		CHECK(g.solid(0, 291 / 4, 191 / 4));
+		CHECK(g.solid(0, 291 / CELL, 191 / CELL));
 		obj.hasRoc = true; obj.ho.hoType = 3; x.LumenHandle();
-		CHECK(g.solid(0, 291 / 4, 191 / 4));
+		CHECK(g.solid(0, 291 / CELL, 191 / CELL));
 		obj.ho.hoType = (short)OBJ::ACTIVE; x.LumenHandle();
-		CHECK(!g.solid(0, 291 / 4, 191 / 4));
+		CHECK(!g.solid(0, 291 / CELL, 191 / CELL));
 		// an image without a mask (missing in the bank) falls back to the box
 		obj.roc.image = 99; x.LumenHandle();
-		CHECK(g.solid(0, 291 / 4, 191 / 4));
+		CHECK(g.solid(0, 291 / CELL, 191 / CELL));
 		obj.roc.image = 5; x.LumenHandle();
 
 		// mask bit layout options: a lower-left triangle must stay lower-left whatever the (unknown) layout is
 		RunObject tri = makeActive(0x20002, 500, 100, 16, 16, 6);        // rect 492..508, 92..108
 		x.Runtime.objects[tri.fixed] = &tri; x.AddShadowCasterObject(&tri, 1);
-		auto lowerLeft = [&] { return g.solid(0, 494 / 4, 106 / 4) && !g.solid(0, 506 / 4, 94 / 4) && !g.solid(0, 506 / 4, 106 / 4 - 0 * 1) == false; };
+		auto lowerLeft = [&] { return g.solid(0, 494 / CELL, 106 / CELL) && !g.solid(0, 506 / CELL, 94 / CELL) && !g.solid(0, 506 / CELL, 106 / CELL - 0 * 1) == false; };
 		(void)lowerLeft;
-		auto isTriangleOk = [&] { return g.solid(0, 493 / 4, 106 / 4) && !g.solid(0, 506 / 4, 94 / 4) && !g.solid(0, 506 / 4, 98 / 4); };
-		x.LumenHandle(); CHECK(isTriangleOk());                            // default assumption (high bit first) matches the mock
+		auto isTriangleOk = [&] { return g.solid(0, 493 / CELL, 106 / CELL) && !g.solid(0, 506 / CELL, 94 / CELL) && !g.solid(0, 506 / CELL, 98 / CELL); };
+		x.LumenHandle(); CHECK(isTriangleOk());                            // the layout was measured, not assumed
 		CHECK(x.lx->shapeFrom[2] == 2 && g_bankOpen == 0);                 // colour key copied with its transparent colour, bank unlocked
-		g_maskLsbFirst = true;                                   // Fusion actually uses the low bit: the shape is mirrored...
-		x.DebugShadowMask(0, 0); x.LumenHandle();
-		CHECK(!isTriangleOk());
-		x.DebugShadowMask(1, 0); x.LumenHandle();                          // ...until the layout option is set
-		CHECK(isTriangleOk());
-		g_maskLsbFirst = false; g_maskInverted = true; // a set bit means transparent
-		x.DebugShadowMask(0, 0); x.LumenHandle(); CHECK(!isTriangleOk());
-		x.DebugShadowMask(0, 1); x.LumenHandle(); CHECK(isTriangleOk());
-		g_maskInverted = false; x.DebugShadowMask(0, 0); x.LumenHandle();
+		CHECK(std::wcsstr(x.DebugInfo(), L"mask layout byte high bit (measured)") != nullptr);
+		// whatever layout this "Fusion" uses, measuring finds it and the asymmetric triangle stays the right way round
+		for (int layout = 0; layout < 3; ++layout)
+			for (int inv = 0; inv < 2; ++inv) {
+				g_maskLayout = layout; g_maskInverted = inv != 0;
+				x.DebugShadowMask(0, 0); x.LumenHandle();                     // 0 = measure again
+				CHECK(isTriangleOk() && x.lx->maskLayout == layout && x.lx->maskInvert == (inv != 0));
+			}
+		g_maskLayout = 0; g_maskInverted = false;                          // the first guess (16-bit word) read a byte-order mask...
+		x.DebugShadowMask(3, 0); x.LumenHandle(); CHECK(!isTriangleOk());  // ...forced the wrong way: the shape breaks up
+		x.DebugShadowMask(2, 0); x.LumenHandle(); CHECK(isTriangleOk());   // forced right
+		g_maskLayout = 2; x.DebugShadowMask(0, 0); x.LumenHandle();
 		CHECK(isTriangleOk() && std::wcsstr(x.DebugInfo(), L"shadow shape mode 1 state 2") != nullptr);
 
 		// a bank image that is a texture (Direct3D modes): its own collision mask is near-empty (first Fusion run), the memory
@@ -361,20 +365,20 @@ int main() {
 		{
 			const int f0 = x.lx->shapeFrom[0], f1 = x.lx->shapeFrom[1], f2 = x.lx->shapeFrom[2], f3 = x.lx->shapeFrom[3];
 			obj.roc.image = 7; x.LumenHandle();
-			CHECK(x.lx->shapeFrom[2] == f2 + 1 && !g.solid(0, 291 / 4, 191 / 4) && g.solid(0, 300 / 4, 200 / 4));
+			CHECK(x.lx->shapeFrom[2] == f2 + 1 && !g.solid(0, 291 / CELL, 191 / CELL) && g.solid(0, 300 / CELL, 200 / CELL));
 			CHECK(std::wcsstr(x.DebugInfo(), L"last [img 7 21x21 type 7 alpha 1 via copy mask 21x21 stride 4 opaque ") != nullptr);
 			x.DebugShadowSource(2); x.LumenHandle();                          // the bank image's own mask: near-empty...
 			CHECK(x.lx->shapeFrom[0] == f0 + 1 && x.lx->shapeFrom[3] == f3 + 1);   // ...so the box is used (triangle: bank mask fine)
-			CHECK(g.solid(0, 291 / 4, 191 / 4));                               // a box shadow, never no shadow at all
+			CHECK(g.solid(0, 291 / CELL, 191 / CELL));                               // a box shadow, never no shadow at all
 			x.DebugShadowSource(1); x.LumenHandle();                          // copy + alpha plane
-			CHECK(x.lx->shapeFrom[1] == f1 + 1 && !g.solid(0, 291 / 4, 191 / 4) && g.solid(0, 300 / 4, 200 / 4));
+			CHECK(x.lx->shapeFrom[1] == f1 + 1 && !g.solid(0, 291 / CELL, 191 / CELL) && g.solid(0, 300 / CELL, 200 / CELL));
 			x.DebugShadowSource(0); obj.roc.image = 5; x.LumenHandle();
 			CHECK(g_bankOpen == 0 && g_alphaOpen == 0);
 		}
 
 		// removed object: silhouette dropped
 		x.Runtime.objects.erase(obj.fixed); x.LumenHandle();
-		CHECK(!g.solid(0, 300 / 4, 200 / 4));
+		CHECK(!g.solid(0, 300 / CELL, 200 / CELL));
 
 		// a crash while shapes were in use (tried, never confirmed) turns shapes off on the next launch
 		const std::string header = slurp(dirS + "/Lumen-method.txt").substr(0, slurp(dirS + "/Lumen-method.txt").find('\n') + 1);
@@ -388,7 +392,7 @@ int main() {
 		const int loads1 = g_bankLocks;
 		y.LumenHandle();
 		CHECK(y.lx->shapeState == 3 && g_bankLocks == loads1);   // no image-bank access at all
-		CHECK(y.lx->engine.grid().solid(0, 291 / 4, 191 / 4));                  // box instead
+		CHECK(y.lx->engine.grid().solid(0, 291 / CELL, 191 / CELL));                  // box instead
 		// ...and once shapes were confirmed ("shape ok") they stay on
 		const std::string dirK = makeDir("lumen_shape_ok");
 		std::ofstream(dirK + "/Lumen-method.txt") << header << "shape tried\nshape ok\n";
@@ -396,7 +400,7 @@ int main() {
 		Frame fr3; RunHeader r5; r5.rhFrame = &fr3; EDITDATA ed5; RunObject self5;
 		Extension z(&r5, &self5, &ed5);
 		z.Runtime.objects[obj2.fixed] = &obj2; z.AddShadowCasterObject(&obj2, 1); z.LumenHandle();
-		CHECK(z.lx->shapeState != 3 && !z.lx->engine.grid().solid(0, 291 / 4, 191 / 4));
+		CHECK(z.lx->shapeState != 3 && !z.lx->engine.grid().solid(0, 291 / CELL, 191 / CELL));
 		setenv("TMPDIR", dir1.c_str(), 1);
 	}
 	// ---- backdrops: read from Fusion's background collision mask through rh4ColMaskTestRect
@@ -411,54 +415,54 @@ int main() {
 		const auto& g = x.lx->engine.grid();
 		x.CreateLight(1, 250, 230, 200, 1.0f, 1);
 		x.LumenHandle();
-		CHECK(g.solid(Bd, 320 / 4, 230 / 4));
+		CHECK(g.solid(Bd, 320 / CELL, 230 / CELL));
 		CHECK(x.lx->engine.darknessAtWorld(400, 230) == 255);        // shadow behind the backdrop
 		CHECK(x.lx->engine.darknessAtWorld(280, 230) < 255);         // lit in front of it
-		CHECK(g.solid(Bd, 510 / 4, 120 / 4));                        // platform backdrops too, by default
-		CHECK(g.solid(Bd, 110 / 4, 320 / 4));                        // all Fusion layers, by default
-		CHECK(!g.solid(Bd, 1220 / 4, 930 / 4));                      // outside the window: not read yet
-		CHECK(!g.solid(Bd, 260 / 4, 230 / 4) && !g.solid(Bd, 345 / 4, 230 / 4));   // exact to the cell
+		CHECK(g.solid(Bd, 510 / CELL, 120 / CELL));                        // platform backdrops too, by default
+		CHECK(g.solid(Bd, 110 / CELL, 320 / CELL));                        // all Fusion layers, by default
+		CHECK(!g.solid(Bd, 1220 / CELL, 930 / CELL));                      // outside the window: not read yet
+		CHECK(!g.solid(Bd, 260 / CELL, 230 / CELL) && !g.solid(Bd, 345 / CELL, 230 / CELL));   // exact to the cell
 		const long calls = g_colMaskCalls;
-		CHECK(calls > 0 && calls < 160 * 120 / 4);                   // far fewer tests than cells in the window
+		CHECK(calls > 0 && calls < 320 * 240 / CELL);                   // far fewer tests than cells in the window
 		x.LumenHandle(); CHECK(g_colMaskCalls == calls);             // read once, not every tick
 		r.winX = 1000; r.winY = 800; g_maskL = 1000; g_maskT = 800; g_maskR = 1640; g_maskB = 1280;
 		x.LumenHandle();                                              // scrolled there: that part is read now
-		CHECK(g.solid(Bd, 1220 / 4, 930 / 4));
+		CHECK(g.solid(Bd, 1220 / CELL, 930 / CELL));
 		CHECK(g_colMaskOutside == 0);                                // never asked where Fusion has no mask
 		r.winX = r.winY = 0; g_maskL = 0; g_maskT = 0; g_maskR = 640; g_maskB = 480;
 		x.SetBackdropShadows(1, 1, 0, 0); x.LumenHandle();           // Fusion layer 1 only, no platforms
-		CHECK(g.solid(Bd, 320 / 4, 230 / 4) && !g.solid(Bd, 510 / 4, 120 / 4) && !g.solid(Bd, 110 / 4, 320 / 4));
+		CHECK(g.solid(Bd, 320 / CELL, 230 / CELL) && !g.solid(Bd, 510 / CELL, 120 / CELL) && !g.solid(Bd, 110 / CELL, 320 / CELL));
 		x.SetBackdropShadows(1, 3, 0, 1); x.LumenHandle();           // Fusion layer 3 (index 2)
-		CHECK(!g.solid(Bd, 320 / 4, 230 / 4) && g.solid(Bd, 110 / 4, 320 / 4));
+		CHECK(!g.solid(Bd, 320 / CELL, 230 / CELL) && g.solid(Bd, 110 / CELL, 320 / CELL));
 		x.SetBackdropShadows(1, 0, 2, 1); x.LumenHandle();           // they block only the lights of shadow layer 2...
-		CHECK(g.solid(Bd, 320 / 4, 230 / 4) && x.lx->engine.darknessAtWorld(400, 230) < 255);   // ...and light 1 is on layer 1
+		CHECK(g.solid(Bd, 320 / CELL, 230 / CELL) && x.lx->engine.darknessAtWorld(400, 230) < 255);   // ...and light 1 is on layer 1
 		x.SetBackdropShadows(0, 0, 0, 1); x.LumenHandle();
 		CHECK(!g.hasLayer(Bd) && std::wcsstr(x.DebugInfo(), L"backdrops off") != nullptr);
 		x.SetBackdropShadows(1, 0, 0, 1); x.LumenHandle();
 		CHECK(x.lx->engine.darknessAtWorld(400, 230) == 255);
 		g_backdrops.push_back({ 400, 380, 440, 420, 0, 0 }); x.LumenHandle();   // a backdrop added at run time...
-		CHECK(!g.solid(Bd, 420 / 4, 400 / 4));
+		CHECK(!g.solid(Bd, 420 / CELL, 400 / CELL));
 		x.RescanBackdrops(); x.LumenHandle();                         // ...is found after Read backdrops again
-		CHECK(g.solid(Bd, 420 / 4, 400 / 4));
+		CHECK(g.solid(Bd, 420 / CELL, 400 / CELL));
 		fr.hdr.Flags = LEF_TOTALCOLMASK; g_maskR = 2000; g_maskB = 1500;   // Total collision mask: the whole frame is read
 		x.RescanBackdrops();
 		x.lx->backdropBudget = 200;                                   // spread over several ticks
 		x.LumenHandle();
 		CHECK(!x.lx->scanner.idle());
 		for (int i = 0; i < 400 && !x.lx->scanner.idle(); ++i) x.LumenHandle();
-		CHECK(x.lx->scanner.idle() && g.solid(Bd, 1220 / 4, 930 / 4) && g_colMaskOutside == 0);
+		CHECK(x.lx->scanner.idle() && g.solid(Bd, 1220 / CELL, 930 / CELL) && g_colMaskOutside == 0);
 		CHECK(std::wcsstr(x.DebugInfo(), L"backdrops on (ok, TRUE = obstacle (detected))") != nullptr);
 		fr.hdr.Width = 2400; x.LumenHandle();                        // frame resized: grid cleared, backdrops read again
 		for (int i = 0; i < 400 && !x.lx->scanner.idle(); ++i) x.LumenHandle();
-		CHECK(g.solid(Bd, 320 / 4, 230 / 4));
+		CHECK(g.solid(Bd, 320 / CELL, 230 / CELL));
 		fr.hdr.Flags = 0;
 		r.rh4.rh4ColMaskTestRect = nullptr; x.RescanBackdrops(); x.LumenHandle();   // no routine: no crash, a status instead
 		CHECK(std::wcsstr(x.DebugInfo(), L"no mask test routine") != nullptr);
 		// Fusion answering TRUE for FREE space (what the first real run showed): detected, and the same cells come out
 		r.rh4.rh4ColMaskTestRect = &mockColMask; fr.hdr.Width = 2000; g_maskR = 640; g_maskB = 480; x.lx->backdropBudget = 20000;
 		g_colMaskFree = true; x.RescanBackdrops(); x.LumenHandle();
-		CHECK(g.solid(Bd, 320 / 4, 230 / 4) && !g.solid(Bd, 345 / 4, 230 / 4) && !g.solid(Bd, 260 / 4, 230 / 4) && !g.solid(Bd, 20 / 4, 20 / 4));
-		CHECK(x.lx->scanner.cellsFound() < 1000);                     // never "everything is solid"
+		CHECK(g.solid(Bd, 320 / CELL, 230 / CELL) && !g.solid(Bd, 345 / CELL, 230 / CELL) && !g.solid(Bd, 260 / CELL, 230 / CELL) && !g.solid(Bd, 20 / CELL, 20 / CELL));
+		CHECK(x.lx->scanner.cellsFound() < 3000);                     // never "everything is solid"
 		CHECK(std::wcsstr(x.DebugInfo(), L"TRUE = free (detected)") != nullptr);
 		const long cellsFree = x.lx->scanner.cellsFound();
 		g_colMaskFree = false; x.RescanBackdrops(); x.LumenHandle();
@@ -588,7 +592,7 @@ int main() {
 		Frame huge; huge.hdr.Width = 20000; huge.hdr.Height = 20000;
 		RunHeader rs, rh2; rs.rhFrame = &small; rh2.rhFrame = &huge; EDITDATA es, eh; RunObject os, oh;
 		Extension xs(&rs, &os, &es), xh(&rh2, &oh, &eh);
-		CHECK(xs.lx->engine.grid().cell() == 4 && xh.lx->engine.grid().cell() == 10);
+		CHECK(xs.lx->engine.grid().cell() == 2 && xh.lx->engine.grid().cell() == 10);
 		CHECK((size_t)xh.lx->engine.grid().cellsWide() * xh.lx->engine.grid().cellsHigh() <= 4100000);
 		small.hdr.Width = 20000; small.hdr.Height = 20000; xs.LumenHandle();         // the frame is resized at run time
 		CHECK(xs.lx->engine.grid().cell() == 10);

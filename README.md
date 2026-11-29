@@ -49,8 +49,8 @@ PNG takes about 1.2 ms (was 5 ms).
 
 ## What is verified and what is not
 
-Verified here: the core (189 checks), the extension layer against a mock that enforces the real SDK's rules for
-`Point`, `Rect`, `SetPixel` and `CopySection` and mirrors the image-bank, `sMask` and collision-mask-test declarations (190 checks), that the generated declarations match the C++ signatures,
+Verified here: the core (197 checks), the extension layer against a mock that enforces the real SDK's rules for
+`Point`, `Rect`, `SetPixel` and `CopySection` and mirrors the image-bank, `sMask` and collision-mask-test declarations (195 checks), that the generated declarations match the C++ signatures,
 and the assembly script against the real template's `Extension.hpp/.cpp`, `Edittime.cpp` and `DarkExt.json`.
 Verified by a real CI build and a first run in Fusion: assembly, compile, link, `DarkEdifPreBuildTool`, loading in Fusion.
 
@@ -69,8 +69,9 @@ Not verified:
    0 = obstacle / 1 = platform are from the Fusion SDK documentation. Without "Total collision mask" only what has been
    in the window is read.
 4. Shadow shapes lock the bank image with `LockImageSurface`, copy it into a memory surface (alpha copied with
-   `BLTF_COPYALPHA`, or the transparent colour set) and decode Fusion's `CreateMask` output of that copy (bit order
-   assumed: leftmost pixel = high bit of a little-endian 16-bit word). In Direct3D 11 the bank image is a texture and
+   `BLTF_COPYALPHA`, or the transparent colour set) and decode Fusion's `CreateMask` output of that copy. The bit order is measured at
+   first use from a 32x2 probe surface with two known dots (the first guess, high bit of a little-endian 16-bit word,
+   split shapes into strips in Fusion). In Direct3D 11 the bank image is a texture and
    its own `CreateMask` gave a near-empty mask (first Fusion run).
    DarkEdif's own `CreateFromImageBankID` + `GetCollisionMask` is not used: it loses the alpha (its copy starts with
    an opaque alpha plane and is blitted without copy-alpha) and its `CollisionMask::get_width/get_height` return the

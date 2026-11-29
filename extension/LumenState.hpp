@@ -40,8 +40,11 @@ struct LumenState {
 	int shapeMode = 1;                 // 1 = silhouette from the object's image, 0 = bounding box
 	int shapeState = 0;                // 0 not used yet, 1 in use (awaiting confirmation), 2 confirmed, 3 disabled after a crash
 	bool shapeExtracted = false;       // at least one image mask has been read
-	bool maskLsbFirst = false;         // layout of Fusion's 1-bit collision masks: false = leftmost pixel is the high bit
+	int maskLayout = 2;                // bit layout of Fusion's 1-bit collision masks (lumen::MASK_*), measured at first use
 	bool maskInvert = false;           // true = a set bit means transparent
+	int maskLayoutSetting = 0;         // DebugShadowMask: 0 = measure, 1-3 = forced
+	bool maskCalibrated = false;
+	std::string maskLayoutNote = "not measured yet";
 	int shapeVersion = 0;              // bumped when the layout options change, so casters are stamped again
 	int shapeMasks = 0;                // number of distinct image masks built
 	int shapeSource = 0;               // 0 = memory copy + collision mask, 1 = memory copy + alpha plane, 2 = bank image's own mask

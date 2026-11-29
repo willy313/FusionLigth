@@ -57,10 +57,12 @@ struct RunHeader {
 // Behaviour copied from the first Fusion run: a bank image that is a texture (Direct3D modes) gives a near-empty collision
 // mask from its own CreateMask; a memory surface gives the right one.
 using COLORREF = std::uint32_t;
+#define RGB(r, g, b) ((COLORREF)(((std::uint32_t)(r)) | ((std::uint32_t)(g) << 8) | ((std::uint32_t)(b) << 16)))
 struct MockBankImage { std::vector<std::string> rows; bool alpha = true; int type = 0; COLORREF transparent = 0xFF00FF; };
 extern std::map<int, MockBankImage> g_bank;
 extern int g_bankLocks, g_bankOpen, g_alphaOpen, g_maskCalls, g_copies;
-extern bool g_maskLsbFirst, g_maskInverted;                    // how the mock "Fusion" lays out its 1-bit masks
+extern int g_maskLayout;                 // how the mock "Fusion" lays out its 1-bit masks (lumen::MASK_*; real Fusion: unknown)
+extern bool g_maskInverted;
 enum class LockImageSurfaceMode : int { ReadBlitOnly, AllReadAccess, HWACompatible };
 enum class SurfaceType : int { Memory, Memory_DeviceContext, Memory_PermanentDeviceContext, DirectDraw_SystemMemory, HWA_Screen,
 	HWA_RenderTargetTexture, HWA_UnmanagedTexture, HWA_ManagedTexture };
@@ -85,6 +87,8 @@ public:
 	void Create(int w, int h, cSurface* proto) { rows.assign(h, std::string(w, 'X')); type = proto ? proto->type : 0; valid = proto != nullptr; pixelKey = 0; }
 	void CreateAlpha() { hasAlphaPlane = true; alphaFromImage = false; }    // "a completely transparent alpha channel"
 	void SetTransparentColor(COLORREF c) { transparent = c; }
+	BOOL Fill(COLORREF c) { for (auto& r : rows) r.assign(r.size(), '.'); pixelKey = c; return TRUE; }   // '.' pixels have colour pixelKey
+	void SetPixel(int x, int y, COLORREF c) { rows[y][x] = c == pixelKey ? '.' : 'X'; }
 	COLORREF GetTransparentColor() { return transparent; }
 	BOOL Blit(cSurface& d, int, int, BlitMode, BlitOp, long, ULONG flags) const {
 		++g_copies;
@@ -120,9 +124,10 @@ public:
 				bool set = texture ? (x == 0 && y == 0) : opaqueAt(x, y);   // a texture's own mask: almost empty
 				if (g_maskInverted) set = !set;
 				if (!set) continue;
-				const unsigned bit = g_maskLsbFirst ? (1u << (x & 15)) : (0x8000u >> (x & 15));   // in a little-endian 16-bit word
-				bits[(size_t)y * wb + (x >> 4) * 2] |= (std::uint8_t)(bit & 0xFF);
-				bits[(size_t)y * wb + (x >> 4) * 2 + 1] |= (std::uint8_t)(bit >> 8);
+				std::uint8_t* row = bits + (size_t)y * wb;
+				if (g_maskLayout == 1) row[x >> 3] |= (std::uint8_t)(1u << (x & 7));               // low bit first
+				else if (g_maskLayout == 2) row[x >> 3] |= (std::uint8_t)(0x80u >> (x & 7));       // high bit of each byte
+				else { const unsigned bit = 0x8000u >> (x & 15); row[(x >> 4) * 2] |= (std::uint8_t)(bit & 0xFF); row[(x >> 4) * 2 + 1] |= (std::uint8_t)(bit >> 8); }
 			}
 		return size;
 	}

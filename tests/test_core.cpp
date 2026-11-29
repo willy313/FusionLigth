@@ -520,18 +520,39 @@ static void test_mask_decoders() {
 		bits[(size_t)y * stride + (x >> 4) * 2 + 1] |= (std::uint8_t)(bit >> 8);
 	};
 	setBit(0, 0, false); setBit(17, 1, false);
-	auto b = maskFromBits(bits.data(), bits.size(), bw, bh, stride);
+	auto b = maskFromBits(bits.data(), bits.size(), bw, bh, stride, MASK_WORD_MSB);
 	CHECK(b && b->at(0, 0) && b->at(17, 1) && !b->at(1, 0) && !b->at(15, 0) && !b->at(16, 1));
-	auto bl = maskFromBits(bits.data(), bits.size(), bw, bh, stride, true);   // read with the other bit order: mirrored per word
+	auto bl = maskFromBits(bits.data(), bits.size(), bw, bh, stride, MASK_LSB);   // read with another bit order: mirrored per word
 	CHECK(bl && bl->at(15, 0) && !bl->at(0, 0));
-	auto bi = maskFromBits(bits.data(), bits.size(), bw, bh, stride, false, true);
+	auto bi = maskFromBits(bits.data(), bits.size(), bw, bh, stride, MASK_WORD_MSB, true);
 	CHECK(bi && !bi->at(0, 0) && bi->at(1, 0));
-	CHECK(!maskFromBits(bits.data(), bits.size() - 1, bw, bh, stride));      // data shorter than stride x height: refused
-	CHECK(!maskFromBits(bits.data(), bits.size(), bw, bh, 2));               // stride too small for the width
+	CHECK(!maskFromBits(bits.data(), bits.size() - 1, bw, bh, stride, MASK_WORD_MSB));      // data shorter than stride x height: refused
+	CHECK(!maskFromBits(bits.data(), bits.size(), bw, bh, 2, MASK_WORD_MSB));               // stride too small for the width
 	// byte-packed rows (stride between w/8 and 2 words): leftmost pixel is the high bit of its byte
 	std::vector<std::uint8_t> bytes = { 0x80, 0x00, 0x01, 0x00, 0x00, 0x00 };   // 3 bytes per row: (0,0) and (23,0)
 	auto bb = maskFromBits(bytes.data(), bytes.size(), 24, 2, 3);
 	CHECK(bb && bb->at(0, 0) && bb->at(23, 0) && !bb->at(7, 0));
+	// the same 16-bit-word mask read as byte-high-bit-first: the pixels land 8 places away (what split shapes in Fusion)
+	auto wrong = maskFromBits(bits.data(), bits.size(), bw, bh, stride, MASK_BYTE_MSB);
+	CHECK(wrong && !wrong->at(0, 0) && wrong->at(8, 0));
+	// layout detection from a known picture: dots at (3,0) and (20,1) on a 32 x 2 image
+	const std::vector<std::pair<int, int>> dots = { { 3, 0 }, { 20, 1 } };
+	for (int layout : { MASK_WORD_MSB, MASK_LSB, MASK_BYTE_MSB })
+		for (int inv = 0; inv < 2; ++inv) {
+			std::vector<std::uint8_t> d(8, inv ? 0xFF : 0);
+			for (auto& p : dots) {
+				std::uint8_t* row = &d[(size_t)p.second * 4];
+				unsigned byte, bit;
+				if (layout == MASK_LSB) { byte = p.first >> 3; bit = 1u << (p.first & 7); }
+				else if (layout == MASK_BYTE_MSB) { byte = p.first >> 3; bit = 0x80u >> (p.first & 7); }
+				else { const unsigned wb = 0x8000u >> (p.first & 15); byte = (p.first >> 4) * 2 + (wb > 0xFF ? 1 : 0); bit = wb > 0xFF ? wb >> 8 : wb; }
+				row[byte] ^= (std::uint8_t)bit;
+			}
+			bool gotInv = !inv;
+			CHECK(detectMaskLayout(d.data(), d.size(), 32, 2, 4, dots, &gotInv) == layout && gotInv == (inv != 0));
+		}
+	std::vector<std::uint8_t> junk(8, 0x5A); bool ji;
+	CHECK(detectMaskLayout(junk.data(), junk.size(), 32, 2, 4, dots, &ji) == -1);
 }
 
 int main() {
