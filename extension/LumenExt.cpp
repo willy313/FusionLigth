@@ -123,8 +123,10 @@ static int chooseMethod(unsigned excluded = 0) {
 	// The GPU method (Direct3D 11 shader) comes first, then direct.
 	static const int order[M_COUNT] = { M_GPU, M_DIRECT, M_PNG, M_RECTS, M_ALPHA_LOCK, M_ALPHA_SURFACE };
 	int pick = -1;
-	for (int i = 0; i < M_COUNT && pick < 0; ++i) if (ok[order[i]] && !(excluded & (1u << order[i]))) pick = order[i];       // a confirmed method wins
-	for (int i = 0; i < M_COUNT && pick < 0; ++i) if (!tried[order[i]] && !(excluded & (1u << order[i]))) pick = order[i];   // else the first not tried yet
+	// The first method in order that is confirmed or not tried yet: a method that only failed cleanly in another display mode
+	// (the GPU method in a Standard-mode run) gets its turn again before a slower confirmed one.
+	for (int i = 0; i < M_COUNT && pick < 0; ++i)
+		if ((ok[order[i]] || !tried[order[i]]) && !(excluded & (1u << order[i]))) pick = order[i];
 	if (pick < 0) pick = M_RECTS;                                                           // everything died: most conservative
 	if (pick != M_GPU && tried[M_GPU] && !ok[M_GPU])
 		g_gpuHistory = gpuFailed.empty() ? "skipped: an earlier run stopped while using it (see Lumen-debug-previous.log)"
@@ -1563,7 +1565,7 @@ void Extension::SetTextureFormat(int p0) {
 void Extension::SetMaxTextureUpdates(int p0) { lx->maxUploadsPerSec = (std::max)(0, p0); }
 
 void Extension::DebugStandardDrawing(int p0) {
-	lx->softDrawing = p0 == 0;
+	lx->softDrawing = p0 == 1;
 	if (!lx->softDrawing && lx->softActive) { lx->softActive = false; lx->maskDirty = true; lx->forceRedraw = true; }
 	if (lx->gfx) lx->gfx->soft.reset();
 }
@@ -1629,7 +1631,7 @@ const TCHAR* Extension::DebugInfo() {
 		S.backdropObstacles ? "on" : "off", S.backdropStatus.c_str(), S.bdMeaningNote.c_str(), S.scanner.tilesDone(), S.scanner.tilesQueued(),
 		S.scanner.cellsFound(), S.scanner.tests(), S.handles, S.draws, S.drawsLastFrame, S.frameSurfaceChanges,
 		S.softwareDisplay ? "standard" : "direct3d", S.redisplays, S.alwaysRedisplay ? ", every frame" : ", only on changes", S.zoneDraws, S.clipFull.c_str(), S.clipZone.c_str(), S.drawMs, S.frameTrace.c_str(),
-		!S.softDrawing ? "fusion (set)" : S.softActive ? "lumen" : "fusion", G ? G->softNote.c_str() : "-", S.softDraws, G ? G->soft.changedPixels() : 0L, G ? G->soft.restoredPixels() : 0L, S.softZones, S.softZonePixels, S.uniformMoves);
+		!S.softDrawing ? "fusion" : S.softActive ? "lumen (experimental)" : "fusion", G ? G->softNote.c_str() : "-", S.softDraws, G ? G->soft.changedPixels() : 0L, G ? G->soft.restoredPixels() : 0L, S.softZones, S.softZonePixels, S.uniformMoves);
 	return text(S, b);
 }
 

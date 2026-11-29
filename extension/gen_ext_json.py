@@ -115,8 +115,8 @@ ACTIONS = [
      [(I, "Most frames to skip (0 = never, 3 = default; higher = smoother frame rate, lights trail more)")], "Performance"),
  Act("DebugGpuPremultiply", "Debug: GPU premultiplied alpha", "Debug: GPU method writes premultiplied colour %0 (1/0)",
      [(I, "Premultiplied (1) or not (0)")], "Light debug"),
- Act("DebugStandardDrawing", "Debug: Standard mode drawing", "Debug: Standard display mode drawing %0 (0 = Lumen blends into the frame, 1 = Fusion blits with a full redraw every frame)",
-     [(I, "0 = Lumen blends into the frame (fast), 1 = Fusion blit with a full redraw every frame")], "Light debug"),
+ Act("DebugStandardDrawing", "Debug: Standard mode drawing", "Debug: Standard display mode drawing %0 (0 = Fusion blits with a full redraw every frame, 1 = experimental: Lumen blends into the frame)",
+     [(I, "0 = Fusion blit with a full redraw every frame (default), 1 = experimental: Lumen blends into the frame (faster, shows glitches)")], "Light debug"),
 ]
 
 # The action menu, in the order it appears in Fusion. Names are action functions; "---" is a separator line, which

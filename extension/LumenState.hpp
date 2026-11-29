@@ -83,8 +83,8 @@ struct LumenState {
 	bool softwareDisplay = false;    // Standard display mode (no Direct3D): Fusion keeps the old picture, so Lumen asks for full redraws
 	long redisplays = 0;
 	bool redisplayAsked = false;     // this frame's Handle asked for a full redraw
-	bool alwaysRedisplay = false;    // Fusion drew Lumen on a frame without one: redraw every frame
-	bool softDrawing = true;         // Standard mode: Lumen blends into the frame itself (Debug: Standard mode drawing)
+	bool alwaysRedisplay = true;     // redraw every frame (Fusion draws Lumen on every frame in Standard mode, measured)
+	bool softDrawing = false;        // Standard mode: Lumen blends into the frame itself (experimental, Debug: Standard mode drawing 1)
 	bool softActive = false;         // ...and that works
 	long softDraws = 0;
 	int softZones = 0; long softZonePixels = 0;   // screen zones added by the last soft draw
