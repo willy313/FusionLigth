@@ -17,6 +17,11 @@ namespace DarkEdif { std::vector<Blit> g_blits; int g_negViolations = 0; bool g_
 	bool g_failPngLoad = false; const Surface* g_lastBlitSource = nullptr; }
 std::map<int, MockBankImage> g_bank; int g_bankLocks = 0, g_bankOpen = 0, g_alphaOpen = 0, g_maskCalls = 0, g_copies = 0;
 int g_maskLayout = 2; bool g_maskInverted = false;
+static const std::map<std::string, std::wstring> kDefaultProps = {
+	{ "Ambient brightness (%)", L"0" }, { "Ambient color", L"0" }, { "Backdrops cast shadows", L"1" },
+	{ "Shadow shape", L"Follow image transparency" }, { "Lightmap pixel size", L"2 (balanced)" }, { "Texture tile size", L"128" }, { "Colored lights", L"1" } };
+std::map<std::string, std::wstring> g_props = kDefaultProps;
+int g_unknownProps = 0;
 using DarkEdif::g_blits;
 using DarkEdif::BlitOperation;
 using DarkEdif::BlitOptions;
@@ -565,6 +570,81 @@ int main() {
 		CHECK(x.lx->uploads > up3 && !x.lx->maskDirty);
 		x.SetMaxTextureUpdates(0);
 		CHECK(std::wcsstr(x.DebugInfo(), L"format rgba") != nullptr);
+		setenv("TMPDIR", dir1.c_str(), 1);
+	}
+	// ---- editor properties, colour and the new shadow actions
+	{
+		const std::string dirQ = makeDir("lumen_props"); setenv("TMPDIR", dirQ.c_str(), 1);
+		g_props = kDefaultProps;
+		g_props["Ambient brightness (%)"] = L"25"; g_props["Ambient color"] = std::to_wstring(0x804020);   // COLORREF: B=0x80 G=0x40 R=0x20
+		g_props["Shadow shape"] = L"Bounding box"; g_props["Lightmap pixel size"] = L"4 (fast)"; g_props["Texture tile size"] = L"One texture";
+		g_props["Backdrops cast shadows"] = L"0";
+		Frame fr; RunHeader r; r.rhFrame = &fr; EDITDATA edq; RunObject so;
+		const int unknown0 = g_unknownProps;
+		Extension x(&r, &so, &edq);
+		CHECK(g_unknownProps == unknown0);                                // every name read exists
+		CHECK(std::fabs(x.Ambient() - 0.25f) < 1e-6f && x.lx->engine.ambientColor() == 0x204080 && x.AmbientColor() == 0x804020);
+		CHECK(x.lx->shapeMode == 0 && x.lx->engine.settings().divisor == 4 && x.lx->tileSize == 0 && x.lx->engine.settings().align == 1);
+		CHECK(!x.lx->backdropObstacles && x.lx->engine.tintEnabled());
+		g_props["Colored lights"] = L"0";
+		{ Extension x3(&r, &so, &edq); CHECK(!x3.lx->engine.tintEnabled()); }
+		g_props["Colored lights"] = L"1";
+		g_props["Texture tile size"] = L"64"; g_props["Shadow shape"] = L"Follow image transparency"; g_props["Lightmap pixel size"] = L"8 (fastest)";
+		Extension x2(&r, &so, &edq);
+		CHECK(x2.lx->tileSize == 64 && x2.lx->shapeMode == 1 && x2.lx->engine.settings().divisor == 8);
+		g_props = kDefaultProps;
+
+		// colour: the texture carries the darkness colour and the light's tint
+		x.SetRenderOptions(3, 16, 0, -1, -1, -1);
+		x.SetAmbient(0.0f); x.SetAmbientColor(0, 0, 80);
+		x.CreateLight(1, 300, 200, 120, 1.0f, 1);
+		x.SetLightColor(1, 255, 0, 0);
+		CHECK(x.LightColor(1) == 0x0000FF);                              // Fusion colour value of red
+		x.SetLightColor(77, 1, 2, 3); CHECK(std::wcsstr(x.LastError(), L"no such light") != nullptr);
+		x.LumenHandle(); g_blits.clear(); x.LumenDisplay();
+		CHECK(x.lx->engine.colorInUse() && std::wcsstr(x.DebugInfo(), L"color on") != nullptr);
+		{
+			const DarkEdif::Surface* tex = DarkEdif::g_lastBlitSource;
+			const auto& px = x.lx->engine.pixels(); const int mw = x.lx->engine.mapWidth();
+			bool same = tex && tex->w == (size_t)mw;
+			for (int yy = 0; same && yy < x.lx->engine.mapHeight(); ++yy)
+				for (int xx = 0; xx < mw; ++xx) {
+					const std::uint32_t v = px[(size_t)yy * mw + xx];
+					if (tex->alphaPlane[(size_t)yy * tex->alphaPitch + xx] != (v >> 24) || tex->pix[(size_t)yy * mw + xx] != (v & 0xFFFFFF)) { same = false; break; }
+				}
+			CHECK(same);                                                   // colour and coverage survive encode + decode
+			const int d = x.lx->engine.settings().divisor;
+			const std::uint32_t far = px[0], mid = px[(size_t)(200 / d - x.lx->engine.originPxY() / d) * mw + (301 / d - x.lx->engine.originPxX() / d)];
+			CHECK((far & 0xFFFFFF) == 0x000050 && (far >> 24) == 255);       // darkness in the ambient colour
+			CHECK(((mid >> 16) & 0xFF) > 200 && (mid >> 24) > 60);           // red tint at the light
+		}
+		x.SetTextureFormat(2); x.LumenHandle(); x.LumenDisplay();       // palette cannot carry colour: RGBA with colour is used
+		CHECK(DarkEdif::g_lastBlitSource->pix[0] == 0x000050);
+		x.SetTextureFormat(0);
+		x.SetColoredLights(0); x.LumenHandle(); x.LumenDisplay();
+		CHECK(std::wcsstr(x.DebugInfo(), L"color on (ambient only, colored lights off)") != nullptr && (x.lx->engine.pixels()[0] & 0xFFFFFF) == 0x000050);
+		x.SetColoredLights(1);
+		x.SetLightColor(1, 255, 255, 255); x.SetAmbientColor(0, 0, 0); x.LumenHandle(); x.LumenDisplay();
+		CHECK(!x.lx->engine.colorInUse() && std::wcsstr(x.DebugInfo(), L"color off") != nullptr);
+
+		// shadow rectangles: removed by exact values; all at once; all object shadows at once
+		const auto& g = x.lx->engine.grid();
+		x.AddObstacleRect(1, 360, 150, 20, 100); x.AddObstacleRect(2, 360, 150, 20, 100);
+		x.RemoveObstacleRect(1, 360, 150, 20, 99);
+		CHECK(std::wcsstr(x.LastError(), L"no rectangle with exactly") != nullptr && x.lx->engine.obstacleCount() == 2);
+		x.RemoveObstacleRect(1, 360, 150, 20, 100);
+		CHECK(x.lx->engine.obstacleCount() == 1 && !g.solid(0, 370 / CELL, 200 / CELL) && g.solid(1, 370 / CELL, 200 / CELL));
+		x.ClearAllObstacles(); CHECK(x.lx->engine.obstacleCount() == 0 && !g.solid(1, 370 / CELL, 200 / CELL));
+		RunObject a = makeObj(0x30001, 300, 300, 20, 20, 10, 10), b = makeObj(0x30002, 340, 300, 20, 20, 10, 10);
+		x.Runtime.objects[a.fixed] = &a; x.Runtime.objects[b.fixed] = &b;
+		x.AddShadowCasterObject(&a, 1); x.AddShadowCasterObject(&b, 1); x.LumenHandle();
+		CHECK(x.lx->engine.casterCount() == 2 && g.solid(0, 300 / CELL, 300 / CELL));
+		x.RemoveAllShadowCasterObjects(); x.LumenHandle();
+		CHECK(x.lx->engine.casterCount() == 0 && !g.solid(0, 300 / CELL, 300 / CELL) && !g.solid(0, 340 / CELL, 300 / CELL));
+		// simple backdrop switch keeps the other backdrop options
+		x.SetBackdropShadows(1, 2, 3, 0);
+		x.SetBackdropShadowsOn(0); CHECK(!x.lx->backdropObstacles && std::wcsstr(x.DebugInfo(), L"backdrops off") != nullptr);
+		x.SetBackdropShadowsOn(1); CHECK(x.lx->backdropObstacles && x.lx->backdropFusionLayer == 1 && !x.lx->backdropPlatforms && x.lx->engine.backdropTarget() == 2);
 		setenv("TMPDIR", dir1.c_str(), 1);
 	}
 	// ---- review fixes

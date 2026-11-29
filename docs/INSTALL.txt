@@ -16,25 +16,34 @@ How it works in one minute
 --------------------------
 * Put ONE Lumen object in the frame, on a layer ABOVE what you want darkened. It sizes itself to the
   window and follows the camera; its editor size does not matter. Objects on layers above it stay bright (HUD).
-* Everything is dark until you add light: "Set ambient light level" raises the base brightness.
-* Lights are made with "Create or update light". Give each light an ID (or -1 to get one automatically
-  and read it with LastCreatedLightID). Creating a light with an existing ID updates it.
-* Shadows: a light is only blocked by obstacles on its own "shadow layer" (a Fusion layer number).
-    - "Make object cast shadows": choose any object (active objects, quick backdrops that appear in the
-      event editor). Fusion runs the action once for every instance. It follows the object when it moves.
-    - Backdrops: with the "Backdrop obstacles" property ticked (default), every backdrop whose obstacle type is
-      Obstacle or Platform casts shadows for all lights. "Set backdrop shadows" narrows that down.
-    - "Add obstacle rectangle": a fixed rectangle in frame pixels.
-* "Create light on object" makes a light that follows an object and disappears with it. It runs once for every
-  instance of the object you pick, so give it -1 as the light ID.
+* The Properties pane sets the starting values; the actions change them while the game runs.
+    Ambient light:  Ambient brightness (%) 0-100, Ambient color (the colour of the darkness)
+    Shadows:        Backdrops cast shadows, Shadow shape (follow image transparency / bounding box)
+    Performance:    Lightmap pixel size, Texture tile size, Colored lights
+  Lumen objects placed with an older build may show a property error once: delete the Lumen object and insert
+  it again (that also deletes its events, so try it on a copy of the project first).
+* Lights: "Create light at position" (an ID, or -1 to get one automatically, read with LastCreatedLightID).
+  Creating a light with an existing ID updates it. "Create light at object" follows an object and disappears with it;
+  it runs once for every instance, so give it -1 as the light ID.
+* Colour: "Set light color" (R, G, B 0-255) tints what the light lights; white means no tint. The overlay can only blend
+  colour over the scene, so a red light tints its area red (about half strength at the centre) rather than adding red
+  light. "Set ambient color" colours the darkness. Coloured lights make updating the lighting several times more
+  expensive while they change (ambient colour is free); the "Colored lights" property or "Set colored lights on/off"
+  switches them off (lights then shine white).
+* Shadows: a light is only blocked by obstacles on its own "shadow layer" (a number you choose).
+    - "Add shadow at active object": any object in the event editor; runs once per instance and follows it.
+    - Backdrops: with "Backdrops cast shadows" ticked (default), every backdrop whose obstacle type is Obstacle or
+      Platform casts shadows for all lights. "Backdrop shadow options" narrows that down.
+    - "Add shadow at custom rectangle": a fixed rectangle in frame pixels. "Remove shadow at custom rectangle" removes
+      the one added with exactly the same layer, position and size.
 
 First test (about two minutes)
 ------------------------------
 1. Set Display mode to Direct3D 11 (Application properties, Runtime options).
 2. Insert a Lumen object. Insert two active objects (for example squares) as walls.
 3. Events:
-     Start of frame:  Lumen: Set ambient light level to 0
-                      Lumen: Make <your wall object> cast shadows on shadow layer 1
+     Start of frame:  Lumen: Set ambient brightness to 0
+                      Lumen: Make <your wall object> cast shadows on shadow layer 1   (Add shadow at active object)
                       Lumen: Create or update light 1 at X=320, Y=240 (radius 250, brightness 1, shadow layer 1)
      Always:          Lumen: Move light 1 to X=XMouse, Y=YMouse
 4. Run. Expect darkness with a smooth circle of light following the mouse, and a shadow behind each wall.
@@ -111,7 +120,7 @@ Speed
   * "Debug: texture format" 1 (grey + alpha) or 2 (palette) makes the PNG files 2 or 4 times smaller. They are standard
     PNG formats, but not yet confirmed in Fusion: if the darkness looks wrong (solid black, or no smooth edges) go back
     to 0.
-  * The "Pixel size" property (or "Set lightmap pixel size") is the biggest lever: 4 has a quarter of the pixels of 2.
+  * The "Lightmap pixel size" property (or "Set lightmap pixel size") is the biggest lever: 4 has a quarter of the pixels of 2.
 
 If the application crashes without any message
 ----------------------------------------------
@@ -146,7 +155,7 @@ What to report back
  * Does the shadow of an Active object have the object's shape (diamond, circle)? Is it mirrored or inverted?
  * Do backdrops with obstacle type Obstacle cast shadows? The "backdrops ..." part of DebugInfo$( (status, cells found).
  * The "textures ..." part of DebugInfo$( after clicking a few lights, while a light moves, and while scrolling.
- * Try the "Pixel size" property (1, 2, 4) or the action "Set lightmap pixel size". 1 is sharpest; larger values
+ * Try the "Lightmap pixel size" property (1, 2, 4) or the action "Set lightmap pixel size". 1 is sharpest; larger values
    are faster and are smoothed when stretched.
  * If the picture looks wrong (all black, or a tint), try "Debug: render options" with smooth edges 1, copy-alpha 0,
    method 3 first; if it is wrong try transparent 0 / copy-alpha 0, or smooth 0, and say which combination looks right.

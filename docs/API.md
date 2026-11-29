@@ -5,40 +5,27 @@ Object parameters make Fusion run the action once for every selected instance of
 
 ## Actions
 
+In the order of the action menu.
+
 ### Ambient light
-- **Set ambient light level**: Set ambient light level to <Ambient level> (0 = pitch black, 1 = fully lit)
-  - Float: Ambient level (0 to 1)
+- **Set ambient brightness**: Set ambient brightness to <Ambient brightness> (0 = pitch black, 1 = no darkness)
+  - Float: Ambient brightness (0 to 1)
+- **Set ambient color**: Set ambient (darkness) color to R=<Red>, G=<Green>, B=<Blue>
+  - Integer: Red (0 to 255)
+  - Integer: Green (0 to 255)
+  - Integer: Blue (0 to 255)
 
 ### Lights
-- **Create or update light**: Create light <Light ID> at X=<X position>, Y=<Y position> (radius <Radius in pixels>, brightness <Brightness>, shadow layer <Shadow layer>)
+
+#### Lights > Create lights
+- **Create light at position**: Create light <Light ID> at X=<X position>, Y=<Y position> (radius <Radius in pixels>, brightness <Brightness>, shadow layer <Shadow layer>)
   - Integer: Light ID (-1 = pick one automatically)
   - Float: X position
   - Float: Y position
   - Float: Radius in pixels
   - Float: Brightness (0 to 1)
   - Integer: Shadow layer (Fusion layer number)
-- **Delete light**: Delete light <Light ID>
-  - Integer: Light ID
-- **Delete all lights**: Delete all lights
-- **Move light**: Move light <Light ID> to X=<X position>, Y=<Y position>
-  - Integer: Light ID
-  - Float: X position
-  - Float: Y position
-- **Set light radius**: Set radius of light <Light ID> to <Radius in pixels> pixels
-  - Integer: Light ID
-  - Float: Radius in pixels
-- **Set light brightness**: Set brightness of light <Light ID> to <Brightness>
-  - Integer: Light ID
-  - Float: Brightness (0 to 1)
-- **Set light falloff**: Set falloff of light <Light ID> to <Falloff> (1 = linear, 2 = smooth, higher = tighter)
-  - Integer: Light ID
-  - Float: Falloff
-- **Turn light on or off**: Turn light <Light ID> on or off: <On> (1 = on, 0 = off)
-  - Integer: Light ID
-  - Integer: On (1) or off (0)
-
-### Objects
-- **Create light on object**: Create light <Light ID> on <Object to attach the light to> (radius <Radius in pixels>, brightness <Brightness>, shadow layer <Shadow layer>, offset X=<Offset X>, Y=<Offset Y>)
+- **Create light at object**: Create light <Light ID> on <Object to attach the light to> (radius <Radius in pixels>, brightness <Brightness>, shadow layer <Shadow layer>, offset X=<Offset X>, Y=<Offset Y>)
   - Integer: Light ID (-1 = pick one automatically)
   - Object: Object to attach the light to
   - Float: Radius in pixels
@@ -46,7 +33,37 @@ Object parameters make Fusion run the action once for every selected instance of
   - Integer: Shadow layer (Fusion layer number)
   - Float: Offset X
   - Float: Offset Y
-- **Attach existing light to object**: Attach light <Light ID> to <Object to follow> (offset X=<Offset X>, Y=<Offset Y>)
+
+#### Lights > Delete lights
+- **Delete light**: Delete light <Light ID>
+  - Integer: Light ID
+- **Delete all lights**: Delete all lights
+
+#### Lights > Update light
+- **Set light position**: Set position of light <Light ID> to X=<X position>, Y=<Y position>
+  - Integer: Light ID
+  - Float: X position
+  - Float: Y position
+- **Set light brightness**: Set brightness of light <Light ID> to <Brightness>
+  - Integer: Light ID
+  - Float: Brightness (0 to 1)
+- **Set light radius**: Set radius of light <Light ID> to <Radius in pixels> pixels
+  - Integer: Light ID
+  - Float: Radius in pixels
+- **Set light color**: Set color of light <Light ID> to R=<Red>, G=<Green>, B=<Blue> (white = no tint)
+  - Integer: Light ID
+  - Integer: Red (0 to 255)
+  - Integer: Green (0 to 255)
+  - Integer: Blue (0 to 255)
+
+#### Lights > Light settings
+- **Set light fade from center (falloff)**: Set fade from center of light <Light ID> to <Falloff> (1 = even, 2 = smooth, higher = tighter core)
+  - Integer: Light ID
+  - Float: Falloff (1 = even, 2 = smooth, higher = tighter core)
+- **Turn light on or off**: Turn light <Light ID> on or off: <On> (1 = on, 0 = off)
+  - Integer: Light ID
+  - Integer: On (1) or off (0)
+- **Attach light to object**: Attach light <Light ID> to <Object to follow> (offset X=<Offset X>, Y=<Offset Y>)
   - Integer: Light ID
   - Object: Object to follow
   - Float: Offset X
@@ -55,31 +72,59 @@ Object parameters make Fusion run the action once for every selected instance of
   - Integer: Light ID
 
 ### Shadows
-- **Add obstacle rectangle**: Add obstacle on shadow layer <Shadow layer> at X=<X position>, Y=<Y position>, size <Width> x <Height>
+
+#### Shadows > Set shadow casting
+
+##### Shadows > Set shadow casting > Backdrops
+- **Set shadows on backdrops on/off**: Set shadows on backdrops <On> (1 = on, 0 = off)
+  - Integer: On (1) or off (0)
+- **Update shadows on backdrops**: Update shadows on backdrops (after adding or removing backdrops)
+- **Backdrop shadow options (layers, platforms)**: Backdrop shadows <On> (1 = on, 0 = off) from Fusion layer <Fusion layer the backdrops are on> (0 = all) onto shadow layer <Shadow layer whose lights they block> (0 = all), platforms too <Platform backdrops cast shadows too> (1/0)
+  - Integer: On (1) or off (0)
+  - Integer: Fusion layer the backdrops are on (0 = all layers)
+  - Integer: Shadow layer whose lights they block (0 = all shadow layers)
+  - Integer: Platform backdrops cast shadows too (1/0)
+
+##### Shadows > Set shadow casting > Active objects
+- **Add shadow at active object**: Make <Object that casts shadows> cast shadows on shadow layer <Shadow layer>
+  - Object: Object that casts shadows
+  - Integer: Shadow layer (Fusion layer number)
+- **Add shadow at custom rectangle**: Add shadow rectangle on shadow layer <Shadow layer> at X=<X position>, Y=<Y position>, size <Width> x <Height>
   - Integer: Shadow layer (Fusion layer number)
   - Integer: X position
   - Integer: Y position
   - Integer: Width
   - Integer: Height
-- **Clear obstacles on a layer**: Clear all obstacle rectangles on shadow layer <Shadow layer>
-  - Integer: Shadow layer (Fusion layer number)
-- **Make object cast shadows**: Make <Object that casts shadows> cast shadows on shadow layer <Shadow layer>
-  - Object: Object that casts shadows
-  - Integer: Shadow layer (Fusion layer number)
-- **Stop object casting shadows**: Stop <Object> casting shadows
-  - Object: Object
-- **Set shadow shape mode**: Set shadow shape mode to <Mode> (1 = follow the object's transparency, 0 = bounding box)
-  - Integer: Mode (1 = shape, 0 = box)
-- **Set backdrop shadows**: Backdrop shadows <On> (1 = on, 0 = off) from Fusion layer <Fusion layer the backdrops are on> (0 = all) onto shadow layer <Shadow layer whose lights they block> (0 = all), platforms too <Platform backdrops cast shadows too> (1/0)
-  - Integer: On (1) or off (0)
-  - Integer: Fusion layer the backdrops are on (0 = all layers)
-  - Integer: Shadow layer whose lights they block (0 = all shadow layers)
-  - Integer: Platform backdrops cast shadows too (1/0)
-- **Read backdrops again**: Read backdrop obstacles again (after adding or removing backdrops)
 
-### Settings
+#### Shadows > Remove shadow casting
+- **Remove shadow at active object**: Stop <Object> casting shadows
+  - Object: Object
+- **Remove shadow at custom rectangle**: Remove shadow rectangle on shadow layer <Shadow layer> at X=<X position>, Y=<Y position>, size <Width> x <Height>
+  - Integer: Shadow layer (Fusion layer number)
+  - Integer: X position
+  - Integer: Y position
+  - Integer: Width
+  - Integer: Height
+- **Remove shadows at all active objects**: Stop all objects casting shadows
+- **Remove shadows at all custom rectangles**: Remove all shadow rectangles (every shadow layer)
+- **Remove shadows at custom rectangles on a layer**: Remove all shadow rectangles on shadow layer <Shadow layer>
+  - Integer: Shadow layer (Fusion layer number)
+
+#### Shadows > Shadow settings
+- **Set shadow shape**: Set shadow shape to <Shape> (1 = follow the image's transparency, 0 = bounding box)
+  - Integer: Shape (1 = image transparency, 0 = bounding box)
+
+### Performance
 - **Set lightmap pixel size**: Set lightmap pixel size to <Pixel size> (1 = sharpest, 4 = fastest)
   - Integer: Pixel size (1 to 16)
+- **Set texture tile size**: Set texture tile size to <Tile size> lightmap pixels (0 = one texture for the whole lightmap)
+  - Integer: Tile size (0 = one texture, 16 to 1024)
+- **Set colored lights on/off**: Set colored lights <On> (1 = on, 0 = off: lights are white, which is faster)
+  - Integer: On (1) or off (0)
+- **Set maximum lightmap updates per second**: Set maximum lightmap updates to <Updates per second> per second (0 = no limit)
+  - Integer: Updates per second (0 = no limit)
+
+### Light debug
 - **Debug: render options**: Debug: method <Method> (-1 auto, 0-3), shade levels <Shade levels>, invert blend <Invert blend direction>, transparent <Transparent flag of the blit>, copy-alpha <Copy-alpha blit flag>, smooth <Anti-alias> (-1 = default, 0 = off, 1 = on)
   - Integer: Method (-1 = automatic, 0 = alpha lock, 1 = alpha surface, 2 = rectangles, 3 = PNG texture)
   - Integer: Shade levels (4 to 64; rectangles method)
@@ -89,15 +134,11 @@ Object parameters make Fusion run the action once for every selected instance of
   - Integer: Anti-alias (smooth) blit flag (-1 = method default, 0, 1)
 - **Debug: show blend test pattern**: Debug: show blend test pattern <On> (1 = on, 0 = off)
   - Integer: On (1) or off (0)
+- **Debug: texture format**: Debug: texture format <Format> (0 = RGBA, 1 = grey + alpha, 2 = palette)
+  - Integer: Format (0 = RGBA, 1 = grey + alpha, 2 = palette)
 - **Debug: shadow mask bit layout**: Debug: shadow mask bit layout <Layout> (0 = measure, 1 = low bit first, 2 = high bit of 16-bit word, 3 = high bit of byte), invert <Invert> (1/0)
   - Integer: Layout (0 = measure, 1 = low bit first, 2 = high bit of 16-bit word, 3 = high bit of byte)
   - Integer: Invert (1/0, ignored when measuring)
-- **Set texture tile size**: Set texture tile size to <Tile size> lightmap pixels (0 = one texture for the whole lightmap)
-  - Integer: Tile size (0 = one texture, 16 to 1024)
-- **Debug: texture format**: Debug: texture format <Format> (0 = RGBA, 1 = grey + alpha, 2 = palette)
-  - Integer: Format (0 = RGBA, 1 = grey + alpha, 2 = palette)
-- **Set maximum lightmap updates per second**: Set maximum lightmap updates to <Updates per second> per second (0 = no limit)
-  - Integer: Updates per second (0 = no limit)
 - **Debug: shadow shape source**: Debug: read shadow shapes from <Source> (0 = copy + collision mask, 1 = copy + alpha plane, 2 = image bank's own mask)
   - Integer: Source (0 = copy + collision mask, 1 = copy + alpha plane, 2 = image bank's own mask)
 - **Debug: backdrop test meaning**: Debug: Fusion's backdrop test answers TRUE for <Meaning> (0 = detect, 1 = obstacle, 2 = free space)
@@ -116,11 +157,21 @@ Object parameters make Fusion run the action once for every selected instance of
 - **Light Y position**: `LightY(Light ID)` returns Float
 - **Light radius**: `LightRadius(Light ID)` returns Float
 - **Light brightness**: `LightBrightness(Light ID)` returns Float
-- **Ambient light level**: `AmbientLevel()` returns Float
+- **Ambient brightness**: `AmbientLevel()` returns Float
 - **Debug information**: `DebugInfo$()` returns Text
 - **Last error message**: `LastError$()` returns Text
+- **Ambient color (Fusion color value)**: `AmbientColor()` returns Integer
+- **Light color (Fusion color value)**: `LightColor(Light ID)` returns Integer
 
 ## Editor properties
 
-- **Backdrop obstacles**: Backdrops whose obstacle type is Obstacle or Platform cast shadows (read from Fusion's collision mask). See also Set backdrop shadows (default: True)
-- **Pixel size**: Lightmap pixel size in screen pixels (1-8). 1 is sharpest and slowest, 4 is a good fast setting (default: 2)
+- **Ambient light** (group): Light everywhere in the frame, before any light is added
+  - **Ambient brightness (%)** (slider 0 to 100): How bright the frame is with no lights. 0 = pitch black, 100 = no darkness at all (default: 10)
+  - **Ambient color** (colour): Colour of the darkness. Black for plain night, dark blue for moonlight, dark red for a cave or an alarm (default: 0)
+- **Shadows** (group): What casts shadows
+  - **Backdrops cast shadows** (checkbox): Backdrops whose obstacle type is Obstacle or Platform block light (default: True)
+  - **Shadow shape** (list: Follow image transparency, Bounding box): How objects cast shadows: the exact shape of their image, or their rectangle (slightly faster) (default: Follow image transparency)
+- **Performance** (group): Speed against sharpness
+  - **Lightmap pixel size** (list: 1 (sharpest), 2 (balanced), 4 (fast), 8 (fastest)): Resolution of the lighting. Larger is faster and softer; this setting has the biggest effect on speed (default: 2 (balanced))
+  - **Texture tile size** (list: One texture, 64, 128, 256): How the lighting is sent to the graphics card. Tiles re-send only the parts that changed, which helps moving lights and scrolling (default: 128)
+  - **Colored lights** (checkbox): Lights tint what they light in their colour. Off: every light is white, which makes updating the lighting several times cheaper when many coloured lights move (default: True)

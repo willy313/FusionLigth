@@ -107,7 +107,7 @@ Engine::Engine(int frameW, int frameH, const Settings& s) : s_(s), grid_(frameW,
 
 bool Engine::sameShape(const Light& a, const Light& b) {
 	return a.x == b.x && a.y == b.y && a.radius == b.radius && a.brightness == b.brightness &&
-		a.falloff == b.falloff && a.layer == b.layer && a.enabled == b.enabled;
+		a.falloff == b.falloff && a.layer == b.layer && a.enabled == b.enabled && a.color == b.color;
 }
 
 bool Engine::setLight(const Light& l) {
@@ -143,6 +143,7 @@ bool Engine::setRadius(int id, float r) { LUMEN_EDIT(id, n.radius = std::max(1.0
 bool Engine::setBrightness(int id, float b) { LUMEN_EDIT(id, n.brightness = std::max(0.0f, b)) }
 bool Engine::setFalloff(int id, float f) { LUMEN_EDIT(id, n.falloff = std::max(0.1f, f)) }
 bool Engine::setEnabled(int id, bool on) { LUMEN_EDIT(id, n.enabled = on) }
+bool Engine::setColor(int id, uint32_t rgb) { LUMEN_EDIT(id, n.color = rgb & 0xFFFFFF) }
 bool Engine::attach(int id, long obj, float ox, float oy, bool del) {
 	LUMEN_EDIT(id, n.attachedObj = obj; n.offX = ox; n.offY = oy; n.deleteWithObject = del)
 }
@@ -166,6 +167,15 @@ void Engine::updateAttachments(const PosResolver& resolve) {
 void Engine::setAmbient(float a) {
 	a = std::min(1.0f, std::max(0.0f, a));
 	if (a != ambient_) { ambient_ = a; dirty_ = true; }
+}
+
+void Engine::setAmbientColor(uint32_t rgb) {
+	rgb &= 0xFFFFFF;
+	if (rgb != ambientColor_) { ambientColor_ = rgb; dirty_ = true; }
+}
+
+void Engine::setTintEnabled(bool on) {
+	if (on != tintEnabled_) { tintEnabled_ = on; dirty_ = true; }
 }
 
 void Engine::setDivisor(int d) {
@@ -196,14 +206,38 @@ void Engine::setBackdropTarget(int layer) {
 void Engine::resizeFrame(int w, int h, int cell) {
 	if (cell > 0) s_.cell = cell;
 	grid_.reset(w, h, cell);
+	for (auto& r : rects_) grid_.addRect(r.first, r.second);   // user rectangles survive a frame resize
 	for (auto& kv : casters_) { kv.second.has = false; kv.second.usesCells = false; kv.second.cells.clear(); }
 	for (auto& kv : caches_) kv.second.valid = false;
 	dirty_ = true;
 }
 
+void Engine::addObstacle(int layer, const IRect& r) {
+	if (r.empty()) return;
+	grid_.addRect(layer, r);
+	rects_.push_back({ layer, r });
+}
+
+bool Engine::removeObstacle(int layer, const IRect& r) {
+	for (auto it = rects_.begin(); it != rects_.end(); ++it)
+		if (it->first == layer && it->second == r) { grid_.removeRect(layer, r); rects_.erase(it); return true; }
+	return false;
+}
+
+// Rectangles are taken out one by one (the grid counts overlaps), so object shadows on the same layer stay.
 void Engine::clearObstacles(int layer) {
-	grid_.clearLayer(layer);
-	for (auto& kv : casters_) if (kv.second.layer == layer) { kv.second.has = false; kv.second.usesCells = false; kv.second.cells.clear(); }
+	for (auto it = rects_.begin(); it != rects_.end();)
+		if (it->first == layer) { grid_.removeRect(layer, it->second); it = rects_.erase(it); } else ++it;
+}
+
+void Engine::clearAllObstacles() {
+	for (auto& r : rects_) grid_.removeRect(r.first, r.second);
+	rects_.clear();
+}
+
+void Engine::clearCasters() {
+	for (auto& kv : casters_) unstamp(kv.second);
+	casters_.clear();
 }
 
 void Engine::unstamp(Caster& c) {
@@ -431,22 +465,55 @@ bool Engine::render(const View& v) {
 	stats_.lightsVisible = (int)visible.size();
 	if (!dirty_) return false;
 
-	accum_.assign((size_t)gw_ * gh_, 0);
+	// Colour. The overlay can only blend a colour over the scene: result = scene * (1 - a) + C * a. Darkness uses the ambient
+	// colour. A coloured light tints what it lights: on top of the darkness it adds coverage s in the light's colour, where s
+	// is half its contribution scaled by how far the colour is from white (white lights never tint). So a red light at full
+	// strength covers its centre with red at about 50%, fading out with the light.
+	const size_t n = (size_t)gw_ * gh_;
+	bool anyTint = false;
+	if (tintEnabled_) for (const Light* L : visible) if ((L->color & 0xFFFFFF) != 0xFFFFFF) { anyTint = true; break; }
+	accum_.assign(n, 0);
+	if (anyTint) tint_.assign(n * 4, 0);                               // per pixel: weight, r, g, b (together, for the cache)
 	for (const Light* L : visible) {
 		const Cache& c = caches_[L->id];
 		const int x0 = std::max(c.gx0, ox_), x1 = std::min(c.gx0 + c.w, ox_ + gw_);
 		const int y0 = std::max(c.gy0, oy_), y1 = std::min(c.gy0 + c.h, oy_ + gh_);
+		const uint32_t r = (L->color >> 16) & 0xFF, g = (L->color >> 8) & 0xFF, b = L->color & 0xFF;
+		const uint32_t w = 255 - std::min(r, std::min(g, b));          // 0 = white (no tint) .. 255 = fully saturated
 		for (int gy = y0; gy < y1; ++gy) {
+			const size_t o = (size_t)(gy - oy_) * gw_ + (x0 - ox_);
 			const uint8_t* src = &c.data[(size_t)(gy - c.gy0) * c.w + (x0 - c.gx0)];
-			uint32_t* dst = &accum_[(size_t)(gy - oy_) * gw_ + (x0 - ox_)];
-			for (int gx = x0; gx < x1; ++gx) *dst++ += *src++;
+			uint32_t* dst = &accum_[o];
+			if (!anyTint || w == 0) { for (int gx = x0; gx < x1; ++gx) *dst++ += *src++; continue; }
+			uint32_t* t = &tint_[o * 4];
+			for (int gx = x0, k = 0; gx < x1; ++gx, ++k, t += 4) {
+				const uint32_t v = src[k];
+				if (!v) continue;                                          // outside the light's circle or in shadow
+				const uint32_t vw = v * w, q = vw >> 8;                    // contribution x tint weight, up to 65025
+				dst[k] += v;
+				t[0] += vw; t[1] += q * r; t[2] += q * g; t[3] += q * b;
+			}
 		}
 	}
-	out_.resize(accum_.size());
+	out_.resize(n);
 	const uint32_t amb = (uint32_t)(ambient_ * 255.0f + 0.5f);
-	for (size_t i = 0; i < accum_.size(); ++i) {
+	const uint32_t ar = (ambientColor_ >> 16) & 0xFF, ag = (ambientColor_ >> 8) & 0xFF, ab = ambientColor_ & 0xFF;
+	colorUsed_ = anyTint || ambientColor_ != 0;
+	for (size_t i = 0; i < n; ++i) {
 		const uint32_t lit = std::min<uint32_t>(255, amb + accum_[i]);
-		out_[i] = (255 - lit) << 24;
+		const uint32_t a = 255 - lit;
+		if (!anyTint || tint_[i * 4] == 0) { out_[i] = (a << 24) | ambientColor_; continue; }
+		const uint32_t tw = tint_[i * 4];
+		const uint32_t s = std::min<uint32_t>(255 - a, tw / 510);         // half the tinting contribution, in 0..255
+		const uint32_t cov = a + s;
+		if (cov == 0) { out_[i] = 0; continue; }
+		// colour = (a * ambient + s * tint) / cov, tint = tint sums / their weight: one reciprocal each, no integer division
+		const float inv = 1.0f / (float)cov;
+		const float ts = (float)s / (float)((tw >> 8) ? (tw >> 8) : 1);   // the tint sums carry (v * w) >> 8 per light
+		const uint32_t cr = std::min<uint32_t>(255, (uint32_t)(((float)(a * ar) + ts * (float)tint_[i * 4 + 1]) * inv));
+		const uint32_t cg = std::min<uint32_t>(255, (uint32_t)(((float)(a * ag) + ts * (float)tint_[i * 4 + 2]) * inv));
+		const uint32_t cb = std::min<uint32_t>(255, (uint32_t)(((float)(a * ab) + ts * (float)tint_[i * 4 + 3]) * inv));
+		out_[i] = (cov << 24) | (cr << 16) | (cg << 8) | cb;
 	}
 	dirty_ = false;
 	++stats_.composes;

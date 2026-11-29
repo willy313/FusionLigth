@@ -242,7 +242,47 @@ static void test_clear_obstacles_and_resize() {
 	e.render(V);
 	e.resizeFrame(800, 600);
 	e.render(V);
-	CHECK(e.darknessAtWorld(300, 200) < 255);                // obstacles dropped by resize
+	CHECK(e.darknessAtWorld(300, 200) == 255);               // user rectangles survive a frame resize
+	CHECK(e.removeObstacle(0, { 240, 100, 256, 300 }) && !e.removeObstacle(0, { 240, 100, 256, 300 }));   // exact match, once
+	e.render(V); CHECK(e.darknessAtWorld(300, 200) < 255);
+	// overlapping rectangles and object shadows on the same layer: removing one rectangle keeps the rest
+	e.addObstacle(0, { 240, 100, 256, 300 }); e.addObstacle(0, { 240, 100, 256, 300 }); e.addObstacle(1, { 240, 100, 256, 300 });
+	e.addCaster(9, 0); e.updateCastersRects([](long, IRect& r) { r = { 240, 180, 256, 220 }; return true; });
+	CHECK(!e.removeObstacle(0, { 240, 100, 256, 301 }) && e.obstacleCount() == 3);   // not an exact match: nothing removed
+	e.removeObstacle(0, { 240, 100, 256, 300 }); e.render(V);
+	CHECK(e.darknessAtWorld(300, 200) == 255);               // the second copy still blocks
+	e.clearObstacles(0); e.render(V);
+	CHECK(e.obstacleCount() == 1 && e.grid().solid(0, 248 / 8, 200 / 8) && !e.grid().solid(0, 248 / 8, 120 / 8));   // the object shadow stays
+	e.clearAllObstacles(); CHECK(e.obstacleCount() == 0 && !e.grid().solid(1, 248 / 8, 120 / 8));
+	e.clearCasters(); CHECK(e.casterCount() == 0 && !e.grid().solid(0, 248 / 8, 200 / 8));
+}
+
+static void test_colour() {
+	Engine e(400, 400, S());
+	e.setLight(mk(1, 200, 200, 150));
+	e.render(V);
+	CHECK(!e.colorInUse() && (e.pixels()[0] & 0xFFFFFF) == 0);   // white light, black darkness: alpha only
+	auto at = [&](float x, float y) { const int gx = (int)x / 2 - e.originPxX() / 2, gy = (int)y / 2 - e.originPxY() / 2; return e.pixels()[(size_t)gy * e.mapWidth() + gx]; };
+	e.setAmbientColor(0x102040);                            // dark blue night
+	CHECK(e.render(V) && e.colorInUse());
+	CHECK((at(10, 10) & 0xFFFFFF) == 0x102040 && (at(10, 10) >> 24) == 255);
+	CHECK((at(200, 200) >> 24) < 20);                       // lit centre: hardly covered
+	const uint32_t before = at(200, 200) >> 24;
+	CHECK(e.setColor(1, 0xFF0000));                         // a red light tints what it lights
+	CHECK(e.render(V));
+	const uint32_t c = at(201, 201);
+	CHECK((c >> 24) > before + 80 && (c >> 24) <= 140);     // about half covered at the centre
+	CHECK(((c >> 16) & 0xFF) > 200 && ((c >> 8) & 0xFF) < 30 && (c & 0xFF) < 40);   // ... in red
+	CHECK((at(380, 200) & 0xFFFFFF) == 0x102040 && (at(380, 200) >> 24) == 255);   // outside the light: darkness colour
+	CHECK(e.stats().lightsRecomputed == 0);                 // a colour change recomposes, it does not recompute the light
+	e.setTintEnabled(false); CHECK(e.render(V));
+	CHECK((at(200, 200) >> 24) == before && (at(380, 200) & 0xFFFFFF) == 0x102040);   // colours off: no tint, ambient colour stays
+	e.setTintEnabled(true); e.render(V);
+	CHECK((at(201, 201) >> 24) > before + 80);
+	e.setColor(1, 0xFFFFFF); e.render(V);
+	CHECK((at(200, 200) >> 24) == before);                  // back to white: no tint
+	e.setColor(1, 0xFFFFC0); e.render(V);                    // a pale colour tints only a little
+	CHECK((at(201, 201) >> 24) > before && (at(201, 201) >> 24) < before + 40);   // (red tints by about 128)
 }
 
 static void test_divisors() {
@@ -560,7 +600,7 @@ int main() {
 	test_light_inside_caster(); test_culling_and_cache(); test_selective_invalidation();
 	test_upsert_and_limits(); test_brightness_sum_clamps(); test_attachment(); test_dynamic_caster();
 	test_clear_obstacles_and_resize(); test_divisors(); test_set_divisor(); test_huge_radius(); test_shaped_casters(); test_resize_changes_cell();
-	test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_align(); test_mask_decoders();
+	test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_align(); test_mask_decoders();
 	std::printf("%d checks, %d failed\n", g_checks, g_fail);
 	bench();
 	return g_fail ? 1 : 0;

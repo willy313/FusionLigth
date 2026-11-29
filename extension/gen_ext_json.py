@@ -32,33 +32,34 @@ Cond = namedtuple("Cond", "fn label title params trigger group")
 Exp = namedtuple("Exp", "fn label title ret params group")
 
 ACTIONS = [
- Act("SetAmbient", "Set ambient light level", "Set ambient light level to %0 (0 = pitch black, 1 = fully lit)",
-     [(F, "Ambient level (0 to 1)")], "Ambient light"),
- Act("CreateLight", "Create or update light", "Create light %0 at X=%1, Y=%2 (radius %3, brightness %4, shadow layer %5)",
+ Act("SetAmbient", "Set ambient brightness", "Set ambient brightness to %0 (0 = pitch black, 1 = no darkness)",
+     [(F, "Ambient brightness (0 to 1)")], "Ambient light"),
+ Act("CreateLight", "Create light at position", "Create light %0 at X=%1, Y=%2 (radius %3, brightness %4, shadow layer %5)",
      [(I, "Light ID (-1 = pick one automatically)"), (F, "X position"), (F, "Y position"), (F, "Radius in pixels"),
       (F, "Brightness (0 to 1)"), (I, "Shadow layer (Fusion layer number)")], "Lights"),
  Act("DeleteLight", "Delete light", "Delete light %0", [(I, "Light ID")], "Lights"),
  Act("DeleteAllLights", "Delete all lights", "Delete all lights", [], "Lights"),
- Act("SetLightPosition", "Move light", "Move light %0 to X=%1, Y=%2", [(I, "Light ID"), (F, "X position"), (F, "Y position")], "Lights"),
+ Act("SetLightPosition", "Set light position", "Set position of light %0 to X=%1, Y=%2", [(I, "Light ID"), (F, "X position"), (F, "Y position")], "Lights"),
  Act("SetLightRadius", "Set light radius", "Set radius of light %0 to %1 pixels", [(I, "Light ID"), (F, "Radius in pixels")], "Lights"),
  Act("SetLightBrightness", "Set light brightness", "Set brightness of light %0 to %1", [(I, "Light ID"), (F, "Brightness (0 to 1)")], "Lights"),
- Act("SetLightFalloff", "Set light falloff", "Set falloff of light %0 to %1 (1 = linear, 2 = smooth, higher = tighter)",
-     [(I, "Light ID"), (F, "Falloff")], "Lights"),
+ Act("SetLightFalloff", "Set light fade from center (falloff)", "Set fade from center of light %0 to %1 (1 = even, 2 = smooth, higher = tighter core)",
+     [(I, "Light ID"), (F, "Falloff (1 = even, 2 = smooth, higher = tighter core)")], "Lights"),
  Act("SetLightEnabled", "Turn light on or off", "Turn light %0 on or off: %1 (1 = on, 0 = off)", [(I, "Light ID"), (I, "On (1) or off (0)")], "Lights"),
- Act("CreateLightOnObject", "Create light on object",
+ Act("CreateLightOnObject", "Create light at object",
      "Create light %0 on %1 (radius %2, brightness %3, shadow layer %4, offset X=%5, Y=%6)",
      [(I, "Light ID (-1 = pick one automatically)"), (O, "Object to attach the light to"), (F, "Radius in pixels"),
-      (F, "Brightness (0 to 1)"), (I, "Shadow layer (Fusion layer number)"), (F, "Offset X"), (F, "Offset Y")], "Objects"),
- Act("AttachLightToObject", "Attach existing light to object", "Attach light %0 to %1 (offset X=%2, Y=%3)",
-     [(I, "Light ID"), (O, "Object to follow"), (F, "Offset X"), (F, "Offset Y")], "Objects"),
- Act("DetachLight", "Detach light from object", "Detach light %0 from its object", [(I, "Light ID")], "Objects"),
- Act("AddObstacleRect", "Add obstacle rectangle", "Add obstacle on shadow layer %0 at X=%1, Y=%2, size %3 x %4",
+      (F, "Brightness (0 to 1)"), (I, "Shadow layer (Fusion layer number)"), (F, "Offset X"), (F, "Offset Y")], "Lights"),
+ Act("AttachLightToObject", "Attach light to object", "Attach light %0 to %1 (offset X=%2, Y=%3)",
+     [(I, "Light ID"), (O, "Object to follow"), (F, "Offset X"), (F, "Offset Y")], "Lights"),
+ Act("DetachLight", "Detach light from object", "Detach light %0 from its object", [(I, "Light ID")], "Lights"),
+ Act("AddObstacleRect", "Add shadow at custom rectangle", "Add shadow rectangle on shadow layer %0 at X=%1, Y=%2, size %3 x %4",
      [(I, "Shadow layer (Fusion layer number)"), (I, "X position"), (I, "Y position"), (I, "Width"), (I, "Height")], "Shadows"),
- Act("ClearObstacles", "Clear obstacles on a layer", "Clear all obstacle rectangles on shadow layer %0", [(I, "Shadow layer (Fusion layer number)")], "Shadows"),
- Act("AddShadowCasterObject", "Make object cast shadows", "Make %0 cast shadows on shadow layer %1",
+ Act("ClearObstacles", "Remove shadows at custom rectangles on a layer", "Remove all shadow rectangles on shadow layer %0",
+     [(I, "Shadow layer (Fusion layer number)")], "Shadows"),
+ Act("AddShadowCasterObject", "Add shadow at active object", "Make %0 cast shadows on shadow layer %1",
      [(O, "Object that casts shadows"), (I, "Shadow layer (Fusion layer number)")], "Shadows"),
- Act("RemoveShadowCasterObject", "Stop object casting shadows", "Stop %0 casting shadows", [(O, "Object")], "Shadows"),
- Act("SetQuality", "Set lightmap pixel size", "Set lightmap pixel size to %0 (1 = sharpest, 4 = fastest)", [(I, "Pixel size (1 to 16)")], "Settings"),
+ Act("RemoveShadowCasterObject", "Remove shadow at active object", "Stop %0 casting shadows", [(O, "Object")], "Shadows"),
+ Act("SetQuality", "Set lightmap pixel size", "Set lightmap pixel size to %0 (1 = sharpest, 4 = fastest)", [(I, "Pixel size (1 to 16)")], "Performance"),
  Act("SetRenderOptions", "Debug: render options",
      "Debug: method %0 (-1 auto, 0-3), shade levels %1, invert blend %2, transparent %3, copy-alpha %4, smooth %5 (-1 = default, 0 = off, 1 = on)",
      [(I, "Method (-1 = automatic, 0 = alpha lock, 1 = alpha surface, 2 = rectangles, 3 = PNG texture)"),
@@ -66,28 +67,63 @@ ACTIONS = [
       (I, "Invert blend direction (1/0, rectangles method)"),
       (I, "Transparent flag of the blit (-1 = method default, 0, 1)"),
       (I, "Copy-alpha blit flag (-1 = method default, 0, 1)"),
-      (I, "Anti-alias (smooth) blit flag (-1 = method default, 0, 1)")], "Settings"),
+      (I, "Anti-alias (smooth) blit flag (-1 = method default, 0, 1)")], "Light debug"),
  Act("ShowBlendTest", "Debug: show blend test pattern", "Debug: show blend test pattern %0 (1 = on, 0 = off)",
-     [(I, "On (1) or off (0)")], "Settings"),
- Act("SetShadowShape", "Set shadow shape mode", "Set shadow shape mode to %0 (1 = follow the object's transparency, 0 = bounding box)",
-     [(I, "Mode (1 = shape, 0 = box)")], "Shadows"),
+     [(I, "On (1) or off (0)")], "Light debug"),
+ Act("SetShadowShape", "Set shadow shape", "Set shadow shape to %0 (1 = follow the image's transparency, 0 = bounding box)",
+     [(I, "Shape (1 = image transparency, 0 = bounding box)")], "Shadows"),
  Act("DebugShadowMask", "Debug: shadow mask bit layout", "Debug: shadow mask bit layout %0 (0 = measure, 1 = low bit first, 2 = high bit of 16-bit word, 3 = high bit of byte), invert %1 (1/0)",
-     [(I, "Layout (0 = measure, 1 = low bit first, 2 = high bit of 16-bit word, 3 = high bit of byte)"), (I, "Invert (1/0, ignored when measuring)")], "Settings"),
- Act("SetBackdropShadows", "Set backdrop shadows",
+     [(I, "Layout (0 = measure, 1 = low bit first, 2 = high bit of 16-bit word, 3 = high bit of byte)"), (I, "Invert (1/0, ignored when measuring)")], "Light debug"),
+ Act("SetBackdropShadows", "Backdrop shadow options (layers, platforms)",
      "Backdrop shadows %0 (1 = on, 0 = off) from Fusion layer %1 (0 = all) onto shadow layer %2 (0 = all), platforms too %3 (1/0)",
      [(I, "On (1) or off (0)"), (I, "Fusion layer the backdrops are on (0 = all layers)"),
       (I, "Shadow layer whose lights they block (0 = all shadow layers)"), (I, "Platform backdrops cast shadows too (1/0)")], "Shadows"),
- Act("RescanBackdrops", "Read backdrops again", "Read backdrop obstacles again (after adding or removing backdrops)", [], "Shadows"),
+ Act("RescanBackdrops", "Update shadows on backdrops", "Update shadows on backdrops (after adding or removing backdrops)", [], "Shadows"),
  Act("SetTextureTiles", "Set texture tile size", "Set texture tile size to %0 lightmap pixels (0 = one texture for the whole lightmap)",
-     [(I, "Tile size (0 = one texture, 16 to 1024)")], "Settings"),
+     [(I, "Tile size (0 = one texture, 16 to 1024)")], "Performance"),
  Act("SetTextureFormat", "Debug: texture format", "Debug: texture format %0 (0 = RGBA, 1 = grey + alpha, 2 = palette)",
-     [(I, "Format (0 = RGBA, 1 = grey + alpha, 2 = palette)")], "Settings"),
+     [(I, "Format (0 = RGBA, 1 = grey + alpha, 2 = palette)")], "Light debug"),
  Act("SetMaxTextureUpdates", "Set maximum lightmap updates per second", "Set maximum lightmap updates to %0 per second (0 = no limit)",
-     [(I, "Updates per second (0 = no limit)")], "Settings"),
+     [(I, "Updates per second (0 = no limit)")], "Performance"),
  Act("DebugShadowSource", "Debug: shadow shape source", "Debug: read shadow shapes from %0 (0 = copy + collision mask, 1 = copy + alpha plane, 2 = image bank's own mask)",
-     [(I, "Source (0 = copy + collision mask, 1 = copy + alpha plane, 2 = image bank's own mask)")], "Settings"),
+     [(I, "Source (0 = copy + collision mask, 1 = copy + alpha plane, 2 = image bank's own mask)")], "Light debug"),
  Act("DebugBackdropMeaning", "Debug: backdrop test meaning", "Debug: Fusion's backdrop test answers TRUE for %0 (0 = detect, 1 = obstacle, 2 = free space)",
-     [(I, "Meaning (0 = detect, 1 = obstacle, 2 = free space)")], "Settings"),
+     [(I, "Meaning (0 = detect, 1 = obstacle, 2 = free space)")], "Light debug"),
+ Act("SetAmbientColor", "Set ambient color", "Set ambient (darkness) color to R=%0, G=%1, B=%2",
+     [(I, "Red (0 to 255)"), (I, "Green (0 to 255)"), (I, "Blue (0 to 255)")], "Ambient light"),
+ Act("SetLightColor", "Set light color", "Set color of light %0 to R=%1, G=%2, B=%3 (white = no tint)",
+     [(I, "Light ID"), (I, "Red (0 to 255)"), (I, "Green (0 to 255)"), (I, "Blue (0 to 255)")], "Lights"),
+ Act("RemoveObstacleRect", "Remove shadow at custom rectangle", "Remove shadow rectangle on shadow layer %0 at X=%1, Y=%2, size %3 x %4",
+     [(I, "Shadow layer (Fusion layer number)"), (I, "X position"), (I, "Y position"), (I, "Width"), (I, "Height")], "Shadows"),
+ Act("RemoveAllShadowCasterObjects", "Remove shadows at all active objects", "Stop all objects casting shadows", [], "Shadows"),
+ Act("ClearAllObstacles", "Remove shadows at all custom rectangles", "Remove all shadow rectangles (every shadow layer)", [], "Shadows"),
+ Act("SetBackdropShadowsOn", "Set shadows on backdrops on/off", "Set shadows on backdrops %0 (1 = on, 0 = off)", [(I, "On (1) or off (0)")], "Shadows"),
+ Act("SetColoredLights", "Set colored lights on/off", "Set colored lights %0 (1 = on, 0 = off: lights are white, which is faster)",
+     [(I, "On (1) or off (0)")], "Performance"),
+]
+
+# The action menu, in the order it appears in Fusion. Names are action functions; "---" is a separator line, which
+# keeps Lumen's actions apart from Fusion's own entries above and below them.
+ACTION_MENU = [
+ "---",
+ ("Ambient light", ["SetAmbient", "SetAmbientColor"]),
+ ("Lights", [
+   ("Create lights", ["CreateLight", "CreateLightOnObject"]),
+   ("Delete lights", ["DeleteLight", "DeleteAllLights"]),
+   ("Update light", ["SetLightPosition", "SetLightBrightness", "SetLightRadius", "SetLightColor"]),
+   ("Light settings", ["SetLightFalloff", "SetLightEnabled", "AttachLightToObject", "DetachLight"]),
+ ]),
+ ("Shadows", [
+   ("Set shadow casting", [
+     ("Backdrops", ["SetBackdropShadowsOn", "RescanBackdrops", "SetBackdropShadows"]),
+     ("Active objects", ["AddShadowCasterObject", "AddObstacleRect"]),
+   ]),
+   ("Remove shadow casting", ["RemoveShadowCasterObject", "RemoveObstacleRect", "RemoveAllShadowCasterObjects", "ClearAllObstacles", "ClearObstacles"]),
+   ("Shadow settings", ["SetShadowShape"]),
+ ]),
+ ("Performance", ["SetQuality", "SetTextureTiles", "SetColoredLights", "SetMaxTextureUpdates"]),
+ ("Light debug", ["SetRenderOptions", "ShowBlendTest", "SetTextureFormat", "DebugShadowMask", "DebugShadowSource", "DebugBackdropMeaning"]),
+ "---",
 ]
 
 CONDITIONS = [
@@ -102,15 +138,33 @@ EXPRESSIONS = [
  Exp("LightY", "Light Y position", "LightY(", F, [(I, "Light ID")], "Lights"),
  Exp("LightRadius", "Light radius", "LightRadius(", F, [(I, "Light ID")], "Lights"),
  Exp("LightBrightness", "Light brightness", "LightBrightness(", F, [(I, "Light ID")], "Lights"),
- Exp("Ambient", "Ambient light level", "AmbientLevel(", F, [], "Ambient light"),
- Exp("DebugInfo", "Debug information", "DebugInfo$(", T, [], "Debug"),
- Exp("LastError", "Last error message", "LastError$(", T, [], "Debug"),
+ Exp("Ambient", "Ambient brightness", "AmbientLevel(", F, [], "Ambient light"),
+ Exp("DebugInfo", "Debug information", "DebugInfo$(", T, [], "Light debug"),
+ Exp("LastError", "Last error message", "LastError$(", T, [], "Light debug"),
+ Exp("AmbientColor", "Ambient color (Fusion color value)", "AmbientColor(", I, [], "Ambient light"),
+ Exp("LightColor", "Light color (Fusion color value)", "LightColor(", I, [(I, "Light ID")], "Lights"),
 ]
 
-PROPERTIES = [   # kinds below exist in the template's own example properties ("Checkbox", "Editbox String")
- # (kind, title, info, default, items)
- ("checkbox", "Backdrop obstacles", "Backdrops whose obstacle type is Obstacle or Platform cast shadows (read from Fusion's collision mask). See also Set backdrop shadows", True, None),
- ("string", "Pixel size", "Lightmap pixel size in screen pixels (1-8). 1 is sharpest and slowest, 4 is a good fast setting", "2", None),
+# Editor properties: (kind, title, info, default, extra). Kinds: folder / folderend / checkbox / slider (extra = (min, max))
+# / color / combo (extra = items; default = an item's text). Adding, removing or renaming one changes DarkEdif's property
+# hash, so objects placed with an older build may have to be inserted again: change these rarely, and all at once.
+PROPERTIES = [
+ ("folder", "Ambient light", "Light everywhere in the frame, before any light is added", None, None),
+ ("slider", "Ambient brightness (%)", "How bright the frame is with no lights. 0 = pitch black, 100 = no darkness at all", 10, (0, 100)),
+ ("color", "Ambient color", "Colour of the darkness. Black for plain night, dark blue for moonlight, dark red for a cave or an alarm", 0, None),
+ ("folderend", None, None, None, None),
+ ("folder", "Shadows", "What casts shadows", None, None),
+ ("checkbox", "Backdrops cast shadows", "Backdrops whose obstacle type is Obstacle or Platform block light", True, None),
+ ("combo", "Shadow shape", "How objects cast shadows: the exact shape of their image, or their rectangle (slightly faster)",
+  "Follow image transparency", ["Follow image transparency", "Bounding box"]),
+ ("folderend", None, None, None, None),
+ ("folder", "Performance", "Speed against sharpness", None, None),
+ ("combo", "Lightmap pixel size", "Resolution of the lighting. Larger is faster and softer; this setting has the biggest effect on speed",
+  "2 (balanced)", ["1 (sharpest)", "2 (balanced)", "4 (fast)", "8 (fastest)"]),
+ ("combo", "Texture tile size", "How the lighting is sent to the graphics card. Tiles re-send only the parts that changed, which helps moving lights and scrolling",
+  "128", ["One texture", "64", "128", "256"]),
+ ("checkbox", "Colored lights", "Lights tint what they light in their colour. Off: every light is white, which makes updating the lighting several times cheaper when many coloured lights move", True, None),
+ ("folderend", None, None, None, None),
 ]
 
 
@@ -176,6 +230,43 @@ def menu(entries, group_of, label_of):
             groups[g] = []; order.append(g)
         groups[g].append([i, label_of(e)])
     return [[g] + groups[g] for g in order]
+
+
+def action_menu():
+    """ACTION_MENU in DarkEdif format: [id, "Label"] items, "---" separators, ["Submenu", ...] groups (nested)."""
+    ids = {a.fn: i for i, a in enumerate(ACTIONS)}
+    def build(entries):
+        out = []
+        for e in entries:
+            if e == "---":
+                out.append("---")
+            elif isinstance(e, tuple):
+                out.append([e[0]] + build(e[1]))
+            else:
+                out.append([ids[e], ACTIONS[ids[e]].label])
+        return out
+    return build(ACTION_MENU)
+
+
+def menu_ids(menu_list):
+    """Every action ID in a DarkEdif menu, walking submenus."""
+    ids = []
+    for e in menu_list:
+        if isinstance(e, list) and e and isinstance(e[0], int):
+            ids.append(e[0])
+        elif isinstance(e, list) and e and isinstance(e[0], str):
+            ids += menu_ids(e[1:])
+    return ids
+
+
+def menu_labels(menu_list):
+    out = []
+    for e in menu_list:
+        if isinstance(e, list) and e and isinstance(e[0], int):
+            out.append(e[1])
+        elif isinstance(e, list) and e and isinstance(e[0], str):
+            out += menu_labels(e[1:])
+    return out
 
 
 def clone_params(proto_params, params):
@@ -261,7 +352,7 @@ def build_lang(tmpl):
         e = copy.deepcopy(pe); e[K(e, "Title")] = e_.title; e[K(e, "Returns")] = e_.ret
         e[K(e, "Parameters")] = clone_params(pe.get(K(pe, "Parameters"), []), e_.params); exprs.append(e)
     j[K(j, "Actions")], j[K(j, "Conditions")], j[K(j, "Expressions")] = acts, conds, exprs
-    j[K(j, "ActionMenu")] = menu(ACTIONS, lambda e: e.group, lambda e: e.label)
+    j[K(j, "ActionMenu")] = action_menu()
     j[K(j, "ConditionMenu")] = menu(CONDITIONS, lambda e: e.group, lambda e: e.label)
     j[K(j, "ExpressionMenu")] = menu(EXPRESSIONS, lambda e: e.group, lambda e: e.label)
     tm = tmpl.get(K(tmpl, "ActionMenu"))
@@ -269,25 +360,33 @@ def build_lang(tmpl):
     if tm and not any(isinstance(e, list) and e and isinstance(e[0], (int, str)) for e in tm):
         print("WARNING: template menu entries look different from what this script writes: %s" % json.dumps(tm[0])[:300], file=sys.stderr)
 
-    # Properties: clone the template's own entries per type so unknown required fields are inherited.
+    # Properties: clone the template's own entry of the same type where it has one (so unknown required fields are
+    # inherited); the other types are written from DarkEdif's own JSON reader (DarkEdif.cpp): "Edit slider" with
+    # Minimum/Maximum and an integer DefaultState, "Color" with an integer DefaultState, "Combo Box" with Items and the
+    # default item's text, "Folder" with a title, "FolderEnd" with nothing.
     tprops = lst("Properties")
+    TYPE = {"folder": "Folder", "folderend": "FolderEnd", "checkbox": "Checkbox", "slider": "Edit slider",
+            "color": "Color", "combo": "Combo Box"}
     def find(kind):
-        want = {"checkbox": "checkbox", "string": "editbox string"}[kind]
         for p in tprops:
-            if isinstance(p, dict) and str(p.get(K(p, "Type"), "")).lower() == want:
+            if isinstance(p, dict) and str(p.get(K(p, "Type"), "")).lower() == TYPE[kind].lower():
                 return copy.deepcopy(p)
-        return None
+        return {"Type": TYPE[kind]}
     props = []
-    for kind, title, info, default, items in PROPERTIES:
+    for kind, title, info, default, extra in PROPERTIES:
         p = find(kind)
-        if p is None:
-            print("WARNING: template has no %s property to copy; using best-guess schema" % kind, file=sys.stderr)
-            p = {"Type": "Checkbox" if kind == "checkbox" else "Editbox String"}
-        for extra in ("Bold", "Case", "MaxLength", "Minimum", "Maximum"):   # example-only options of the template's sample entries
-            p.pop(K(p, extra), None)
-        p[K(p, "Title")] = title; p[K(p, "Info")] = info; p[K(p, "DefaultState")] = default
-        if kind == "string":
-            p["MaxLength"] = 2
+        for k in list(p.keys()):                         # keep only the fields this script controls (and Type)
+            if k.lower() not in ("type",):
+                p.pop(k)
+        if kind != "folderend":
+            p["Title"] = title
+            p["Info"] = info
+        if kind in ("checkbox", "slider", "color", "combo"):
+            p["DefaultState"] = default
+        if kind == "slider":
+            p["Minimum"], p["Maximum"] = extra
+        if kind == "combo":
+            p["Items"] = list(extra)
         props.append(p)
     j[K(j, "Properties")] = props
     return j
@@ -319,7 +418,8 @@ def decl(ret, fn, params):
 def members_inc():
     L = ["// Generated by gen_ext_json.py. Included inside `class Extension`. Do not edit."]
     L += ["std::unique_ptr<LumenState> lx;",
-          "void LumenInit(bool backdropObstacles, const std::wstring& pixelSize, int objW, int objH);",
+          "void LumenInit(float ambientPercent, int ambientColor, bool backdropObstacles, const std::wstring& shadowShape,",
+          "               const std::wstring& pixelSize, const std::wstring& tileSize, bool coloredLights, int objW, int objH);",
           "REFLAG LumenHandle();", "REFLAG LumenDisplay();", ""]
     L += ["// Actions"] + [decl("void", a.fn, a.params) for a in ACTIONS]
     L += ["// Conditions"] + [decl("bool", c.fn, c.params) for c in CONDITIONS]
@@ -332,9 +432,14 @@ def ctor_inc():
     L += ["LinkAction(%d, %s);" % (i, a.fn) for i, a in enumerate(ACTIONS)]
     L += ["LinkCondition(%d, %s);" % (i, c.fn) for i, c in enumerate(CONDITIONS)]
     L += ["LinkExpression(%d, %s);" % (i, e.fn) for i, e in enumerate(EXPRESSIONS)]
-    L += ["LumenInit(edPtr->Props.IsPropChecked(std::string_view(\"Backdrop obstacles\")),",
-          "           std::wstring(edPtr->Props.GetPropertyStr(std::string_view(\"Pixel size\"))),",
-          "           (int)edPtr->objSize.width, (int)edPtr->objSize.height);"]
+    L += ["LumenInit(edPtr->Props.GetPropertyNum(std::string_view(\"Ambient brightness (%)\")),",
+          "          (int)edPtr->Props.GetPropertyNum(std::string_view(\"Ambient color\")),",
+          "          edPtr->Props.IsPropChecked(std::string_view(\"Backdrops cast shadows\")),",
+          "          std::wstring(edPtr->Props.GetPropertyStr(std::string_view(\"Shadow shape\"))),",
+          "          std::wstring(edPtr->Props.GetPropertyStr(std::string_view(\"Lightmap pixel size\"))),",
+          "          std::wstring(edPtr->Props.GetPropertyStr(std::string_view(\"Texture tile size\"))),",
+          "          edPtr->Props.IsPropChecked(std::string_view(\"Colored lights\")),",
+          "          (int)edPtr->objSize.width, (int)edPtr->objSize.height);"]
     return "\n".join(L) + "\n"
 
 
@@ -347,15 +452,23 @@ def docs_md():
     out = ["# Lumen API reference", "",
            "Generated from `extension/gen_ext_json.py`. IDs are list positions and never change once released.",
            "Object parameters make Fusion run the action once for every selected instance of the chosen object.", ""]
-    out += ["## Actions", ""]
-    for g in dict.fromkeys(a.group for a in ACTIONS):
-        out.append("### " + g)
-        for a in ACTIONS:
-            if a.group == g:
+    out += ["## Actions", "", "In the order of the action menu."]
+    ids = {a.fn: a for a in ACTIONS}
+    def walk(entries, path):
+        for e in entries:
+            if e == "---":
+                continue
+            if isinstance(e, tuple):
+                out.append("")
+                out.append("#" * min(6, 2 + len(path) + 1) + " " + " > ".join(path + [e[0]]))
+                walk(e[1], path + [e[0]])
+            else:
+                a = ids[e]
                 out.append("- **%s**: %s" % (a.label, sig(a.title, a.params)))
                 for _t, n in a.params:
                     out.append("  - %s: %s" % (_t, n))
-        out.append("")
+    walk(ACTION_MENU, [])
+    out.append("")
     out += ["## Conditions", ""]
     for c in CONDITIONS:
         out.append("- **%s**%s: %s" % (c.label, " (trigger)" if c.trigger else "", sig(c.title, c.params)))
@@ -364,8 +477,15 @@ def docs_md():
         ps = ", ".join(n.split(" (")[0] for _t, n in e.params)
         out.append("- **%s**: `%s%s)` returns %s" % (e.label, e.title, ps, e.ret))
     out += ["", "## Editor properties", ""]
-    for _k, title, info, default, items in PROPERTIES:
-        out.append("- **%s**: %s (default: %s)" % (title, info, items[default] if items else default))
+    for kind, title, info, default, extra in PROPERTIES:
+        if kind == "folder":
+            out.append("- **%s** (group): %s" % (title, info))
+        elif kind != "folderend":
+            if kind == "slider": what = "slider %d to %d" % extra
+            elif kind == "combo": what = "list: " + ", ".join(extra)
+            elif kind == "color": what = "colour"
+            else: what = "checkbox"
+            out.append("  - **%s** (%s): %s (default: %s)" % (title, what, info, default))
     return "\n".join(out) + "\n"
 
 
@@ -413,13 +533,30 @@ def selfcheck(root):
         errs.append("flat template not handled")
     j = lang_of(built)
     for key, lst in (("ActionMenu", ACTIONS), ("ConditionMenu", CONDITIONS), ("ExpressionMenu", EXPRESSIONS)):
-        ids = [item[0] for grp in j[key] for item in grp[1:]]
+        ids = menu_ids(j[key])
         if sorted(ids) != list(range(len(lst))):
-            errs.append("%s must list every ID exactly once" % key)
-        for grp in j[key]:                                # menu labels are plain words, never %0 placeholders
-            for item in grp[1:]:
-                if "%" in item[1]:
-                    errs.append("%s label '%s' contains a placeholder" % (key, item[1]))
+            errs.append("%s must list every ID exactly once (missing %s, repeated %s)" % (
+                key, sorted(set(range(len(lst))) - set(ids)), sorted({i for i in ids if ids.count(i) > 1})))
+        for label in menu_labels(j[key]):                 # menu labels are plain words, never %0 placeholders
+            if "%" in label:
+                errs.append("%s label '%s' contains a placeholder" % (key, label))
+    am = j["ActionMenu"]
+    if am[0] != "---" or am[-1] != "---":
+        errs.append("ActionMenu should start and end with a separator")
+    names = [p[1] for p in PROPERTIES if p[0] != "folderend"]
+    if len(set(names)) != len(names):
+        errs.append("duplicate property titles")
+    for kind, title, info, default, extra in PROPERTIES:
+        if kind == "combo" and default not in extra:
+            errs.append("combo property %s: default %r is not one of its items" % (title, default))
+        if kind == "slider" and not (extra[0] <= default <= extra[1]):
+            errs.append("slider property %s: default outside its range" % title)
+    if [p[0] for p in PROPERTIES].count("folder") != [p[0] for p in PROPERTIES].count("folderend"):
+        errs.append("every property folder needs a folderend")
+    ctor = ctor_inc()
+    for kind, title, info, default, extra in PROPERTIES:   # every value property is read by the constructor
+        if kind not in ("folder", "folderend") and ('"%s"' % title.replace('"', '\\"')) not in ctor:
+            errs.append("property %s is never read in LumenCtor.inc" % title)
     # C++ definitions must match the spec's signatures
     cpp = open(os.path.join(root, "extension", "LumenExt.cpp"), encoding="utf-8").read()
     defs = {}

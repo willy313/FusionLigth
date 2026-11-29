@@ -47,15 +47,16 @@ inline std::uint32_t pngAdler32(const std::uint8_t* p, std::size_t n, std::uint3
 	return (b << 16) | a;
 }
 
-// Pixel layouts the encoder can write. All carry the same 8-bit alpha; colour is always black.
+// Alpha-only pixel layouts (colour black); encodeArgbPng writes RGBA with colour.
 //  0 RGBA        colour type 6, 4 bytes per pixel (confirmed to load as a texture with per-pixel alpha in Fusion)
 //  1 grey+alpha  colour type 4, 2 bytes per pixel
 //  2 palette     colour type 3 with a 256-entry black palette and a tRNS chunk (entry i has alpha i), 1 byte per pixel
 enum { PNG_RGBA = 0, PNG_GREY_ALPHA = 1, PNG_PALETTE = 2 };
 
-// alpha: w x h bytes, rows `stride` bytes apart. Returns the PNG file bytes.
-inline std::vector<std::uint8_t> encodeAlphaPng8(const std::uint8_t* alpha, int w, int h, int stride, int format = PNG_RGBA) {
-	if (format < PNG_RGBA || format > PNG_PALETTE) format = PNG_RGBA;
+// The writer behind the encoders: `fillRow(y, px)` writes row y's pixels (bpp bytes each) into px, which starts zeroed.
+// format: PNG_RGBA (colour type 6), PNG_GREY_ALPHA (4) or PNG_PALETTE (3, a black palette whose entry i has alpha i).
+template<typename FillRow>
+inline std::vector<std::uint8_t> encodePngRows(int w, int h, int format, FillRow fillRow) {
 	const int bpp = format == PNG_RGBA ? 4 : format == PNG_GREY_ALPHA ? 2 : 1;
 	const std::size_t rowBytes = 1 + (std::size_t)w * bpp;              // filter byte 0 + pixels
 	const std::size_t rawSize = rowBytes * (std::size_t)h;
@@ -108,19 +109,37 @@ inline std::vector<std::uint8_t> encodeAlphaPng8(const std::uint8_t* alpha, int 
 			p += m; n -= m; inBlock -= m; left -= m;
 		}
 	};
-	std::vector<std::uint8_t> row(rowBytes, 0);               // filter byte 0, then pixels; colour bytes stay 0
+	std::vector<std::uint8_t> row(rowBytes, 0);               // filter byte 0, then pixels
 	for (int y = 0; y < h; ++y) {
-		const std::uint8_t* src = alpha + (std::size_t)y * stride;
-		std::uint8_t* px = row.data() + 1;
-		if (format == PNG_RGBA) for (int x = 0; x < w; ++x) px[x * 4 + 3] = src[x];
-		else if (format == PNG_GREY_ALPHA) for (int x = 0; x < w; ++x) px[x * 2 + 1] = src[x];
-		else for (int x = 0; x < w; ++x) px[x] = src[x];
+		fillRow(y, row.data() + 1);
 		append(row.data(), rowBytes);
 	}
 	for (int s = 24; s >= 0; s -= 8) out.push_back((std::uint8_t)(adler >> s));
 	put32(pngCrc32(&out[idatStart], out.size() - idatStart));
 	chunk("IEND", nullptr, 0);
 	return out;
+}
+
+// alpha: w x h bytes, rows `stride` bytes apart; colour black. Returns the PNG file bytes.
+inline std::vector<std::uint8_t> encodeAlphaPng8(const std::uint8_t* alpha, int w, int h, int stride, int format = PNG_RGBA) {
+	if (format < PNG_RGBA || format > PNG_PALETTE) format = PNG_RGBA;
+	return encodePngRows(w, h, format, [&](int y, std::uint8_t* px) {
+		const std::uint8_t* src = alpha + (std::size_t)y * stride;
+		if (format == PNG_RGBA) for (int x = 0; x < w; ++x) px[x * 4 + 3] = src[x];   // colour bytes stay 0
+		else if (format == PNG_GREY_ALPHA) for (int x = 0; x < w; ++x) px[x * 2 + 1] = src[x];
+		else for (int x = 0; x < w; ++x) px[x] = src[x];
+	});
+}
+
+// argb: w x h pixels, rows `stride` pixels apart; written as RGBA with their colour (coloured lights, ambient colour).
+inline std::vector<std::uint8_t> encodeArgbPng(const std::uint32_t* argb, int w, int h, int stride) {
+	return encodePngRows(w, h, PNG_RGBA, [&](int y, std::uint8_t* px) {
+		const std::uint32_t* src = argb + (std::size_t)y * stride;
+		for (int x = 0; x < w; ++x) {
+			const std::uint32_t v = src[x];
+			px[x * 4] = (std::uint8_t)(v >> 16); px[x * 4 + 1] = (std::uint8_t)(v >> 8); px[x * 4 + 2] = (std::uint8_t)v; px[x * 4 + 3] = (std::uint8_t)(v >> 24);
+		}
+	});
 }
 
 // argb: w*h pixels, alpha in the top byte (only the alpha is used). Returns the PNG file bytes.

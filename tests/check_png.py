@@ -21,6 +21,12 @@ def check(path):
     raw = zlib.decompress(idat)                       # also checks the zlib header and the Adler-32
     assert len(raw) == h * (1 + bpp * w), "wrong decoded size"
     alpha = open(path[:-4] + ".alpha", "rb").read()
+    rgba_path = path[:-4] + ".rgba"
+    if os.path.exists(rgba_path):                     # a colour image: every byte must match
+        want = open(rgba_path, "rb").read()
+        got = b"".join(raw[y * (1 + 4 * w) + 1:(y + 1) * (1 + 4 * w)] for y in range(h))
+        assert ctype == 6 and got == want, "colour pixels differ"
+        return w, h
     if ctype == 3:
         assert chunks.index(b"PLTE") < chunks.index(b"tRNS") < chunks.index(b"IDAT"), chunks
     for y in range(h):

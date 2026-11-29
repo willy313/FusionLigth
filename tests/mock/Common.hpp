@@ -261,8 +261,10 @@ struct Surface {
 		auto s = std::make_unique<Surface>(nullptr, needBitmapFuncs, needTextFuncs, w, h, alpha);
 		for (std::uint32_t y = 0; y < h; ++y)
 			for (std::uint32_t x = 0; x < w; ++x) {
-				const std::uint8_t v = raw[(std::size_t)y * (1 + bpp * w) + 1 + bpp * x + bpp - 1];
+				const std::uint8_t* q = &raw[(std::size_t)y * (1 + bpp * w) + 1 + bpp * x];
+				const std::uint8_t v = q[bpp - 1];
 				s->alphaPlane[(std::size_t)y * s->alphaPitch + x] = ctype == 3 ? (v < trns.size() ? trns[v] : 255) : v;
+				if (ctype == 6) s->pix[(std::size_t)y * w + x] = ((std::uint32_t)q[0] << 16) | ((std::uint32_t)q[1] << 8) | q[2];   // 0xRRGGBB
 			}
 		return s;
 	}
@@ -282,9 +284,15 @@ struct Runtime {
 };
 }
 
+// Editor properties by title. Defaults are the generated JSON's defaults, except ambient brightness 0 so tests start dark.
+// Tests change g_props to check how the constructor reads them. Reading an unknown name fails a test, as it would in DarkEdif.
+extern std::map<std::string, std::wstring> g_props;
+extern int g_unknownProps;
 struct PropsMock {
-	bool IsPropChecked(std::string_view) const { return true; }
-	std::wstring GetPropertyStr(std::string_view) const { return L"2"; }
+	const std::wstring* find(std::string_view n) const { auto it = g_props.find(std::string(n)); if (it == g_props.end()) { ++g_unknownProps; return nullptr; } return &it->second; }
+	bool IsPropChecked(std::string_view n) const { auto v = find(n); return v && *v == L"1"; }
+	std::wstring GetPropertyStr(std::string_view n) const { auto v = find(n); return v ? *v : std::wstring(); }
+	float GetPropertyNum(std::string_view n) const { auto v = find(n); return v ? std::wcstof(v->c_str(), nullptr) : 0.0f; }
 };
 struct EDITDATA { PropsMock Props; struct { int width = 100, height = 50; } objSize; };
 #define LinkAction(id, fn) (void)0

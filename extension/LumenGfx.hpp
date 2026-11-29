@@ -16,7 +16,7 @@ struct Run { int x0, x1, y0, y1, q; };   // lightmap cells [x0,x1) x [y0,y1), da
 //         smoothed stretching shows no seams); only tiles whose content changed are uploaded again, and scrolling
 //         uploads only the newly revealed tiles.
 // The mode follows the changes: more than 60% of the tiles changed -> full; three smaller updates in a row -> tiles.
-struct TileTex { std::vector<std::uint8_t> alpha; std::unique_ptr<DarkEdif::Surface> tex; };
+struct TileTex { std::vector<std::uint32_t> px; std::unique_ptr<DarkEdif::Surface> tex; };   // px: ARGB content incl. border
 
 struct LumenGfx {
 	std::unique_ptr<DarkEdif::Surface> mask;       // methods 0 and 1
@@ -28,7 +28,7 @@ struct LumenGfx {
 	int texOriginX = 0, texOriginY = 0;  // frame pixel of the full texture's top-left corner
 	int lastOriginX = 0, lastOriginY = 0, lastMw = 0, lastMh = 0;   // lightmap window of the last upload (both modes)
 	std::map<std::pair<int, int>, TileTex> tiles;   // key: world tile (lightmap pixels / tileSize)
-	std::vector<std::uint8_t> alpha, lastFull;      // current lightmap alpha; alpha of the full texture
+	std::vector<std::uint32_t> lastFull;            // ARGB content of the full texture
 	bool fullMode = true;
 	int smallStreak = 0;
 	bool uploaded = false;               // something drawable exists

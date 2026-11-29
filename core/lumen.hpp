@@ -27,6 +27,7 @@ struct Light {
 	float falloff = 2;        // exponent of (1 - d/r); 1 = linear, 2 = soft
 	int layer = 0;            // collision layer: only obstacles/casters on this layer block the light
 	bool enabled = true;
+	uint32_t color = 0xFFFFFF;   // 0xRRGGBB; white = plain light, anything else tints what it lights (see Engine::render)
 	// Optional attachment to a Fusion object (Fixed value, 0 = none).
 	long attachedObj = 0;
 	float offX = 0, offY = 0;
@@ -106,6 +107,7 @@ public:
 	bool setBrightness(int id, float b);
 	bool setFalloff(int id, float f);
 	bool setEnabled(int id, bool on);
+	bool setColor(int id, uint32_t rgb);
 	bool attach(int id, long obj, float offX, float offY, bool deleteWithObject);
 	bool detach(int id);
 	// resolver(obj, x, y): fill the object's centre and return true, or false if it is gone.
@@ -114,17 +116,27 @@ public:
 
 	// --- ambient ---
 	void setAmbient(float level01);
+	void setAmbientColor(uint32_t rgb);         // 0xRRGGBB: the colour of the darkness (black by default)
+	uint32_t ambientColor() const { return ambientColor_; }
+	void setTintEnabled(bool on);               // false: light colours are ignored (cheaper recompose); ambient colour stays
+	bool tintEnabled() const { return tintEnabled_; }
+	bool colorInUse() const { return colorUsed_; }   // the last composed lightmap has colour (needs an RGBA texture)
 	void setDivisor(int d);                    // runtime quality change; drops all cached light buffers
 	void setAlign(int a);                      // see Settings::align
 	float ambient() const { return ambient_; }
 
 	// --- obstacles ---
 	void resizeFrame(int frameW, int frameH, int cell = 0);   // cell > 0 also changes the obstacle cell size   // clears obstacles; registered casters are re-applied by updateCasters()
-	void addObstacle(int layer, const IRect& worldRect) { grid_.addRect(layer, worldRect); }
-	void clearObstacles(int layer);
+	void addObstacle(int layer, const IRect& worldRect);
+	bool removeObstacle(int layer, const IRect& worldRect);   // the rectangle added with exactly these values; false if none
+	void clearObstacles(int layer);                           // rectangles of one layer (object shadows stay)
+	void clearAllObstacles();                                 // rectangles of every layer
+	size_t obstacleCount() const { return rects_.size(); }
 	// Dynamic casters, keyed by Fusion object id. rectResolver returns the world rect or false if gone.
 	void addCaster(long obj, int layer);
 	void removeCaster(long obj);
+	void clearCasters();
+	size_t casterCount() const { return casters_.size(); }
 	using RectResolver = std::function<bool(long obj, IRect& rect)>;
 	void updateCastersRects(const RectResolver& r);              // rectangle-only casters
 	using ShapeResolver = std::function<bool(long obj, CasterInfo& info)>;
@@ -141,7 +153,7 @@ public:
 	// --- per-frame ---
 	// Returns true if the pixel buffer content changed (not merely the blit offset).
 	bool render(const View& v);
-	const std::vector<uint32_t>& pixels() const { return out_; }   // ARGB, rgb = 0, alpha = darkness
+	const std::vector<uint32_t>& pixels() const { return out_; }   // ARGB: alpha = how much the overlay covers, rgb = its colour
 	int mapWidth() const { return gw_; }
 	int mapHeight() const { return gh_; }
 	int blitX() const { return blitX_; }   // screen position to draw the lightmap at
@@ -179,8 +191,12 @@ private:
 	std::map<int, Light> lights_;
 	std::unordered_map<int, Cache> caches_;
 	std::map<long, Caster> casters_;
-	std::vector<uint32_t> out_, accum_;
+	std::vector<uint32_t> out_, accum_, tint_;
+	std::vector<std::pair<int, IRect>> rects_;   // obstacle rectangles added by the user (layer, rect)
 	float ambient_ = 0;
+	uint32_t ambientColor_ = 0;
+	bool colorUsed_ = false;
+	bool tintEnabled_ = true;
 	int backdropTarget_ = -1;
 	bool dirty_ = true;
 	int ox_ = 0, oy_ = 0, gw_ = 0, gh_ = 0, blitX_ = 0, blitY_ = 0;

@@ -20,6 +20,14 @@ int main(int argc, char** argv) {
 			std::ofstream(base + ".png", std::ios::binary).write((const char*)png.data(), (std::streamsize)png.size());
 			std::ofstream(base + ".alpha", std::ios::binary).write((const char*)a.data(), (std::streamsize)a.size());
 		}
+		// with colour (coloured lights): RGBA from ARGB, checked byte for byte
+		auto png = lumen::encodeArgbPng(px.data(), s.w, s.h, s.w);
+		const std::string base = dir + "/" + std::to_string(s.w) + "x" + std::to_string(s.h) + "c";
+		std::ofstream(base + ".png", std::ios::binary).write((const char*)png.data(), (std::streamsize)png.size());
+		std::ofstream(base + ".alpha", std::ios::binary).write((const char*)a.data(), (std::streamsize)a.size());
+		std::vector<std::uint8_t> rgba(px.size() * 4);
+		for (size_t i = 0; i < px.size(); ++i) { rgba[i * 4] = 0x12; rgba[i * 4 + 1] = 0x34; rgba[i * 4 + 2] = 0x56; rgba[i * 4 + 3] = a[i]; }
+		std::ofstream(base + ".rgba", std::ios::binary).write((const char*)rgba.data(), (std::streamsize)rgba.size());
 	}
 	return 0;
 }

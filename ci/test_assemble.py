@@ -104,13 +104,17 @@ def run(variant):
     # the SDK's DarkEdifPreBuildTool scans Extension.cpp for literal Link* calls: emulate that scan
     links = re.findall(r"Link(Action|Condition|Expression)\s*\(\s*(\d+)\s*,\s*(\w+)\s*\)", cpp)
     need(len(links) == len(GEN.ACTIONS) + len(GEN.CONDITIONS) + len(GEN.EXPRESSIONS), "pre-build tool would find %d Link calls" % len(links))
-    need(("Action", "0", "SetAmbient") in links and ("Expression", str(len(GEN.EXPRESSIONS) - 1), "LastError") in links, "Link calls content")
+    need(("Action", "0", "SetAmbient") in links and ("Expression", str(len(GEN.EXPRESSIONS) - 1), GEN.EXPRESSIONS[-1].fn) in links, "Link calls content")
     need("void CreateLightOnObject(int p0, RunObject* p1," in rd("Extension.hpp") or "void CreateLightOnObject(int p0, RunObject* p1" in rd("Extension.hpp"), "object parameters declared")
     need("LumenHandle()" in cpp and "if (x)" not in cpp and "ONE_SHOT" not in cpp, "handle body")
     if variant == "A":
         # every property name read in the assembled constructor must exist in the generated DarkExt.json
-        names = set(re.findall(r'(?:IsPropChecked|GetPropertyStr)\s*\(\s*(?:std::string_view\s*\()?\s*"([^"]+)"', cpp + rd("Extension.hpp")))
-        titles = {x["Title"] for x in json.loads(rd("DarkExt.json"))["UK English"]["Properties"]}
+        names = set(re.findall(r'(?:IsPropChecked|GetPropertyStr|GetPropertyNum)\s*\(\s*(?:std::string_view\s*\()?\s*"([^"]+)"', cpp + rd("Extension.hpp")))
+        props = json.loads(rd("DarkExt.json"))["UK English"]["Properties"]
+        titles = {x["Title"] for x in props if "Title" in x}     # FolderEnd entries have no title
+        need(len(names) == 7, "constructor reads all seven value properties (%s)" % sorted(names))
+        need(all(x["Type"] in ("Folder", "FolderEnd", "Checkbox", "Edit slider", "Color", "Combo Box") for x in props), "property types are DarkEdif names")
+        need(all(x.get("DefaultState") in x["Items"] for x in props if x["Type"] == "Combo Box"), "combo defaults are items")
         need(names <= titles and names, "property reads %s not all in JSON %s" % (names, titles))
         need("Checkbox within folder" not in cpp and "Editable 6" not in cpp, "template example property reads removed")
         need("\tLumenDisplay();" in cpp and "void Extension::Display()" in cpp, "display body (void in the real template)")
@@ -134,13 +138,14 @@ def run(variant):
     ak, ck = ("about", "actions") if variant == "B" else ("About", "Actions")
     need(j["Identifier"] == "LUMN" and "French" not in j and len(lang[ck]) == len(GEN.ACTIONS) and lang[ak]["Name"] == "Lumen", "json")
     am = lang.get("ActionMenu") or lang.get("actionmenu")
-    labels = [i[1] for g in am for i in g[1:]]
-    need("Create light on object" in labels and not any("%" in l for l in labels), "friendly menu labels: %s" % labels)
+    labels = GEN.menu_labels(am)
+    need("Create light at object" in labels and not any("%" in l for l in labels), "friendly menu labels: %s" % labels)
+    need(am[0] == "---" and am[-1] == "---" and sorted(GEN.menu_ids(am)) == list(range(len(GEN.ACTIONS))), "menu: separators, every action once")
     acts = lang.get("Actions") or lang.get("actions")
     obj = [x for x in acts if x["Title"].startswith("Create light %0 on %1")]
     need(len(obj) == 1 and obj[0]["Parameters"][1][0] == "Object", "object parameter in JSON")
-    props = [x["Title"] for x in (lang.get("Properties") or lang.get("properties"))]
-    need(props == ["Backdrop obstacles", "Pixel size"], "properties %s" % props)
+    props = [x.get("Title") for x in (lang.get("Properties") or lang.get("properties"))]
+    need(props == [p[1] for p in GEN.PROPERTIES], "properties %s" % props)
     for n in ("lumen.hpp", "lumen.cpp", "lumen_png.hpp", "lumen_mask.hpp", "LumenState.hpp", "LumenGfx.hpp", "LumenExt.cpp", "LumenMembers.inc", "LumenCtor.inc"):
         need(os.path.exists(os.path.join(p, n)), "missing " + n)
     need(os.path.exists(os.path.join(out, "template-reference", "Extension.hpp")), "reference snapshot")

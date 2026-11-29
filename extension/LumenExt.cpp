@@ -250,13 +250,21 @@ static void writeAlphaSurface(LumenState& S) {
 }
 
 // Encodes alpha (w x h, rows `stride` apart) as a PNG, writes it to this object's temp file and loads it as a GPU texture.
-static bool uploadPng(Extension& e, LumenState& S, const std::uint8_t* alpha, int w, int h, int stride, std::unique_ptr<Surface>& out) {
+// Pixels are ARGB (alpha = coverage, rgb = colour). With colour in use the PNG is RGBA with colour; otherwise the chosen
+// alpha-only format (RGBA black, grey + alpha, or palette).
+static bool uploadPng(Extension& e, LumenState& S, const std::uint32_t* argb, int w, int h, int stride, std::unique_ptr<Surface>& out) {
 	using clk = std::chrono::steady_clock;
 	static int logged = 0;
 	const bool logIt = logged < 3;
 	if (logIt) { ++logged; crumb("png: encode " + std::to_string(w) + "x" + std::to_string(h) + " format " + std::to_string(S.pngFormat)); }
 	const auto t0 = clk::now();
-	const std::vector<std::uint8_t> bytes = lumen::encodeAlphaPng8(alpha, w, h, stride, S.pngFormat);
+	std::vector<std::uint8_t> bytes;
+	if (S.engine.colorInUse()) bytes = lumen::encodeArgbPng(argb, w, h, stride);
+	else {
+		std::vector<std::uint8_t> a((size_t)w * h);
+		for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) a[(size_t)y * w + x] = (std::uint8_t)(argb[(size_t)y * stride + x] >> 24);
+		bytes = lumen::encodeAlphaPng8(a.data(), w, h, w, S.pngFormat);
+	}
 	const auto t1 = clk::now();
 	if (S.pngTag.empty()) S.pngTag = pngTagFor();
 	const std::filesystem::path path = pngPath(S.pngTag, S.pngSerial++ % 2);
@@ -283,25 +291,26 @@ static bool pngFull(Extension& e, LumenState& S) {
 	LumenGfx& G = *S.gfx;
 	const int mw = S.engine.mapWidth(), mh = S.engine.mapHeight();
 	const int ox = S.engine.originPxX(), oy = S.engine.originPxY();
-	if (G.tex && G.fullMode && G.lastFull == G.alpha && G.mw == mw && G.mh == mh && G.texOriginX == ox && G.texOriginY == oy) {
+	const std::vector<std::uint32_t>& px = S.engine.pixels();
+	if (G.tex && G.fullMode && G.lastFull == px && G.mw == mw && G.mh == mh && G.texOriginX == ox && G.texOriginY == oy) {
 		++S.uploadsSkipped;                              // the lightmap was recomposed but came out identical
 		return true;
 	}
-	if (!uploadPng(e, S, G.alpha.data(), mw, mh, mw, G.tex)) return false;
-	G.lastFull = G.alpha;
+	if (!uploadPng(e, S, px.data(), mw, mh, mw, G.tex)) return false;
+	G.lastFull = px;
 	G.mw = mw; G.mh = mh; G.texOriginX = ox; G.texOriginY = oy;
 	G.fullMode = true;
 	for (auto& kv : G.tiles) kv.second.tex.reset();     // tile textures are stale now (their recorded content stays)
 	return true;
 }
 
-static void tileContent(const LumenGfx& G, int mw, int mh, int T, int i, int j, std::vector<std::uint8_t>& out) {
+static void tileContent(const std::vector<std::uint32_t>& px, int mw, int mh, int T, int i, int j, std::vector<std::uint32_t>& out) {
 	const int W = T + 2;
 	out.resize((size_t)W * W);
 	for (int y = 0; y < W; ++y) {
 		const int sy = (std::max)(0, (std::min)(mh - 1, j * T + y - 1));
-		const std::uint8_t* row = &G.alpha[(size_t)sy * mw];
-		std::uint8_t* dst = &out[(size_t)y * W];
+		const std::uint32_t* row = &px[(size_t)sy * mw];
+		std::uint32_t* dst = &out[(size_t)y * W];
 		for (int x = 0; x < W; ++x) dst[x] = row[(std::max)(0, (std::min)(mw - 1, i * T + x - 1))];
 	}
 }
@@ -314,16 +323,17 @@ static bool pngTiles(Extension& e, LumenState& S) {
 	if (T <= 0 || mw % T || mh % T || ox % T || oy % T) return pngFull(e, S); // not tile-aligned (yet)
 	const int nx = mw / T, ny = mh / T, total = nx * ny;
 	std::map<std::pair<int, int>, TileTex> next;
-	std::vector<std::uint8_t> c;
+	std::vector<std::uint32_t> c;
+	const std::vector<std::uint32_t>& px = S.engine.pixels();
 	int changed = 0;
 	for (int j = 0; j < ny; ++j)
 		for (int i = 0; i < nx; ++i) {
 			const std::pair<int, int> key(ox / T + i, oy / T + j);
-			tileContent(G, mw, mh, T, i, j, c);
+			tileContent(px, mw, mh, T, i, j, c);
 			auto it = G.tiles.find(key);
 			TileTex& t = next[key];
-			if (it != G.tiles.end() && it->second.alpha == c) { t = std::move(it->second); continue; }
-			t.alpha = c; t.tex.reset();
+			if (it != G.tiles.end() && it->second.px == c) { t = std::move(it->second); continue; }
+			t.px = c; t.tex.reset();
 			++changed;
 		}
 	G.tiles.swap(next);                                  // tiles that left the lightmap are dropped
@@ -345,7 +355,7 @@ static bool pngTiles(Extension& e, LumenState& S) {
 	int uploaded = 0;
 	for (auto& kv : G.tiles) {
 		if (kv.second.tex) continue;
-		if (!uploadPng(e, S, kv.second.alpha.data(), T + 2, T + 2, T + 2, kv.second.tex)) return false;
+		if (!uploadPng(e, S, kv.second.px.data(), T + 2, T + 2, T + 2, kv.second.tex)) return false;
 		++uploaded;
 	}
 	if (!uploaded) ++S.uploadsSkipped;
@@ -354,11 +364,8 @@ static bool pngTiles(Extension& e, LumenState& S) {
 
 static bool writeMaskPng(Extension& e, LumenState& S) {
 	LumenGfx& G = *S.gfx;
-	const std::vector<uint32_t>& px = S.engine.pixels();
 	S.encodeMs = S.writeMs = S.loadMs = 0;
 	const long uploads0 = S.uploads;
-	G.alpha.resize(px.size());
-	for (size_t i = 0; i < px.size(); ++i) G.alpha[i] = (std::uint8_t)(px[i] >> 24);
 	const bool ok = S.tileSize > 0 ? pngTiles(e, S) : pngFull(e, S);
 	G.lastOriginX = S.engine.originPxX(); G.lastOriginY = S.engine.originPxY();
 	G.lastMw = S.engine.mapWidth(); G.lastMh = S.engine.mapHeight();
@@ -625,11 +632,24 @@ static void scanBackdrops(Extension& e, LumenState& S, const lumen::View& v) {
 
 // ------------------------------------------------------------------ frame loop
 
-void Extension::LumenInit(bool backdropObstacles, const std::wstring& pixelSize, int objW, int objH) {
+// Fusion colours (COLORREF) are 0x00BBGGRR; Lumen's are 0xRRGGBB.
+static std::uint32_t fromColorRef(std::uint32_t c) { return ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF); }
+static std::uint32_t toColorRef(std::uint32_t c) { return fromColorRef(c); }   // the same swap both ways
+static std::uint32_t rgbFrom(int r, int g, int b) {
+	auto c = [](int v) { return (std::uint32_t)(std::max)(0, (std::min)(255, v)); };
+	return (c(r) << 16) | (c(g) << 8) | c(b);
+}
+
+// Editor properties. Combo boxes are read as their item text (DarkEdif's GetPropertyNum does not accept them), so the
+// leading number of the text is used ("2 (balanced)" -> 2, "One texture" -> 0).
+void Extension::LumenInit(float ambientPercent, int ambientColor, bool backdropObstacles, const std::wstring& shadowShape,
+	const std::wstring& pixelSize, const std::wstring& tileSize, bool coloredLights, int objW, int objH) {
 	crumb("init: begin");
 	lumen::Engine::Settings st;
 	const long ps = std::wcstol(pixelSize.c_str(), nullptr, 10);
 	st.divisor = (ps >= 1 && ps <= 8) ? (int)ps : 2;
+	const long ts = std::wcstol(tileSize.c_str(), nullptr, 10);   // "One texture" reads as 0
+	const int tile = ts >= 16 && ts <= 1024 ? (int)ts : (tileSize.rfind(L"One", 0) == 0 ? 0 : kDefaultTile);
 	int fw = 1024, fh = 768;
 #ifdef FUSION_INTERNAL_ACCESS
 	fw = rhPtr->rhFrame->hdr.Width;
@@ -637,10 +657,15 @@ void Extension::LumenInit(bool backdropObstacles, const std::wstring& pixelSize,
 #endif
 	crumb("init: frame " + std::to_string(fw) + "x" + std::to_string(fh) + ", pixel size " + std::to_string(st.divisor));
 	st.cell = cellFor(fw, fh);
-	st.align = kDefaultTile;               // texture tiles of the PNG method (see pngTiles)
+	st.align = tile > 0 ? tile : 1;        // texture tiles of the PNG method (see pngTiles)
 	lx = std::make_unique<LumenState>(fw, fh, st);
-	lx->tileSize = kDefaultTile;
+	lx->tileSize = tile;
 	lx->backdropObstacles = backdropObstacles;
+	lx->engine.setAmbient((std::max)(0.0f, (std::min)(100.0f, ambientPercent)) / 100.0f);
+	lx->engine.setAmbientColor(fromColorRef((std::uint32_t)ambientColor));
+	lx->shapeMode = shadowShape.rfind(L"Bounding", 0) == 0 ? 0 : 1;
+	lx->engine.setTintEnabled(coloredLights);
+	crumb("init: ambient " + std::to_string((int)ambientPercent) + "%, tile " + std::to_string(tile) + ", shape mode " + std::to_string(lx->shapeMode));
 	lx->scanner.reset(fw, fh, st.cell);
 	int ow = objW, oh = objH;
 #ifdef FUSION_INTERNAL_ACCESS
@@ -860,6 +885,17 @@ void Extension::AddObstacleRect(int p0, int p1, int p2, int p3, int p4) {
 	lx->engine.addObstacle(lyr(p0), lumen::IRect{ p1, p2, p1 + p3, p2 + p4 });
 }
 void Extension::ClearObstacles(int p0) { lx->engine.clearObstacles(lyr(p0)); }
+void Extension::RemoveObstacleRect(int p0, int p1, int p2, int p3, int p4) {
+	if (!lx->engine.removeObstacle(lyr(p0), lumen::IRect{ p1, p2, p1 + p3, p2 + p4 }))
+		lx->lastError = "Remove shadow at custom rectangle: no rectangle with exactly that layer, position and size";
+}
+void Extension::ClearAllObstacles() { lx->engine.clearAllObstacles(); }
+void Extension::RemoveAllShadowCasterObjects() { lx->engine.clearCasters(); }
+
+void Extension::SetAmbientColor(int p0, int p1, int p2) { lx->engine.setAmbientColor(rgbFrom(p0, p1, p2)); }
+void Extension::SetLightColor(int p0, int p1, int p2, int p3) {
+	if (!lx->engine.setColor(p0, rgbFrom(p1, p2, p3))) fail(*lx, "Color: no such light", p0);
+}
 
 void Extension::AddShadowCasterObject(RunObject* p0, int p1) {
 	if (p0) lx->engine.addCaster(Runtime.FixedFromRunObjPtr(p0), lyr(p1));
@@ -914,6 +950,15 @@ void Extension::SetBackdropShadows(int p0, int p1, int p2, int p3) {
 
 void Extension::RescanBackdrops() { lx->backdropReset = true; }
 
+void Extension::SetColoredLights(int p0) { lx->engine.setTintEnabled(p0 != 0); }
+
+void Extension::SetBackdropShadowsOn(int p0) {
+	LumenState& S = *lx;
+	S.backdropObstacles = p0 != 0;
+	S.backdropReset = true;
+	if (!S.backdropObstacles) { S.engine.clearBackdrops(); S.backdropStatus = "off"; }
+}
+
 void Extension::SetTextureTiles(int p0) {
 	LumenState& S = *lx;
 	S.tileSize = p0 <= 0 ? 0 : (std::max)(16, (std::min)(1024, p0));
@@ -960,18 +1005,20 @@ float Extension::LightY(int p0) { auto* l = lx->engine.find(p0); return l ? l->y
 float Extension::LightRadius(int p0) { auto* l = lx->engine.find(p0); return l ? l->radius : 0.0f; }
 float Extension::LightBrightness(int p0) { auto* l = lx->engine.find(p0); return l ? l->brightness : 0.0f; }
 float Extension::Ambient() { return lx->engine.ambient(); }
+int Extension::AmbientColor() { return (int)toColorRef(lx->engine.ambientColor()); }
+int Extension::LightColor(int p0) { auto* l = lx->engine.find(p0); return l ? (int)toColorRef(l->color) : 0; }
 
 const TCHAR* Extension::DebugInfo() {
 	LumenState& S = *lx;
 	const lumen::Stats& st = S.engine.stats();
 	const LumenGfx* G = S.gfx;
-	static const char* fmtName[] = { "rgba", "grey+alpha", "palette" };
+	static const char* fmtName[] = { "rgba", "grey+alpha", "palette" };   // colour in use always means RGBA with colour
 	char b[1600];
 	std::snprintf(b, sizeof b,
 		"lights %d (visible %d, rebuilt %d), rays %ld, composes %d, lightmap %dx%d at pixel size %d, "
 		"window %dx%d, handle %.2f ms, mask write %.2f ms, method %s%s (blits %d, levels %d), transparent %d, copyalpha %d, smooth %d, "
 		"shadow shape mode %d state %d masks %d (copy alpha %d, copy mask %d, bank mask %d, box %d), last [%s], mask layout %s, "
-		"textures %s tile %d format %s: last update %d uploads (%d of %d tiles changed), encode %.2f write %.2f load %.2f ms, "
+		"color %s, textures %s tile %d format %s: last update %d uploads (%d of %d tiles changed), encode %.2f write %.2f load %.2f ms, "
 		"uploads %ld skipped %ld deferred %ld, "
 		"backdrops %s (%s, %s): tiles %d queued %d, cells %ld, tests %ld",
 		st.lightsTotal, st.lightsVisible, st.lightsRecomputed, st.raysCast, st.composes,
@@ -979,7 +1026,7 @@ const TCHAR* Extension::DebugInfo() {
 		S.winW, S.winH, S.lastRenderMs, S.lastMaskMs, methodName(S.strategy), S.strategyConfirmed ? " (confirmed)" : "",
 		S.runCount, S.levels, optTransparent(S) ? 1 : 0, optCopyAlpha(S) ? 1 : 0, optSmooth(S) ? 1 : 0,
 		S.shapeMode, S.shapeState, S.shapeMasks, S.shapeFrom[1], S.shapeFrom[2], S.shapeFrom[3], S.shapeFrom[0], S.shapeLast.c_str(), S.maskLayoutNote.c_str(),
-		(G && !G->fullMode && S.tileSize > 0) ? "tiles" : "full", S.tileSize, fmtName[S.pngFormat],
+		S.engine.colorInUse() ? (S.engine.tintEnabled() ? "on" : "on (ambient only, colored lights off)") : (S.engine.tintEnabled() ? "off" : "off (colored lights off)"), (G && !G->fullMode && S.tileSize > 0) ? "tiles" : "full", S.tileSize, fmtName[S.pngFormat],
 		S.lastUploads, S.lastTilesChanged, S.tilesTotal, S.encodeMs, S.writeMs, S.loadMs,
 		S.uploads, S.uploadsSkipped, S.uploadsDeferred,
 		S.backdropObstacles ? "on" : "off", S.backdropStatus.c_str(), S.bdMeaningNote.c_str(), S.scanner.tilesDone(), S.scanner.tilesQueued(),
