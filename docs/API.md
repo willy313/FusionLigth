@@ -124,6 +124,9 @@ In the order of the action menu.
   - Integer: Shape (1 = image transparency, 0 = bounding box)
 - **Set shadow layer**: Set shadow layer to <Shadow layer> for lights and shadows created from now on
   - Integer: Shadow layer (1 = the usual one)
+- **Set shadow layer of active object**: Set shadow layer of <Object> to <Shadow layer> (it casts shadows from now on)
+  - Object: Object
+  - Integer: Shadow layer
 
 ### Performance
 - **Set lightmap pixel size**: Set lightmap pixel size to <Pixel size> (1 = sharpest, 4 = fastest)

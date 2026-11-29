@@ -139,6 +139,7 @@ public:
 	// Dynamic casters, keyed by Fusion object id. rectResolver returns the world rect or false if gone.
 	void addCaster(long obj, int layer);
 	void removeCaster(long obj);
+	void setCasterLayer(long obj, int layer);   // moves a caster to another layer (adds it if it is not one yet)
 	void clearCasters();
 	size_t casterCount() const { return casters_.size(); }
 	using RectResolver = std::function<bool(long obj, IRect& rect)>;

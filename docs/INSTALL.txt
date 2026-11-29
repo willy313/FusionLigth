@@ -40,7 +40,11 @@ How it works in one minute
 * Shadow layers: a light is only blocked by shadows with the same layer number. Keep everything on layer 1 unless some
   lights should ignore some shadows (for example a lantern that shines through tree tops but not through walls: walls
   on 1, trees on 2, lantern on 1). New lights and new shadows get the "Shadow layer" property's number; "Set shadow
-  layer" changes it for what is created next, and "Set light shadow layer" moves one light.
+  layer" changes it for what is created next, "Set light shadow layer" moves one light, and "Set shadow layer of
+  active object" puts objects on a layer (it also makes them cast shadows).
+  Use "Set shadow layer of active object" for objects with several instances: Fusion runs object actions for the second
+  and later instances AFTER the rest of the event's actions, so "Set shadow layer 2 / Add shadow at active object /
+  Set shadow layer 1" would put only the first instance on layer 2.
 * Shadows:
     - "Add shadow at active object": any object in the event editor; runs once per instance and follows it.
     - Backdrops: with "Backdrops cast shadows" ticked (default), every backdrop whose obstacle type is Obstacle or

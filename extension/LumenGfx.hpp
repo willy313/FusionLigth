@@ -32,5 +32,7 @@ struct LumenGfx {
 	bool fullMode = true;
 	int smallStreak = 0;
 	bool uploaded = false;               // something drawable exists
+	std::unique_ptr<DarkEdif::Surface> frame;   // wrapper of Fusion's current frame surface (see frameSurface in LumenExt.cpp)
+	void* frameSurf = nullptr;           // the cSurface it wraps
 };
 

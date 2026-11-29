@@ -72,6 +72,8 @@ struct LumenState {
 	long uploads = 0, uploadsSkipped = 0, uploadsDeferred = 0, uploadedPixels = 0;
 	int lastUploads = 0, lastTilesChanged = 0, tilesTotal = 0;
 	int alphaPitch = 0;
+	long handles = 0, draws = 0;     // Handle() and Display() calls that drew (DebugInfo)
+	int frameSurfaceChanges = 0;
 
 	LumenState(int fw, int fh, const lumen::Engine::Settings& s) : engine(fw, fh, s), frameW(fw), frameH(fh) {}
 	~LumenState();

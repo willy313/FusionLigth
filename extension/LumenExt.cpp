@@ -689,6 +689,7 @@ void Extension::LumenInit(float ambientPercent, int ambientColor, int lightColor
 REFLAG Extension::LumenHandle() {
 	if (!lx) return (REFLAG)0;
 	LumenState& S = *lx;
+	++S.handles;
 	static int handleCalls = 0;
 	if (handleCalls < 3) crumb("handle #" + std::to_string(++handleCalls));
 	const auto t0 = std::chrono::steady_clock::now();
@@ -749,6 +750,26 @@ static void drawBlendTest(Extension& e, LumenState& S, Surface& D) {
 	}
 }
 
+// Fusion's frame surface. DarkEdif's CreateFromMainWindow wraps it once per run, in a static, and returns that wrapper from
+// then on; after "Restart the current frame" nothing was drawn (the scene showed fully lit), which fits a window surface
+// that Fusion rebuilt while the static still pointed at the old one. So the current surface is fetched on every draw
+// (WinGetSurface, what CreateFromMainWindow itself calls) and wrapped again whenever it changes.
+static Surface& frameSurface(Extension& e, LumenState& S) {
+	Surface& cached = Surface::CreateFromMainWindow(e.rhPtr);   // still called once: it fills DarkEdif's driver info
+#ifdef _WIN32
+	cSurface* cur = WinGetSurface((int)Edif::SDK->mV->mvIdEditWin);
+	if (cur && cur->IsValid()) {
+		if (!S.gfx->frame || S.gfx->frameSurf != cur) {
+			if (S.gfx->frameSurf && S.gfx->frameSurf != cur) { ++S.frameSurfaceChanges; crumb("display: the frame surface changed, wrapping the new one"); }
+			S.gfx->frame = std::make_unique<Surface>(e.rhPtr, cur, true);
+			S.gfx->frameSurf = cur;
+		}
+		return *S.gfx->frame;
+	}
+#endif
+	return cached;
+}
+
 REFLAG Extension::LumenDisplay() {
 	if (!lx) return (REFLAG)0;
 	LumenState& S = *lx;
@@ -774,7 +795,8 @@ REFLAG Extension::LumenDisplay() {
 	LumenGfx& G = *S.gfx;
 
 	if (logIt) crumb("display: getting frame surface");
-	Surface& D = Surface::CreateFromMainWindow(rhPtr);   // a reference to Fusion's frame surface
+	Surface& D = frameSurface(*this, S);
+	++S.draws;
 	// Camera read at draw time (no one-tick lag); the lightmap itself was built in Handle().
 	const int d = S.engine.settings().divisor;
 	const int ox = S.engine.originPxX() - rhPtr->get_WindowX(), oy = S.engine.originPxY() - rhPtr->get_WindowY();
@@ -962,6 +984,11 @@ void Extension::SetBackdropShadows(int p0, int p1, int p2, int p3) {
 void Extension::RescanBackdrops() { lx->backdropReset = true; }
 
 void Extension::SetShadowLayer(int p0) { lx->defaultLayer = lyr(p0); }
+// The layer is a parameter here, not the default: Fusion runs object actions for the second and later instances AFTER the
+// rest of the event's actions, so "Set shadow layer 2 / Add shadow / Set shadow layer 1" put only the first instance on 2.
+void Extension::SetObjectShadowLayer(RunObject* p0, int p1) {
+	if (p0) lx->engine.setCasterLayer(Runtime.FixedFromRunObjPtr(p0), lyr(p1));
+}
 void Extension::SetLightShadowLayer(int p0, int p1) { if (!lx->engine.setLayer(p0, lyr(p1))) fail(*lx, "Shadow layer: no such light", p0); }
 void Extension::SetDefaultLightColor(int p0, int p1, int p2) { lx->defaultColor = rgbFrom(p0, p1, p2); }
 void Extension::SetDefaultFalloff(float p0) { lx->defaultFalloff = (std::max)(0.1f, p0); }
@@ -1038,7 +1065,8 @@ const TCHAR* Extension::DebugInfo() {
 		"shadow shape mode %d state %d masks %d (copy alpha %d, copy mask %d, bank mask %d, box %d), last [%s], mask layout %s, "
 		"color %s, textures %s tile %d format %s: last update %d uploads (%d of %d tiles changed), encode %.2f write %.2f load %.2f ms, "
 		"uploads %ld skipped %ld deferred %ld, "
-		"backdrops %s (%s, %s): tiles %d queued %d, cells %ld, tests %ld",
+		"backdrops %s (%s, %s): tiles %d queued %d, cells %ld, tests %ld, "
+		"handles %ld draws %ld frame surface changes %d",
 		st.lightsTotal, st.lightsVisible, st.lightsRecomputed, st.raysCast, st.composes,
 		S.engine.mapWidth(), S.engine.mapHeight(), S.engine.settings().divisor,
 		S.winW, S.winH, S.lastRenderMs, S.lastMaskMs, methodName(S.strategy), S.strategyConfirmed ? " (confirmed)" : "",
@@ -1048,7 +1076,7 @@ const TCHAR* Extension::DebugInfo() {
 		S.lastUploads, S.lastTilesChanged, S.tilesTotal, S.encodeMs, S.writeMs, S.loadMs,
 		S.uploads, S.uploadsSkipped, S.uploadsDeferred,
 		S.backdropObstacles ? "on" : "off", S.backdropStatus.c_str(), S.bdMeaningNote.c_str(), S.scanner.tilesDone(), S.scanner.tilesQueued(),
-		S.scanner.cellsFound(), S.scanner.tests());
+		S.scanner.cellsFound(), S.scanner.tests(), S.handles, S.draws, S.frameSurfaceChanges);
 	return text(S, b);
 }
 

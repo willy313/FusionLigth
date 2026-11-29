@@ -108,6 +108,8 @@ ACTIONS = [
  Act("SetDefaultEdge", "Set default edge lighting", "Set default edge lighting of new lights to %0 pixels",
      [(F, "Edge lighting in pixels (0 = none)")], "Lights"),
  Act("SetLightEdge", "Set light edge lighting", "Set edge lighting of light %0 to %1 pixels", [(I, "Light ID"), (F, "Edge lighting in pixels (0 = none)")], "Lights"),
+ Act("SetObjectShadowLayer", "Set shadow layer of active object", "Set shadow layer of %0 to %1 (it casts shadows from now on)",
+     [(O, "Object"), (I, "Shadow layer")], "Shadows"),
  Act("SetColoredLights", "Set colored lights on/off", "Set colored lights %0 (1 = on, 0 = off: lights are white, which is faster)",
      [(I, "On (1) or off (0)")], "Performance"),
 ]
@@ -130,7 +132,7 @@ ACTION_MENU = [
      ("Active objects", ["AddShadowCasterObject", "AddObstacleRect"]),
    ]),
    ("Remove shadow casting", ["RemoveShadowCasterObject", "RemoveObstacleRect", "RemoveAllShadowCasterObjects", "ClearAllObstacles", "ClearObstacles"]),
-   ("Shadow settings", ["SetShadowShape", "SetShadowLayer"]),
+   ("Shadow settings", ["SetShadowShape", "SetShadowLayer", "SetObjectShadowLayer"]),
  ]),
  ("Performance", ["SetQuality", "SetTextureTiles", "SetColoredLights", "SetMaxTextureUpdates"]),
  ("Light debug", ["SetRenderOptions", "ShowBlendTest", "SetTextureFormat", "DebugShadowMask", "DebugShadowSource", "DebugBackdropMeaning"]),

@@ -242,6 +242,14 @@ void Engine::clearAllObstacles() {
 	rects_.clear();
 }
 
+void Engine::setCasterLayer(long obj, int layer) {
+	auto it = casters_.find(obj);
+	if (it == casters_.end()) { addCaster(obj, layer); return; }
+	if (it->second.layer == layer) return;
+	unstamp(it->second);
+	it->second.layer = layer;                    // stamped on the new layer at the next updateCasters
+}
+
 void Engine::clearCasters() {
 	for (auto& kv : casters_) unstamp(kv.second);
 	casters_.clear();

@@ -573,7 +573,7 @@ int main() {
 		r.winX = 300; x.LumenHandle(); x.LumenDisplay();              // the window moved: never deferred
 		CHECK(x.lx->uploads > up3 && !x.lx->maskDirty);
 		x.SetMaxTextureUpdates(0);
-		CHECK(std::wcsstr(x.DebugInfo(), L"format rgba") != nullptr);
+		CHECK(std::wcsstr(x.DebugInfo(), L"format rgba") != nullptr && std::wcsstr(x.DebugInfo(), L"frame surface changes 0") != nullptr);
 		setenv("TMPDIR", dir1.c_str(), 1);
 	}
 	// ---- editor properties, colour and the new shadow actions
@@ -674,6 +674,19 @@ int main() {
 			RunObject c2 = makeObj(0x30003, 600, 600, 20, 20, 10, 10); x.Runtime.objects[c2.fixed] = &c2;
 			x.AddShadowCasterObject(&c2); x.AddObstacleRect(700, 700, 10, 10); x.LumenHandle();
 			CHECK(g.solid(1, 600 / CELL, 600 / CELL) && !g.solid(0, 600 / CELL, 600 / CELL) && g.solid(1, 705 / CELL, 705 / CELL));   // on layer 2
+			// Fusion runs object actions for later instances after the rest of the event: replay that order. With the
+			// default-layer approach the second instance lands on layer 1; with the layer as a parameter it does not.
+			RunObject d1 = makeObj(0x30004, 800, 600, 20, 20, 10, 10), d2 = makeObj(0x30005, 860, 600, 20, 20, 10, 10);
+			x.Runtime.objects[d1.fixed] = &d1; x.Runtime.objects[d2.fixed] = &d2;
+			x.SetShadowLayer(2); x.AddShadowCasterObject(&d1); x.SetShadowLayer(1); x.AddShadowCasterObject(&d2);   // the replayed order
+			x.LumenHandle();
+			CHECK(g.solid(1, 800 / CELL, 600 / CELL) && g.solid(0, 860 / CELL, 600 / CELL));   // the trap: d2 ended on layer 1
+			x.SetObjectShadowLayer(&d1, 2); x.SetObjectShadowLayer(&d2, 2); x.LumenHandle();   // per instance, layer as a parameter
+			CHECK(g.solid(1, 860 / CELL, 600 / CELL) && !g.solid(0, 860 / CELL, 600 / CELL) && g.solid(1, 800 / CELL, 600 / CELL));
+			RunObject d3 = makeObj(0x30006, 900, 600, 20, 20, 10, 10); x.Runtime.objects[d3.fixed] = &d3;
+			x.SetObjectShadowLayer(&d3, 3); x.LumenHandle();                                   // not casting yet: starts casting on that layer
+			CHECK(g.solid(2, 900 / CELL, 600 / CELL) && x.lx->engine.casterCount() == 4);
+			x.SetObjectShadowLayer(nullptr, 2);                                                // no crash
 			x.ClearObstacles(2); x.RemoveAllShadowCasterObjects(); x.LumenHandle();
 			x.SetShadowLayer(1); x.SetDefaultLightColor(255, 255, 255); x.SetDefaultFalloff(2); x.SetDefaultEdge(2); x.DeleteLight(20);
 		}
