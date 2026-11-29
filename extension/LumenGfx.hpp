@@ -4,6 +4,7 @@
 #include "Common.hpp"
 #include "lumen_direct.hpp"
 #include "lumen_gpu.hpp"
+#include "lumen_soft.hpp"
 #include <map>
 #include <string>
 #include <memory>
@@ -51,6 +52,12 @@ struct LumenGfx {
 	// method 5, gpu: the Direct3D 11 renderer and the Fusion render target it draws into (see writeGpu in LumenExt.cpp)
 	std::unique_ptr<lumen::GpuRenderer> gpu;
 	std::unique_ptr<cSurface, CSurfaceDelete> gpuRT;
+	// Standard display mode: Lumen blends into the frame's pixels itself
+	lumen::SoftCompositor soft;
+	int softLayout = 0;                  // 0 = not measured yet, 1 = known, -1 = cannot be used
+	bool softTopDown = true; int softR = 2, softG = 1, softB = 0;
+	std::string softNote = "not used";
+	long softComposes = -1;              // the engine's compose count at the last soft draw
 	int gpuW = 0, gpuH = 0;
 	std::string gpuNote = "not used";
 };

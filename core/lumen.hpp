@@ -106,6 +106,8 @@ public:
 	Engine& operator=(const Engine&) = delete;
 	void setThreads(int n);                    // worker threads besides the caller; default: CPU cores - 1, at most 7
 	int threads() const;
+	// runs fn(begin, end) over [0, count) in pieces on the worker threads; serially for small counts
+	void parallelFor(int count, int minPerPiece, const std::function<void(int, int)>& fn);
 	// GPU mode: render() casts the shadow rays of changed lights but leaves the pixels to the GPU (pixels() stays empty);
 	// gpuFrame() then describes everything the shader needs.
 	void setGpuMode(bool on);
@@ -240,8 +242,6 @@ private:
 	IRect gpuMaskRect_{ 0, 0, 0, 0 };
 	bool gpuMaskStale_ = true;
 	std::uint64_t gpuMaskVersion_ = 0, hitsCounter_ = 0;
-	// runs fn(begin, end) over [0, count) in pieces on the pool; serially for small counts
-	void parallelFor(int count, int minPerPiece, const std::function<void(int, int)>& fn);
 };
 
 // Reads backdrop obstacles into the engine's backdrop layer, a tile at a time. Each tile is searched as a quadtree with a

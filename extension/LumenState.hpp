@@ -84,6 +84,9 @@ struct LumenState {
 	long redisplays = 0;
 	bool redisplayAsked = false;     // this frame's Handle asked for a full redraw
 	bool alwaysRedisplay = false;    // Fusion drew Lumen on a frame without one: redraw every frame
+	bool softDrawing = true;         // Standard mode: Lumen blends into the frame itself (Debug: Standard mode drawing)
+	bool softActive = false;         // ...and that works
+	long softDraws = 0;
 	bool askedPrev = false;          // the frame before asked for a full redraw
 	std::string frameTrace;          // Standard mode, first frames: A = full redraw asked, digit = draws (DebugInfo)
 	double drawMs = 0;               // the last Display() call

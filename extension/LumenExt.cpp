@@ -1108,7 +1108,7 @@ REFLAG Extension::LumenHandle() {
 	}
 	S.askedPrev = S.redisplayAsked;
 	S.redisplayAsked = false;
-	if (S.softwareDisplay && (redraw || S.alwaysRedisplay)) { Runtime.Redisplay(); ++S.redisplays; S.redisplayAsked = true; }
+	if (S.softwareDisplay && !S.softActive && (redraw || S.alwaysRedisplay)) { Runtime.Redisplay(); ++S.redisplays; S.redisplayAsked = true; }
 	return redraw ? REFLAG::DISPLAY : (REFLAG)0;
 }
 
@@ -1154,6 +1154,84 @@ static Surface& frameSurface(Extension& e, LumenState& S) {
 	return cached;
 }
 
+// ------------------------------------------------------------------ Standard display mode: Lumen blends into the frame
+// Fusion's software blit of a window-sized texture took about 3 ms, and it needed a full redraw every frame (Fusion calls
+// Lumen's draw routine every frame without redrawing what is under it). Instead Lumen locks the frame's pixels and blends
+// the lightmap in itself, keeping a copy of the scene without Lumen (lumen::SoftCompositor), on its worker threads.
+#ifdef _WIN32
+static bool softMeasure(LumenGfx& G, cSurface* fs, int w, int h) {
+	const int depth = fs->GetDepth();
+	if (depth != 24 && depth != 32) { G.softNote = "colour depth " + std::to_string(depth); G.softLayout = -1; return false; }
+	const int bpp = depth / 8, P = fs->GetPitch();
+	if (std::abs(P) < w * bpp) { G.softNote = "pitch too small"; G.softLayout = -1; return false; }
+	std::uint8_t* buf = fs->LockBuffer();
+	if (!buf) { G.softNote = "LockBuffer gave no memory"; G.softLayout = -1; return false; }
+	const int sh = fs->GetHeight(), N = 64;
+	std::vector<std::array<std::uint8_t, 3>> first(N), lastRow(N);
+	std::vector<int> xs(N);
+	for (int i = 0; i < N; ++i) {
+		xs[i] = (int)((long long)(w - 1) * i / (N - 1));
+		std::memcpy(first[i].data(), buf + (size_t)xs[i] * bpp, 3);
+		std::memcpy(lastRow[i].data(), buf + (std::ptrdiff_t)P * (sh - 1) + (size_t)xs[i] * bpp, 3);
+	}
+	fs->UnlockBuffer(buf);
+	// Which screen row is memory row 0, and the channel order: compared with GetPixel along the top and bottom rows.
+	int topBgr = 0, topRgb = 0, botBgr = 0, botRgb = 0, differ = 0;
+	for (int i = 0; i < N; ++i) {
+		COLORREF t = 0, b = 0;
+		fs->GetPixel(xs[i], 0, t); fs->GetPixel(xs[i], sh - 1, b);
+		if (t != b) ++differ;
+		auto bgr = [](const std::array<std::uint8_t, 3>& p, COLORREF c) { return p[0] == GetBValue(c) && p[1] == GetGValue(c) && p[2] == GetRValue(c); };
+		auto rgb = [](const std::array<std::uint8_t, 3>& p, COLORREF c) { return p[0] == GetRValue(c) && p[1] == GetGValue(c) && p[2] == GetBValue(c); };
+		topBgr += bgr(first[i], t) && bgr(lastRow[i], b); topRgb += rgb(first[i], t) && rgb(lastRow[i], b);
+		botBgr += bgr(first[i], b) && bgr(lastRow[i], t); botRgb += rgb(first[i], b) && rgb(lastRow[i], t);
+	}
+	if (differ < 4) { G.softNote = "waiting for a picture that tells the layout"; return false; }   // try again next frame
+	bool topDown, isBgr;
+	if (topBgr == N) { topDown = true; isBgr = true; }
+	else if (botBgr == N) { topDown = false; isBgr = true; }
+	else if (topRgb == N) { topDown = true; isBgr = false; }
+	else if (botRgb == N) { topDown = false; isBgr = false; }
+	else { G.softNote = "pixel layout not recognised"; G.softLayout = -1; return false; }
+	G.softTopDown = topDown; G.softR = isBgr ? 2 : 0; G.softG = 1; G.softB = isBgr ? 0 : 2;
+	G.softLayout = 1;
+	G.softNote = std::string(topDown ? "top-down " : "bottom-up ") + std::to_string(depth) + "-bit " + (isBgr ? "BGR" : "RGB");
+	crumb("soft: " + G.softNote);
+	return true;
+}
+
+static bool drawSoft(Extension& e, LumenState& S, Surface& D) {
+	LumenGfx& G = *S.gfx;
+	cSurface* fs = D.surf;
+	if (!fs || G.softLayout < 0) return false;
+	const int sw = fs->GetWidth(), sh = fs->GetHeight();
+	const int w = (std::min)(S.winW, sw), h = (std::min)(S.winH, sh);
+	const int mw = S.engine.mapWidth(), mh = S.engine.mapHeight();
+	const std::vector<std::uint32_t>& px = S.engine.pixels();
+	if (w <= 0 || h <= 0 || px.size() != (size_t)mw * mh || mw <= 0) return false;
+	if (G.softLayout == 0 && !softMeasure(G, fs, w, h)) return false;
+	std::uint8_t* buf = fs->LockBuffer();
+	if (!buf) { G.softNote = "LockBuffer gave no memory"; G.softLayout = -1; return false; }
+	const int P = fs->GetPitch();
+	lumen::SoftTarget t;
+	t.row0 = G.softTopDown ? buf : buf + (std::ptrdiff_t)P * (sh - 1);
+	t.pitch = G.softTopDown ? P : -P;
+	t.bpp = fs->GetDepth() / 8; t.r = G.softR; t.g = G.softG; t.b = G.softB; t.width = w; t.height = h;
+	const int camX = e.rhPtr->get_WindowX(), camY = e.rhPtr->get_WindowY();
+	lumen::SoftLightmap m;
+	m.px = px.data(); m.width = mw; m.height = mh; m.stride = mw; m.divisor = S.engine.settings().divisor;
+	m.offX = camX - S.engine.originPxX(); m.offY = camY - S.engine.originPxY();
+	const long composes = S.engine.stats().composes;
+	G.soft.compose(t, m, camX, camY, G.softComposes == composes,
+		[&](int n, const std::function<void(int, int)>& fn) { S.engine.parallelFor(n, 16, fn); });
+	fs->UnlockBuffer(buf);
+	G.softComposes = composes;
+	return true;
+}
+#else
+static bool drawSoft(Extension&, LumenState&, Surface&) { return false; }
+#endif
+
 REFLAG Extension::LumenDisplay() {
 	if (!lx) return (REFLAG)0;
 	LumenState& S = *lx;
@@ -1165,6 +1243,17 @@ REFLAG Extension::LumenDisplay() {
 	const bool logIt = displayCalls < 3;
 	if (logIt) { ++displayCalls; crumb("display #" + std::to_string(displayCalls) + ": begin"); }
 	if (S.engine.mapWidth() <= 0 || (S.engine.pixels().empty() && !S.engine.gpuMode())) return (REFLAG)0;
+	if (S.softwareDisplay && S.softDrawing && S.gfx && !S.engine.gpuMode()) {
+		Surface& D = frameSurface(*this, S);
+		const bool was = S.softActive;
+		S.softActive = drawSoft(*this, S, D);
+		if (S.softActive) {
+			++S.draws; ++S.softDraws;
+			S.maskDirty = false;                         // no texture to upload: the pixels are blended straight in
+			return (REFLAG)0;
+		}
+		if (was) { S.gfx->soft.reset(); S.maskDirty = true; S.forceRedraw = true; crumb("soft: stopped (" + S.gfx->softNote + "), Fusion draws again"); }
+	}
 	if (S.maskDirty) {
 		// The optional cap on uploads per second (frame skipping happens in LumenHandle). A deferred upload keeps the old
 		// textures, so it only happens while they still cover the window.
@@ -1452,6 +1541,12 @@ void Extension::SetTextureFormat(int p0) {
 
 void Extension::SetMaxTextureUpdates(int p0) { lx->maxUploadsPerSec = (std::max)(0, p0); }
 
+void Extension::DebugStandardDrawing(int p0) {
+	lx->softDrawing = p0 == 0;
+	if (!lx->softDrawing && lx->softActive) { lx->softActive = false; lx->maskDirty = true; lx->forceRedraw = true; }
+	if (lx->gfx) lx->gfx->soft.reset();
+}
+
 void Extension::DebugGpuPremultiply(int p0) { lx->gpuPremultiply = p0 != 0; lx->maskDirty = true; lx->forceRedraw = true; }
 
 void Extension::DebugBackdropMeaning(int p0) {
@@ -1500,7 +1595,7 @@ const TCHAR* Extension::DebugInfo() {
 		"gpu: %s, direct: %s, color %s, textures %s tile %d format %s: last update %d uploads (%d of %d tiles changed), encode %.2f write %.2f load %.2f ms, "
 		"uploads %ld skipped %ld deferred %ld, frame skipping up to %d (skipped %ld, calculation %.2f ms on %d threads, upload cost one texture %.1f ms, tile %.1f ms), "
 		"backdrops %s (%s, %s): tiles %d queued %d, cells %ld, tests %ld, "
-		"handles %ld draws %ld (last frame %d) frame surface changes %d, display %s (full redraws %ld%s, zone draws %ld, clip at full redraw %s, at zone draw %s, draw %.2f ms, frames [%s]), ambient-only scrolls %ld",
+		"handles %ld draws %ld (last frame %d) frame surface changes %d, display %s (full redraws %ld%s, zone draws %ld, clip at full redraw %s, at zone draw %s, draw %.2f ms, frames [%s]), standard drawing %s (%s, %ld draws, last %ld pixels changed), ambient-only scrolls %ld",
 		st.lightsTotal, st.lightsVisible, st.lightsRecomputed, st.raysCast, st.composes,
 		S.engine.mapWidth(), S.engine.mapHeight(), S.engine.settings().divisor,
 		S.winW, S.winH, S.lastRenderMs, S.lastMaskMs, methodName(S.strategy), S.strategyConfirmed ? " (confirmed)" : "",
@@ -1512,7 +1607,8 @@ const TCHAR* Extension::DebugInfo() {
 		S.uploads, S.uploadsSkipped, S.uploadsDeferred, S.frameSkipMax, S.framesSkipped, S.lastCalcMs, S.engine.threads() + 1, S.avgFullMs, S.avgTileMs,
 		S.backdropObstacles ? "on" : "off", S.backdropStatus.c_str(), S.bdMeaningNote.c_str(), S.scanner.tilesDone(), S.scanner.tilesQueued(),
 		S.scanner.cellsFound(), S.scanner.tests(), S.handles, S.draws, S.drawsLastFrame, S.frameSurfaceChanges,
-		S.softwareDisplay ? "standard" : "direct3d", S.redisplays, S.alwaysRedisplay ? ", every frame" : ", only on changes", S.zoneDraws, S.clipFull.c_str(), S.clipZone.c_str(), S.drawMs, S.frameTrace.c_str(), S.uniformMoves);
+		S.softwareDisplay ? "standard" : "direct3d", S.redisplays, S.alwaysRedisplay ? ", every frame" : ", only on changes", S.zoneDraws, S.clipFull.c_str(), S.clipZone.c_str(), S.drawMs, S.frameTrace.c_str(),
+		!S.softDrawing ? "fusion (set)" : S.softActive ? "lumen" : "fusion", G ? G->softNote.c_str() : "-", S.softDraws, G ? G->soft.changedPixels() : 0L, S.uniformMoves);
 	return text(S, b);
 }
 

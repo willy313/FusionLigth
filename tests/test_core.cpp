@@ -1,6 +1,10 @@
 #include "../core/lumen.hpp"
 #include "../core/lumen_mask.hpp"
 #include "../core/lumen_direct.hpp"
+#include "../core/lumen_soft.hpp"
+#include <array>
+#include <cstring>
+#include <functional>
 #include <chrono>
 #include <vector>
 #include <cstdio>
@@ -675,6 +679,75 @@ static void test_uniform_scroll() {
 	CHECK(!e.render(v));                                     // the same in GPU mode
 }
 
+// Standard display mode: Fusion keeps the picture, redraws zones, scrolls by redrawing or by moving the old picture.
+static void test_soft_compositor() {
+	const int W = 64, H = 40, BPP = 3, WORLD = 200;
+	// the world: a pattern; a "sprite" (solid square) that can move
+	auto worldPx = [&](int x, int y, int sx, int sy) -> std::array<std::uint8_t, 3> {
+		if (x >= sx && x < sx + 8 && y >= sy && y < sy + 8) return { 250, 250, 250 };
+		return { (std::uint8_t)((x * 7) & 255), (std::uint8_t)((y * 5) & 255), (std::uint8_t)((x + y) & 255) };
+	};
+	std::vector<std::uint8_t> frame((size_t)W * H * BPP);
+	auto drawScene = [&](int camX, int camY, int sx, int sy, int x0, int y0, int x1, int y1) {   // Fusion redraws a zone
+		for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) {
+			auto p = worldPx(x + camX, y + camY, sx, sy);
+			std::memcpy(&frame[((size_t)y * W + x) * BPP], p.data(), 3);
+		}
+	};
+	// lightmap over the world, divisor 2: darkness varies, coloured
+	const int D = 2, LW = WORLD / D, LH = WORLD / D;
+	std::vector<std::uint32_t> lm((size_t)LW * LH);
+	for (int y = 0; y < LH; ++y) for (int x = 0; x < LW; ++x) lm[(size_t)y * LW + x] = ((std::uint32_t)((x * 3 + y) % 256) << 24) | 0x102030u;
+	auto expected = [&](int camX, int camY, int sx, int sy, int x, int y) {
+		auto p = worldPx(x + camX, y + camY, sx, sy);
+		const std::uint32_t v = lm[(size_t)((y + camY) / D) * LW + (x + camX) / D], a = v >> 24;
+		const std::uint32_t k[3] = { (v >> 16) & 255, (v >> 8) & 255, v & 255 };
+		std::array<int, 3> o;
+		for (int i = 0; i < 3; ++i) o[i] = (int)((p[i] * (255 - a) + k[i] * a + 127) / 255);
+		return o;
+	};
+	auto check = [&](int camX, int camY, int sx, int sy) {
+		int bad = 0;
+		for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) {
+			auto e = expected(camX, camY, sx, sy, x, y);
+			for (int i = 0; i < 3; ++i) if (std::abs(e[i] - (int)frame[((size_t)y * W + x) * BPP + i]) > 1) ++bad;
+		}
+		return bad;
+	};
+	lumen::SoftCompositor sc;
+	auto serial = [](int n, const std::function<void(int, int)>& fn) { fn(0, n); };
+	auto compose = [&](int camX, int camY) {
+		lumen::SoftTarget t; t.row0 = frame.data(); t.pitch = W * BPP; t.bpp = BPP; t.r = 0; t.g = 1; t.b = 2; t.width = W; t.height = H;
+		lumen::SoftLightmap m; m.px = lm.data(); m.width = LW; m.height = LH; m.stride = LW; m.offX = camX; m.offY = camY; m.divisor = D;
+		sc.compose(t, m, camX, camY, false, serial);
+	};
+	int cx = 20, cy = 30, sx = 40, sy = 40;
+	drawScene(cx, cy, sx, sy, 0, 0, W, H); compose(cx, cy);
+	CHECK(check(cx, cy, sx, sy) == 0);
+	for (int i = 0; i < 3; ++i) compose(cx, cy);                  // kept picture: no pile-up
+	CHECK(check(cx, cy, sx, sy) == 0 && sc.changedPixels() == 0);
+	const int osx = sx; sx += 5;                                   // the sprite moves: Fusion redraws old and new place
+	drawScene(cx, cy, sx, sy, osx - cx, sy - cy, osx - cx + 13, sy - cy + 8); compose(cx, cy);
+	CHECK(check(cx, cy, sx, sy) == 0);
+	cx += 3; cy += 2;                                              // scroll, Fusion redraws everything
+	drawScene(cx, cy, sx, sy, 0, 0, W, H); compose(cx, cy);
+	CHECK(check(cx, cy, sx, sy) == 0);
+	{                                                              // scroll, Fusion moves the old picture, draws the new strip
+		const int dx = 4, dy = -3;
+		std::vector<std::uint8_t> old = frame;
+		for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) {
+			const int ox = x + dx, oy = y + dy;
+			if (ox >= 0 && ox < W && oy >= 0 && oy < H) std::memcpy(&frame[((size_t)y * W + x) * BPP], &old[((size_t)oy * W + ox) * BPP], 3);
+		}
+		cx += dx; cy += dy;
+		drawScene(cx, cy, sx, sy, W - dx, 0, W, H); drawScene(cx, cy, sx, sy, 0, 0, W, -dy);
+		compose(cx, cy);
+		CHECK(check(cx, cy, sx, sy) == 0);
+	}
+	compose(cx, cy); CHECK(check(cx, cy, sx, sy) == 0);
+	sc.reset(); drawScene(cx, cy, sx, sy, 0, 0, W, H); compose(cx, cy); CHECK(check(cx, cy, sx, sy) == 0);
+}
+
 static void test_mask_decoders() {
 	// alpha plane with padded rows
 	const int w = 5, h = 3, pitch = 8;
@@ -736,7 +809,7 @@ int main() {
 	test_light_inside_caster(); test_culling_and_cache(); test_selective_invalidation();
 	test_upsert_and_limits(); test_brightness_sum_clamps(); test_attachment(); test_dynamic_caster();
 	test_clear_obstacles_and_resize(); test_divisors(); test_set_divisor(); test_huge_radius(); test_shaped_casters(); test_resize_changes_cell();
-	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_align(); test_mask_decoders(); test_direct_writers(); test_gpu_matches_cpu(); test_uniform_scroll();
+	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_align(); test_mask_decoders(); test_direct_writers(); test_gpu_matches_cpu(); test_uniform_scroll(); test_soft_compositor();
 	std::printf("%d checks, %d failed\n", g_checks, g_fail);
 	bench();
 	return g_fail ? 1 : 0;
