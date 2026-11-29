@@ -1456,6 +1456,10 @@ void Extension::SetBackdropShadowsOn(int p0) {
 	if (!S.backdropObstacles) { S.engine.clearBackdrops(); S.backdropStatus = "off"; }
 }
 
+// Retired actions (removed PNG method): kept so later action IDs stay the same; they do nothing.
+void Extension::RetiredTextureTiles(int) {}
+void Extension::RetiredTextureFormat(int) {}
+
 void Extension::SetCrashFallback(int p0) { g_crashMemory = p0 != 0; }
 void Extension::SetLogFiles(int p0) { g_logFiles = p0 != 0; }
 

@@ -79,6 +79,10 @@ ACTIONS = [
      [(I, "On (1) or off (0)"), (I, "Fusion layer the backdrops are on (0 = all Fusion layers)"),
       (I, "Lumen layer whose lights they block (-1 = all Lumen layers)"), (I, "Platform backdrops cast shadows too (1/0)")], "Shadows"),
  Act("RescanBackdrops", "Update shadows on backdrops", "Update shadows on backdrops (after adding or removing backdrops)", [], "Shadows"),
+ # Retired: kept so the IDs of the actions after them stay the same (Fusion stores actions by ID in existing events).
+ # Not in the menu; they do nothing.
+ Act("RetiredTextureTiles", "(removed) texture tile size", "(removed) texture tile size %0", [(I, "Ignored")], "Light debug"),
+ Act("RetiredTextureFormat", "(removed) texture format", "(removed) texture format %0", [(I, "Ignored")], "Light debug"),
  Act("SetMaxTextureUpdates", "Set maximum lightmap updates per second", "Set maximum lightmap updates to %0 per second (0 = no limit)",
      [(I, "Updates per second (0 = no limit)")], "Performance"),
  Act("DebugShadowSource", "Debug: shadow shape source", "Debug: read shadow shapes from %0 (0 = copy + collision mask, 1 = copy + alpha plane, 2 = image bank's own mask)",
@@ -118,6 +122,8 @@ ACTIONS = [
  Act("SetLogFiles", "Set write log files", "Set write log files %0 (1 = on, 0 = off)",
      [(I, "On (1) or off (0)")], "Performance"),
 ]
+
+RETIRED_ACTIONS = {"RetiredTextureTiles", "RetiredTextureFormat"}   # never in the menu (see ACTIONS)
 
 # The action menu, in the order it appears in Fusion. Names are action functions; "---" is a separator line, which
 # keeps Lumen's actions apart from Fusion's own entries above and below them.
@@ -571,9 +577,10 @@ def selfcheck(root):
     j = lang_of(built)
     for key, lst in (("ActionMenu", ACTIONS), ("ConditionMenu", CONDITIONS), ("ExpressionMenu", EXPRESSIONS)):
         ids = menu_ids(j[key])
-        if sorted(ids) != list(range(len(lst))):
+        expected = [i for i, e in enumerate(lst) if e.fn not in RETIRED_ACTIONS]
+        if sorted(ids) != expected:
             errs.append("%s must list every ID exactly once (missing %s, repeated %s)" % (
-                key, sorted(set(range(len(lst))) - set(ids)), sorted({i for i in ids if ids.count(i) > 1})))
+                key, sorted(set(expected) - set(ids)), sorted({i for i in ids if ids.count(i) > 1 or i not in expected})))
         for label in menu_labels(j[key]):                 # menu labels are plain words, never %0 placeholders
             if "%" in label:
                 errs.append("%s label '%s' contains a placeholder" % (key, label))
