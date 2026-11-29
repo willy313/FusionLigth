@@ -229,3 +229,7 @@ Type names must match DarkEdif's list exactly (`Names[]` in `Inc/Shared/Edif.hpp
 | Texture tiles to save upload time | 4x slower | Fusion's cost is per texture: send one |
 | Source-rectangle blit into a texture | Refused | Blit the whole memory surface |
 | Combo-box property read as a number | Fatal error | Read combo boxes as text |
+
+## Standard (software) display mode keeps the old picture
+
+In Standard mode Fusion redraws only the zones that changed (around moving objects) and keeps the rest of the window from the last frame. An object that darkens the whole window on every draw then darkens it again on top of the last frame: the screen goes black within a second, moving objects get lighter boxes around them (their zones were redrawn), and stripes appear where parts were copied to the screen. DarkEdif's `Surface::WasAltered` does nothing for this (its zone calls are commented out). Lumen calls `Runtime.Redisplay()` (RFUNCTION REDISPLAY) every frame in that mode, so it always draws on a freshly redrawn frame. Direct3D modes redraw everything every frame anyway.

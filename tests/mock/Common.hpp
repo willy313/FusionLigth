@@ -280,6 +280,8 @@ struct Runtime {
 	void GenerateEvent(int) { ++generated; }                 // runs the condition at once (crashed when called from an action)
 	void PushEvent(int) { ++events; }                        // queues it after the current actions
 	void SetPosition(int x, int y) { posX = x; posY = y; ++posCalls; }
+	int redisplays = 0;
+	void Redisplay() { ++redisplays; }
 	RunObject* RunObjPtrFromFixed(int f) { auto it = objects.find(f); return it == objects.end() ? nullptr : it->second; }
 	int FixedFromRunObjPtr(RunObject* o) { return o ? o->fixed : 0; }
 };

@@ -80,6 +80,10 @@ struct LumenState {
 	int alphaPitch = 0;
 	long handles = 0, draws = 0;     // Handle() and Display() calls that drew (DebugInfo)
 	int frameSurfaceChanges = 0;
+	bool softwareDisplay = false;    // Standard display mode (no Direct3D): Fusion keeps the old picture, so Lumen asks for full redraws
+	long redisplays = 0;             // full redraws asked for (Standard display mode)
+	long drawsAtHandle = 0;          // draws counted at the previous Handle(), for draws per frame
+	int drawsLastFrame = 0;
 	bool gpuPremultiply = false;     // GPU method: output premultiplied colour (Debug: GPU premultiplied alpha)
 
 	LumenState(int fw, int fh, const lumen::Engine::Settings& s) : engine(fw, fh, s), frameW(fw), frameH(fh) {}

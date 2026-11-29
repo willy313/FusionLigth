@@ -1073,6 +1073,13 @@ REFLAG Extension::LumenHandle() {
 	S.lastRenderMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 	const bool redraw = changed || camMoved || S.forceRedraw;
 	S.forceRedraw = false;
+	// Standard display mode: Fusion redraws only the zones that changed (around moving objects) and keeps the rest of the
+	// window from the last frame. Lumen darkens the whole window on every draw, so on the kept parts the darkness piled up
+	// frame after frame (black screen, lighter boxes around moving objects, stripes where parts were copied to the screen).
+	// A full redraw each frame gives Lumen a fresh picture to draw on. Direct3D modes redraw everything anyway.
+	S.drawsLastFrame = (int)(S.draws - S.drawsAtHandle);
+	S.drawsAtHandle = S.draws;
+	if (S.softwareDisplay) { Runtime.Redisplay(); ++S.redisplays; }
 	return redraw ? REFLAG::DISPLAY : (REFLAG)0;
 }
 
@@ -1106,6 +1113,7 @@ static Surface& frameSurface(Extension& e, LumenState& S) {
 #ifdef _WIN32
 	cSurface* cur = WinGetSurface((int)Edif::SDK->mV->mvIdEditWin);
 	if (cur && cur->IsValid()) {
+		S.softwareDisplay = cur->GetDriver() < (int)SurfaceDriver::Direct3D8;
 		if (!S.gfx->frame || S.gfx->frameSurf != cur) {
 			if (S.gfx->frameSurf && S.gfx->frameSurf != cur) { ++S.frameSurfaceChanges; crumb("display: the frame surface changed, wrapping the new one"); }
 			S.gfx->frame = std::make_unique<Surface>(e.rhPtr, cur, true);
@@ -1427,7 +1435,7 @@ const TCHAR* Extension::DebugInfo() {
 	const lumen::Stats& st = S.engine.stats();
 	const LumenGfx* G = S.gfx;
 	static const char* fmtName[] = { "rgba", "grey+alpha", "palette" };   // colour in use always means RGBA with colour
-	char b[1600];
+	char b[2048];
 	std::snprintf(b, sizeof b,
 		"lights %d (visible %d, rebuilt %d), rays %ld, composes %d, lightmap %dx%d at pixel size %d, "
 		"window %dx%d, handle %.2f ms, mask write %.2f ms, method %s%s (blits %d, levels %d), transparent %d, copyalpha %d, smooth %d, "
@@ -1435,7 +1443,7 @@ const TCHAR* Extension::DebugInfo() {
 		"gpu: %s, direct: %s, color %s, textures %s tile %d format %s: last update %d uploads (%d of %d tiles changed), encode %.2f write %.2f load %.2f ms, "
 		"uploads %ld skipped %ld deferred %ld, frame skipping up to %d (skipped %ld, calculation %.2f ms on %d threads, upload cost one texture %.1f ms, tile %.1f ms), "
 		"backdrops %s (%s, %s): tiles %d queued %d, cells %ld, tests %ld, "
-		"handles %ld draws %ld frame surface changes %d",
+		"handles %ld draws %ld (last frame %d) frame surface changes %d, display %s (full redraws %ld)",
 		st.lightsTotal, st.lightsVisible, st.lightsRecomputed, st.raysCast, st.composes,
 		S.engine.mapWidth(), S.engine.mapHeight(), S.engine.settings().divisor,
 		S.winW, S.winH, S.lastRenderMs, S.lastMaskMs, methodName(S.strategy), S.strategyConfirmed ? " (confirmed)" : "",
@@ -1446,7 +1454,8 @@ const TCHAR* Extension::DebugInfo() {
 		S.lastUploads, S.lastTilesChanged, S.tilesTotal, S.encodeMs, S.writeMs, S.loadMs,
 		S.uploads, S.uploadsSkipped, S.uploadsDeferred, S.frameSkipMax, S.framesSkipped, S.lastCalcMs, S.engine.threads() + 1, S.avgFullMs, S.avgTileMs,
 		S.backdropObstacles ? "on" : "off", S.backdropStatus.c_str(), S.bdMeaningNote.c_str(), S.scanner.tilesDone(), S.scanner.tilesQueued(),
-		S.scanner.cellsFound(), S.scanner.tests(), S.handles, S.draws, S.frameSurfaceChanges);
+		S.scanner.cellsFound(), S.scanner.tests(), S.handles, S.draws, S.drawsLastFrame, S.frameSurfaceChanges,
+		S.softwareDisplay ? "standard" : "direct3d", S.redisplays);
 	return text(S, b);
 }
 
