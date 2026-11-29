@@ -107,7 +107,7 @@ Engine::Engine(int frameW, int frameH, const Settings& s) : s_(s), grid_(frameW,
 
 bool Engine::sameShape(const Light& a, const Light& b) {
 	return a.x == b.x && a.y == b.y && a.radius == b.radius && a.brightness == b.brightness &&
-		a.falloff == b.falloff && a.layer == b.layer && a.enabled == b.enabled && a.color == b.color;
+		a.falloff == b.falloff && a.layer == b.layer && a.enabled == b.enabled && a.color == b.color && a.edge == b.edge;
 }
 
 bool Engine::setLight(const Light& l) {
@@ -144,6 +144,8 @@ bool Engine::setBrightness(int id, float b) { LUMEN_EDIT(id, n.brightness = std:
 bool Engine::setFalloff(int id, float f) { LUMEN_EDIT(id, n.falloff = std::max(0.1f, f)) }
 bool Engine::setEnabled(int id, bool on) { LUMEN_EDIT(id, n.enabled = on) }
 bool Engine::setColor(int id, uint32_t rgb) { LUMEN_EDIT(id, n.color = rgb & 0xFFFFFF) }
+bool Engine::setEdge(int id, float px) { LUMEN_EDIT(id, n.edge = std::max(0.0f, std::min(64.0f, px))) }
+bool Engine::setLayer(int id, int layer) { LUMEN_EDIT(id, n.layer = std::max(0, layer)) }
 bool Engine::attach(int id, long obj, float ox, float oy, bool del) {
 	LUMEN_EDIT(id, n.attachedObj = obj; n.offX = ox; n.offY = oy; n.deleteWithObject = del)
 }
@@ -216,6 +218,11 @@ void Engine::addObstacle(int layer, const IRect& r) {
 	if (r.empty()) return;
 	grid_.addRect(layer, r);
 	rects_.push_back({ layer, r });
+}
+
+bool Engine::removeObstacleAnyLayer(const IRect& r) {
+	for (auto& x : rects_) if (x.second == r) return removeObstacle(x.first, r);
+	return false;
 }
 
 bool Engine::removeObstacle(int layer, const IRect& r) {
@@ -348,7 +355,7 @@ float Engine::castRay(const uint16_t* a, const uint16_t* b, float ox, float oy, 
 void Engine::computeLight(const Light& L, Cache& c, const IRect& region) {
 	const int d = s_.divisor;
 	const float C = (float)grid_.cell();
-	c.x = L.x; c.y = L.y; c.radius = L.radius; c.brightness = L.brightness; c.falloff = L.falloff; c.layer = L.layer;
+	c.x = L.x; c.y = L.y; c.radius = L.radius; c.brightness = L.brightness; c.falloff = L.falloff; c.edge = L.edge; c.layer = L.layer;
 	// Only the cells of `region` (the light's box clipped to the view plus a margin) are computed, so a huge radius costs
 	// about as much as a window-sized one.
 	c.gx0 = region.l;
@@ -367,11 +374,13 @@ void Engine::computeLight(const Light& L, Cache& c, const IRect& region) {
 		hit.resize(N);
 		for (int k = 0; k < N; ++k) {
 			const float a = -kPi + (2 * kPi) * k / N;
-			hit[k] = castRay(la, lb, L.x, L.y, std::cos(a), std::sin(a), L.radius + C);
+			hit[k] = castRay(la, lb, L.x, L.y, std::cos(a), std::sin(a), L.radius + C + L.edge);
 		}
 		stats_.raysCast += N;
 	}
-	const float tol = C, soft = C * 0.5f, r = L.radius;
+	// Edge lighting: the light counts as visible up to `edge` pixels past the first blocking cell, so the side of a wall or
+	// object facing the light is lit that deep; the last `soft` pixels fade out.
+	const float tol = L.edge, soft = C * 0.5f, r = L.radius;
 	const float scale = N / (2 * kPi);
 	for (int j = 0; j < c.h; ++j) {
 		const float wy = (c.gy0 + j + 0.5f) * d - L.y;
@@ -454,7 +463,7 @@ bool Engine::render(const View& v) {
 		const IRect need{ std::max(gx0, ox_), std::max(gy0, oy_), std::min(gx1 + 1, ox_ + gw_), std::min(gy1 + 1, oy_ + gh_) };
 		const bool covered = c.valid && c.gx0 <= need.l && c.gy0 <= need.t && c.gx0 + c.w >= need.r && c.gy0 + c.h >= need.b;
 		if (!covered || c.x != L.x || c.y != L.y || c.radius != L.radius || c.brightness != L.brightness ||
-			c.falloff != L.falloff || c.layer != L.layer) {
+			c.falloff != L.falloff || c.edge != L.edge || c.layer != L.layer) {
 			const int m = (256 + d - 1) / d;               // margin: 256 pixels around the view
 			const IRect region{ std::max(gx0, ox_ - m), std::max(gy0, oy_ - m), std::min(gx1 + 1, ox_ + gw_ + m), std::min(gy1 + 1, oy_ + gh_ + m) };
 			computeLight(L, c, region);

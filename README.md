@@ -49,8 +49,8 @@ PNG takes about 1.2 ms (was 5 ms).
 
 ## What is verified and what is not
 
-Verified here: the core (219 checks), the extension layer against a mock that enforces the real SDK's rules for
-`Point`, `Rect`, `SetPixel` and `CopySection` and mirrors the image-bank, `sMask` and collision-mask-test declarations (217 checks), that the generated declarations match the C++ signatures,
+Verified here: the core (227 checks), the extension layer against a mock that enforces the real SDK's rules for
+`Point`, `Rect`, `SetPixel` and `CopySection` and mirrors the image-bank, `sMask` and collision-mask-test declarations (229 checks), that the generated declarations match the C++ signatures,
 and the assembly script against the real template's `Extension.hpp/.cpp`, `Edittime.cpp` and `DarkExt.json`.
 Verified by a real CI build and a first run in Fusion: assembly, compile, link, `DarkEdifPreBuildTool`, loading in Fusion.
 
@@ -97,8 +97,8 @@ restarting the application a couple of times finds one that works. See `docs/INS
 2. **Now:** shapes from the image bank, backdrop shadows, texture tiles and a first performance pass.
 3. Tune from real numbers (`DebugInfo$(`). Coloured and spot lights if wanted.
 
-Editor properties (three folders: Ambient light, Shadows, Performance; see `docs/API.md`) were redone once, in one
-release; objects placed with an older build may need inserting again. DarkEdif hashes property titles and types, so
+Editor properties (four always-visible headings: Ambient light, Default light, Shadows, Performance; see
+`docs/API.md`; headings are "Text" rows because "Folder" makes collapsible sections) were redone in one release; objects placed with an older build may need inserting again. DarkEdif hashes property titles and types, so
 change them rarely and all at once. Combo boxes are read with `GetPropertyStr` (DarkEdif's `GetPropertyNum` rejects
 them). The action menu is `ACTION_MENU` in `gen_ext_json.py` (nested groups, separators at both ends).
 Identifier `LUMN` and all action, condition and expression IDs are stable from the first release; only append.

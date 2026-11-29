@@ -16,26 +16,37 @@ How it works in one minute
 --------------------------
 * Put ONE Lumen object in the frame, on a layer ABOVE what you want darkened. It sizes itself to the
   window and follows the camera; its editor size does not matter. Objects on layers above it stay bright (HUD).
-* The Properties pane sets the starting values; the actions change them while the game runs.
+* The Properties pane sets the starting values; the actions change them while the game runs. Everything is visible
+  at once, under four headings:
     Ambient light:  Ambient brightness (%) 0-100, Ambient color (the colour of the darkness)
-    Shadows:        Backdrops cast shadows, Shadow shape (follow image transparency / bounding box)
+    Default light:  Light color, Light fade from center, Edge lighting (px) - what new lights start with
+    Shadows:        Backdrops cast shadows, Shadow shape, Shadow layer
     Performance:    Lightmap pixel size, Texture tile size, Colored lights
   Lumen objects placed with an older build may show a property error once: delete the Lumen object and insert
   it again (that also deletes its events, so try it on a copy of the project first).
+* Brightness is 0 to 100 everywhere (ambient, lights, and the expressions). Above 100 makes an extra-bright light.
 * Lights: "Create light at position" (an ID, or -1 to get one automatically, read with LastCreatedLightID).
-  Creating a light with an existing ID updates it. "Create light at object" follows an object and disappears with it;
-  it runs once for every instance, so give it -1 as the light ID.
+  Creating a light with an existing ID updates its position, radius and brightness. "Create and attach light at
+  object" follows an object and disappears with it; it runs once for every instance, so give it -1 as the light ID.
+  New lights take the Default light settings; Lights > Update light changes one light, Lights > Light settings
+  changes the defaults.
+* Edge lighting: how many pixels deep a light reaches into the backdrops and objects that block it, so their side
+  facing the light looks lit. 0 = the shadow starts right at the edge. It works in steps of the lightmap pixel size.
 * Colour: "Set light color" (R, G, B 0-255) tints what the light lights; white means no tint. The overlay can only blend
   colour over the scene, so a red light tints its area red (about half strength at the centre) rather than adding red
   light. "Set ambient color" colours the darkness. Coloured lights make updating the lighting several times more
   expensive while they change (ambient colour is free); the "Colored lights" property or "Set colored lights on/off"
   switches them off (lights then shine white).
-* Shadows: a light is only blocked by obstacles on its own "shadow layer" (a number you choose).
+* Shadow layers: a light is only blocked by shadows with the same layer number. Keep everything on layer 1 unless some
+  lights should ignore some shadows (for example a lantern that shines through tree tops but not through walls: walls
+  on 1, trees on 2, lantern on 1). New lights and new shadows get the "Shadow layer" property's number; "Set shadow
+  layer" changes it for what is created next, and "Set light shadow layer" moves one light.
+* Shadows:
     - "Add shadow at active object": any object in the event editor; runs once per instance and follows it.
     - Backdrops: with "Backdrops cast shadows" ticked (default), every backdrop whose obstacle type is Obstacle or
       Platform casts shadows for all lights. "Backdrop shadow options" narrows that down.
     - "Add shadow at custom rectangle": a fixed rectangle in frame pixels. "Remove shadow at custom rectangle" removes
-      the one added with exactly the same layer, position and size.
+      the one added with exactly the same position and size.
 
 First test (about two minutes)
 ------------------------------
@@ -43,9 +54,9 @@ First test (about two minutes)
 2. Insert a Lumen object. Insert two active objects (for example squares) as walls.
 3. Events:
      Start of frame:  Lumen: Set ambient brightness to 0
-                      Lumen: Make <your wall object> cast shadows on shadow layer 1   (Add shadow at active object)
-                      Lumen: Create or update light 1 at X=320, Y=240 (radius 250, brightness 1, shadow layer 1)
-     Always:          Lumen: Move light 1 to X=XMouse, Y=YMouse
+                      Lumen: Make <your wall object> cast shadows   (Add shadow at active object)
+                      Lumen: Create light 1 at X=320, Y=240 (radius 250, brightness 100)
+     Always:          Lumen: Set position of light 1 to X=XMouse, Y=YMouse
 4. Run. Expect darkness with a smooth circle of light following the mouse, and a shadow behind each wall.
 
 Blend test (do this if the darkness looks wrong, for example everything is solid black)

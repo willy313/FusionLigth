@@ -632,6 +632,8 @@ static void scanBackdrops(Extension& e, LumenState& S, const lumen::View& v) {
 
 // ------------------------------------------------------------------ frame loop
 
+static int lyr(int fusionLayer) { return (std::max)(0, fusionLayer - 1); }   // user layers are 1-based
+
 // Fusion colours (COLORREF) are 0x00BBGGRR; Lumen's are 0xRRGGBB.
 static std::uint32_t fromColorRef(std::uint32_t c) { return ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF); }
 static std::uint32_t toColorRef(std::uint32_t c) { return fromColorRef(c); }   // the same swap both ways
@@ -642,7 +644,8 @@ static std::uint32_t rgbFrom(int r, int g, int b) {
 
 // Editor properties. Combo boxes are read as their item text (DarkEdif's GetPropertyNum does not accept them), so the
 // leading number of the text is used ("2 (balanced)" -> 2, "One texture" -> 0).
-void Extension::LumenInit(float ambientPercent, int ambientColor, bool backdropObstacles, const std::wstring& shadowShape,
+void Extension::LumenInit(float ambientPercent, int ambientColor, int lightColor, const std::wstring& lightFade, float edgeLighting,
+	bool backdropObstacles, const std::wstring& shadowShape, float shadowLayer,
 	const std::wstring& pixelSize, const std::wstring& tileSize, bool coloredLights, int objW, int objH) {
 	crumb("init: begin");
 	lumen::Engine::Settings st;
@@ -665,7 +668,12 @@ void Extension::LumenInit(float ambientPercent, int ambientColor, bool backdropO
 	lx->engine.setAmbientColor(fromColorRef((std::uint32_t)ambientColor));
 	lx->shapeMode = shadowShape.rfind(L"Bounding", 0) == 0 ? 0 : 1;
 	lx->engine.setTintEnabled(coloredLights);
-	crumb("init: ambient " + std::to_string((int)ambientPercent) + "%, tile " + std::to_string(tile) + ", shape mode " + std::to_string(lx->shapeMode));
+	lx->defaultColor = fromColorRef((std::uint32_t)lightColor);
+	const double fade = std::wcstod(lightFade.c_str(), nullptr);   // "2 (smooth, recommended)" -> 2
+	lx->defaultFalloff = fade >= 0.1 && fade <= 16 ? (float)fade : 2.0f;
+	lx->defaultEdge = (std::max)(0.0f, (std::min)(64.0f, edgeLighting));
+	lx->defaultLayer = lyr((int)shadowLayer);
+	crumb("init: ambient " + std::to_string((int)ambientPercent) + "%, fade " + std::to_string(lx->defaultFalloff) + ", edge " + std::to_string(lx->defaultEdge) + ", layer " + std::to_string(lx->defaultLayer + 1) + ", tile " + std::to_string(tile) + ", shape mode " + std::to_string(lx->shapeMode));
 	lx->scanner.reset(fw, fh, st.cell);
 	int ow = objW, oh = objH;
 #ifdef FUSION_INTERNAL_ACCESS
@@ -824,7 +832,6 @@ REFLAG Extension::LumenDisplay() {
 
 // ------------------------------------------------------------------ helpers
 
-static int lyr(int fusionLayer) { return (std::max)(0, fusionLayer - 1); }   // user layers are 1-based
 static void fail(LumenState& S, const char* what, int id) {
 	char b[96]; std::snprintf(b, sizeof b, "%s (light %d)", what, id); S.lastError = b;
 }
@@ -835,19 +842,23 @@ static const TCHAR* text(LumenState& S, const std::string& s) {
 
 // ------------------------------------------------------------------ actions
 
-void Extension::SetAmbient(float p0) { lx->engine.setAmbient(p0); }
+// Brightness is 0 to 100 in events and properties (the engine works in 0 to 1). Above 100 is allowed: extra-bright lights.
+void Extension::SetAmbient(float p0) { lx->engine.setAmbient(p0 / 100.0f); }
 
-void Extension::CreateLight(int p0, float p1, float p2, float p3, float p4, int p5) {
+// A new light takes the defaults (colour, fade from center, edge lighting, shadow layer); updating an existing light
+// changes only its position, radius and brightness.
+void Extension::CreateLight(int p0, float p1, float p2, float p3, float p4) {
 	LumenState& S = *lx;
 	int id = p0;
 	if (id < 0) { while (S.engine.find(S.nextAutoId)) ++S.nextAutoId; id = S.nextAutoId++; }
 	const lumen::Light* ex = S.engine.find(id);
 	const bool isNew = ex == nullptr;
-	lumen::Light l; if (ex) l = *ex;               // keep falloff / attachment when updating
+	lumen::Light l;
+	if (ex) l = *ex;
+	else { l.color = S.defaultColor; l.falloff = S.defaultFalloff; l.edge = S.defaultEdge; l.layer = S.defaultLayer; }
 	l.id = id; l.x = p1; l.y = p2;
 	l.radius = (std::max)(1.0f, p3);
-	l.brightness = (std::max)(0.0f, p4);
-	l.layer = lyr(p5);
+	l.brightness = (std::max)(0.0f, p4 / 100.0f);
 	if (!S.engine.setLight(l)) { S.lastError = "Light limit reached"; return; }
 	S.lastLightId = id;
 	// Condition 0, On light created, is queued to run after the current event's actions. Generating it here (GenerateEvent)
@@ -860,18 +871,18 @@ void Extension::DeleteLight(int p0) { if (!lx->engine.removeLight(p0)) fail(*lx,
 void Extension::DeleteAllLights() { lx->engine.clearLights(); }
 void Extension::SetLightPosition(int p0, float p1, float p2) { if (!lx->engine.setPosition(p0, p1, p2)) fail(*lx, "Move: no such light", p0); }
 void Extension::SetLightRadius(int p0, float p1) { if (!lx->engine.setRadius(p0, p1)) fail(*lx, "Radius: no such light", p0); }
-void Extension::SetLightBrightness(int p0, float p1) { if (!lx->engine.setBrightness(p0, p1)) fail(*lx, "Brightness: no such light", p0); }
+void Extension::SetLightBrightness(int p0, float p1) { if (!lx->engine.setBrightness(p0, p1 / 100.0f)) fail(*lx, "Brightness: no such light", p0); }
 void Extension::SetLightFalloff(int p0, float p1) { if (!lx->engine.setFalloff(p0, p1)) fail(*lx, "Falloff: no such light", p0); }
 void Extension::SetLightEnabled(int p0, int p1) { if (!lx->engine.setEnabled(p0, p1 != 0)) fail(*lx, "Enable: no such light", p0); }
 
 // Object parameters: Fusion calls these once for every selected instance of the chosen object.
-void Extension::CreateLightOnObject(int p0, RunObject* p1, float p2, float p3, int p4, float p5, float p6) {
+void Extension::CreateLightOnObject(int p0, RunObject* p1, float p2, float p3, float p4, float p5) {
 	if (!p1) return;
 	const long fixed = Runtime.FixedFromRunObjPtr(p1);
 	float ox = 0, oy = 0;
 	if (!objPos(*this, fixed, ox, oy)) { lx->lastError = "Create light on object: object not found"; return; }
-	CreateLight(p0, ox + p5, oy + p6, p2, p3, p4);
-	lx->engine.attach(lx->lastLightId, fixed, p5, p6, true);   // follows the object; deleted when the object is destroyed
+	CreateLight(p0, ox + p4, oy + p5, p2, p3);
+	lx->engine.attach(lx->lastLightId, fixed, p4, p5, true);   // follows the object; deleted when the object is destroyed
 }
 
 void Extension::AttachLightToObject(int p0, RunObject* p1, float p2, float p3) {
@@ -881,13 +892,13 @@ void Extension::AttachLightToObject(int p0, RunObject* p1, float p2, float p3) {
 
 void Extension::DetachLight(int p0) { if (!lx->engine.detach(p0)) fail(*lx, "Detach: no such light", p0); }
 
-void Extension::AddObstacleRect(int p0, int p1, int p2, int p3, int p4) {
-	lx->engine.addObstacle(lyr(p0), lumen::IRect{ p1, p2, p1 + p3, p2 + p4 });
+void Extension::AddObstacleRect(int p0, int p1, int p2, int p3) {
+	lx->engine.addObstacle(lx->defaultLayer, lumen::IRect{ p0, p1, p0 + p2, p1 + p3 });
 }
 void Extension::ClearObstacles(int p0) { lx->engine.clearObstacles(lyr(p0)); }
-void Extension::RemoveObstacleRect(int p0, int p1, int p2, int p3, int p4) {
-	if (!lx->engine.removeObstacle(lyr(p0), lumen::IRect{ p1, p2, p1 + p3, p2 + p4 }))
-		lx->lastError = "Remove shadow at custom rectangle: no rectangle with exactly that layer, position and size";
+void Extension::RemoveObstacleRect(int p0, int p1, int p2, int p3) {
+	if (!lx->engine.removeObstacleAnyLayer(lumen::IRect{ p0, p1, p0 + p2, p1 + p3 }))
+		lx->lastError = "Remove shadow at custom rectangle: no rectangle with exactly that position and size";
 }
 void Extension::ClearAllObstacles() { lx->engine.clearAllObstacles(); }
 void Extension::RemoveAllShadowCasterObjects() { lx->engine.clearCasters(); }
@@ -897,8 +908,8 @@ void Extension::SetLightColor(int p0, int p1, int p2, int p3) {
 	if (!lx->engine.setColor(p0, rgbFrom(p1, p2, p3))) fail(*lx, "Color: no such light", p0);
 }
 
-void Extension::AddShadowCasterObject(RunObject* p0, int p1) {
-	if (p0) lx->engine.addCaster(Runtime.FixedFromRunObjPtr(p0), lyr(p1));
+void Extension::AddShadowCasterObject(RunObject* p0) {
+	if (p0) lx->engine.addCaster(Runtime.FixedFromRunObjPtr(p0), lx->defaultLayer);
 }
 void Extension::RemoveShadowCasterObject(RunObject* p0) {
 	if (p0) lx->engine.removeCaster(Runtime.FixedFromRunObjPtr(p0));
@@ -949,6 +960,13 @@ void Extension::SetBackdropShadows(int p0, int p1, int p2, int p3) {
 }
 
 void Extension::RescanBackdrops() { lx->backdropReset = true; }
+
+void Extension::SetShadowLayer(int p0) { lx->defaultLayer = lyr(p0); }
+void Extension::SetLightShadowLayer(int p0, int p1) { if (!lx->engine.setLayer(p0, lyr(p1))) fail(*lx, "Shadow layer: no such light", p0); }
+void Extension::SetDefaultLightColor(int p0, int p1, int p2) { lx->defaultColor = rgbFrom(p0, p1, p2); }
+void Extension::SetDefaultFalloff(float p0) { lx->defaultFalloff = (std::max)(0.1f, p0); }
+void Extension::SetDefaultEdge(float p0) { lx->defaultEdge = (std::max)(0.0f, (std::min)(64.0f, p0)); }
+void Extension::SetLightEdge(int p0, float p1) { if (!lx->engine.setEdge(p0, p1)) fail(*lx, "Edge lighting: no such light", p0); }
 
 void Extension::SetColoredLights(int p0) { lx->engine.setTintEnabled(p0 != 0); }
 
@@ -1003,8 +1021,8 @@ int Extension::LastLightID() { return lx->lastLightId; }
 float Extension::LightX(int p0) { auto* l = lx->engine.find(p0); return l ? l->x : 0.0f; }
 float Extension::LightY(int p0) { auto* l = lx->engine.find(p0); return l ? l->y : 0.0f; }
 float Extension::LightRadius(int p0) { auto* l = lx->engine.find(p0); return l ? l->radius : 0.0f; }
-float Extension::LightBrightness(int p0) { auto* l = lx->engine.find(p0); return l ? l->brightness : 0.0f; }
-float Extension::Ambient() { return lx->engine.ambient(); }
+float Extension::LightBrightness(int p0) { auto* l = lx->engine.find(p0); return l ? l->brightness * 100.0f : 0.0f; }
+float Extension::Ambient() { return lx->engine.ambient() * 100.0f; }
 int Extension::AmbientColor() { return (int)toColorRef(lx->engine.ambientColor()); }
 int Extension::LightColor(int p0) { auto* l = lx->engine.find(p0); return l ? (int)toColorRef(l->color) : 0; }
 

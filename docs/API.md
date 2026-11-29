@@ -8,8 +8,8 @@ Object parameters make Fusion run the action once for every selected instance of
 In the order of the action menu.
 
 ### Ambient light
-- **Set ambient brightness**: Set ambient brightness to <Ambient brightness> (0 = pitch black, 1 = no darkness)
-  - Float: Ambient brightness (0 to 1)
+- **Set ambient brightness**: Set ambient brightness to <Ambient brightness> (0 = pitch black, 100 = no darkness)
+  - Float: Ambient brightness (0 to 100)
 - **Set ambient color**: Set ambient (darkness) color to R=<Red>, G=<Green>, B=<Blue>
   - Integer: Red (0 to 255)
   - Integer: Green (0 to 255)
@@ -18,19 +18,17 @@ In the order of the action menu.
 ### Lights
 
 #### Lights > Create lights
-- **Create light at position**: Create light <Light ID> at X=<X position>, Y=<Y position> (radius <Radius in pixels>, brightness <Brightness>, shadow layer <Shadow layer>)
+- **Create light at position**: Create light <Light ID> at X=<X position>, Y=<Y position> (radius <Radius in pixels>, brightness <Brightness>)
   - Integer: Light ID (-1 = pick one automatically)
   - Float: X position
   - Float: Y position
   - Float: Radius in pixels
-  - Float: Brightness (0 to 1)
-  - Integer: Shadow layer (Fusion layer number)
-- **Create light at object**: Create light <Light ID> on <Object to attach the light to> (radius <Radius in pixels>, brightness <Brightness>, shadow layer <Shadow layer>, offset X=<Offset X>, Y=<Offset Y>)
+  - Float: Brightness (0 to 100)
+- **Create and attach light at object**: Create light <Light ID> on <Object to attach the light to> and attach it (radius <Radius in pixels>, brightness <Brightness>, offset X=<Offset X>, Y=<Offset Y>)
   - Integer: Light ID (-1 = pick one automatically)
   - Object: Object to attach the light to
   - Float: Radius in pixels
-  - Float: Brightness (0 to 1)
-  - Integer: Shadow layer (Fusion layer number)
+  - Float: Brightness (0 to 100)
   - Float: Offset X
   - Float: Offset Y
 
@@ -44,9 +42,9 @@ In the order of the action menu.
   - Integer: Light ID
   - Float: X position
   - Float: Y position
-- **Set light brightness**: Set brightness of light <Light ID> to <Brightness>
+- **Set light brightness**: Set brightness of light <Light ID> to <Brightness> (0 to 100)
   - Integer: Light ID
-  - Float: Brightness (0 to 1)
+  - Float: Brightness (0 to 100)
 - **Set light radius**: Set radius of light <Light ID> to <Radius in pixels> pixels
   - Integer: Light ID
   - Float: Radius in pixels
@@ -55,11 +53,25 @@ In the order of the action menu.
   - Integer: Red (0 to 255)
   - Integer: Green (0 to 255)
   - Integer: Blue (0 to 255)
-
-#### Lights > Light settings
 - **Set light fade from center (falloff)**: Set fade from center of light <Light ID> to <Falloff> (1 = even, 2 = smooth, higher = tighter core)
   - Integer: Light ID
   - Float: Falloff (1 = even, 2 = smooth, higher = tighter core)
+- **Set light edge lighting**: Set edge lighting of light <Light ID> to <Edge lighting in pixels> pixels
+  - Integer: Light ID
+  - Float: Edge lighting in pixels (0 = none)
+
+#### Lights > Light settings
+- **Set default light color**: Set default color of new lights to R=<Red>, G=<Green>, B=<Blue> (white = no tint)
+  - Integer: Red (0 to 255)
+  - Integer: Green (0 to 255)
+  - Integer: Blue (0 to 255)
+- **Set default fade from center**: Set default fade from center of new lights to <Fade from center> (1 = even, 2 = smooth, higher = tighter core)
+  - Float: Fade from center (1 = even, 2 = smooth, higher = tighter core)
+- **Set default edge lighting**: Set default edge lighting of new lights to <Edge lighting in pixels> pixels
+  - Float: Edge lighting in pixels (0 = none)
+- **Set light shadow layer**: Set shadow layer of light <Light ID> to <Shadow layer>
+  - Integer: Light ID
+  - Integer: Shadow layer
 - **Turn light on or off**: Turn light <Light ID> on or off: <On> (1 = on, 0 = off)
   - Integer: Light ID
   - Integer: On (1) or off (0)
@@ -86,11 +98,9 @@ In the order of the action menu.
   - Integer: Platform backdrops cast shadows too (1/0)
 
 ##### Shadows > Set shadow casting > Active objects
-- **Add shadow at active object**: Make <Object that casts shadows> cast shadows on shadow layer <Shadow layer>
+- **Add shadow at active object**: Make <Object that casts shadows> cast shadows
   - Object: Object that casts shadows
-  - Integer: Shadow layer (Fusion layer number)
-- **Add shadow at custom rectangle**: Add shadow rectangle on shadow layer <Shadow layer> at X=<X position>, Y=<Y position>, size <Width> x <Height>
-  - Integer: Shadow layer (Fusion layer number)
+- **Add shadow at custom rectangle**: Add shadow rectangle at X=<X position>, Y=<Y position>, size <Width> x <Height>
   - Integer: X position
   - Integer: Y position
   - Integer: Width
@@ -99,8 +109,7 @@ In the order of the action menu.
 #### Shadows > Remove shadow casting
 - **Remove shadow at active object**: Stop <Object> casting shadows
   - Object: Object
-- **Remove shadow at custom rectangle**: Remove shadow rectangle on shadow layer <Shadow layer> at X=<X position>, Y=<Y position>, size <Width> x <Height>
-  - Integer: Shadow layer (Fusion layer number)
+- **Remove shadow at custom rectangle**: Remove shadow rectangle at X=<X position>, Y=<Y position>, size <Width> x <Height>
   - Integer: X position
   - Integer: Y position
   - Integer: Width
@@ -108,11 +117,13 @@ In the order of the action menu.
 - **Remove shadows at all active objects**: Stop all objects casting shadows
 - **Remove shadows at all custom rectangles**: Remove all shadow rectangles (every shadow layer)
 - **Remove shadows at custom rectangles on a layer**: Remove all shadow rectangles on shadow layer <Shadow layer>
-  - Integer: Shadow layer (Fusion layer number)
+  - Integer: Shadow layer (1 = the usual one)
 
 #### Shadows > Shadow settings
 - **Set shadow shape**: Set shadow shape to <Shape> (1 = follow the image's transparency, 0 = bounding box)
   - Integer: Shape (1 = image transparency, 0 = bounding box)
+- **Set shadow layer**: Set shadow layer to <Shadow layer> for lights and shadows created from now on
+  - Integer: Shadow layer (1 = the usual one)
 
 ### Performance
 - **Set lightmap pixel size**: Set lightmap pixel size to <Pixel size> (1 = sharpest, 4 = fastest)
@@ -156,8 +167,8 @@ In the order of the action menu.
 - **Light X position**: `LightX(Light ID)` returns Float
 - **Light Y position**: `LightY(Light ID)` returns Float
 - **Light radius**: `LightRadius(Light ID)` returns Float
-- **Light brightness**: `LightBrightness(Light ID)` returns Float
-- **Ambient brightness**: `AmbientLevel()` returns Float
+- **Light brightness (0 to 100)**: `LightBrightness(Light ID)` returns Float
+- **Ambient brightness (0 to 100)**: `AmbientLevel()` returns Float
 - **Debug information**: `DebugInfo$()` returns Text
 - **Last error message**: `LastError$()` returns Text
 - **Ambient color (Fusion color value)**: `AmbientColor()` returns Integer
@@ -165,13 +176,18 @@ In the order of the action menu.
 
 ## Editor properties
 
-- **Ambient light** (group): Light everywhere in the frame, before any light is added
+- **Ambient light** (heading): Light everywhere in the frame, before any light is added
   - **Ambient brightness (%)** (slider 0 to 100): How bright the frame is with no lights. 0 = pitch black, 100 = no darkness at all (default: 10)
   - **Ambient color** (colour): Colour of the darkness. Black for plain night, dark blue for moonlight, dark red for a cave or an alarm (default: 0)
-- **Shadows** (group): What casts shadows
+- **Default light** (heading): What new lights start with. Each light can be changed afterwards (Lights > Update light)
+  - **Light color** (colour): Colour new lights tint what they light. White = no tint (plain light) (default: 16777215)
+  - **Light fade from center** (list: 1 (even), 1.5, 2 (smooth, recommended), 3 (tight), 4 (very tight)): How a light fades from its centre to its edge. 1 = evenly, like a wide flat light; 2 = smooth natural glow; higher = a bright core that drops off quickly, like a candle or a spotlight (default: 2 (smooth, recommended))
+  - **Edge lighting (px)** (slider 0 to 32): How many pixels deep a light reaches into the backdrops and objects that block it, so their side facing the light looks lit. 0 = the shadow starts right at their edge. Works in steps of the lightmap pixel size (2 px by default) (default: 2)
+- **Shadows** (heading): What casts shadows
   - **Backdrops cast shadows** (checkbox): Backdrops whose obstacle type is Obstacle or Platform block light (default: True)
   - **Shadow shape** (list: Follow image transparency, Bounding box): How objects cast shadows: the exact shape of their image, or their rectangle (slightly faster) (default: Follow image transparency)
-- **Performance** (group): Speed against sharpness
+  - **Shadow layer** (number 1 to 99): A light is only blocked by shadows with the same layer number. New lights and new shadows get this number; keep 1 unless some lights should ignore some shadows (change it with Set shadow layer / Set light shadow layer) (default: 1)
+- **Performance** (heading): Speed against sharpness
   - **Lightmap pixel size** (list: 1 (sharpest), 2 (balanced), 4 (fast), 8 (fastest)): Resolution of the lighting. Larger is faster and softer; this setting has the biggest effect on speed (default: 2 (balanced))
-  - **Texture tile size** (list: One texture, 64, 128, 256): How the lighting is sent to the graphics card. Tiles re-send only the parts that changed, which helps moving lights and scrolling (default: 128)
+  - **Texture tile size** (list: 64 (best for small moving lights and scrolling), 128 (balanced, recommended), 256, One texture (best for mostly still scenes)): How the lighting is sent to the graphics card. Smaller tiles are faster when only small parts change (small moving lights, scrolling); larger tiles or one texture are faster when most of the screen changes at once (big lights, ambient changes). Lumen already switches to one texture by itself when most of the screen changes, so 128 suits almost every game (default: 128 (balanced, recommended))
   - **Colored lights** (checkbox): Lights tint what they light in their colour. Off: every light is white, which makes updating the lighting several times cheaper when many coloured lights move (default: True)

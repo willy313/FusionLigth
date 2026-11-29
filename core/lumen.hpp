@@ -27,6 +27,7 @@ struct Light {
 	float falloff = 2;        // exponent of (1 - d/r); 1 = linear, 2 = soft
 	int layer = 0;            // collision layer: only obstacles/casters on this layer block the light
 	bool enabled = true;
+	float edge = 2;              // edge lighting: how many pixels deep the light reaches into what blocks it (0 = none)
 	uint32_t color = 0xFFFFFF;   // 0xRRGGBB; white = plain light, anything else tints what it lights (see Engine::render)
 	// Optional attachment to a Fusion object (Fixed value, 0 = none).
 	long attachedObj = 0;
@@ -108,6 +109,8 @@ public:
 	bool setFalloff(int id, float f);
 	bool setEnabled(int id, bool on);
 	bool setColor(int id, uint32_t rgb);
+	bool setEdge(int id, float px);
+	bool setLayer(int id, int layer);
 	bool attach(int id, long obj, float offX, float offY, bool deleteWithObject);
 	bool detach(int id);
 	// resolver(obj, x, y): fill the object's centre and return true, or false if it is gone.
@@ -129,6 +132,7 @@ public:
 	void resizeFrame(int frameW, int frameH, int cell = 0);   // cell > 0 also changes the obstacle cell size   // clears obstacles; registered casters are re-applied by updateCasters()
 	void addObstacle(int layer, const IRect& worldRect);
 	bool removeObstacle(int layer, const IRect& worldRect);   // the rectangle added with exactly these values; false if none
+	bool removeObstacleAnyLayer(const IRect& worldRect);      // the first rectangle with exactly this position and size
 	void clearObstacles(int layer);                           // rectangles of one layer (object shadows stay)
 	void clearAllObstacles();                                 // rectangles of every layer
 	size_t obstacleCount() const { return rects_.size(); }
@@ -171,7 +175,7 @@ private:
 		bool valid = false;
 		int gx0 = 0, gy0 = 0, w = 0, h = 0;
 		std::vector<uint8_t> data;
-		float x = 0, y = 0, radius = 0, brightness = 0, falloff = 0;
+		float x = 0, y = 0, radius = 0, brightness = 0, falloff = 0, edge = 0;
 		int layer = 0;
 	};
 	struct Caster {

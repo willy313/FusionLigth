@@ -32,32 +32,32 @@ Cond = namedtuple("Cond", "fn label title params trigger group")
 Exp = namedtuple("Exp", "fn label title ret params group")
 
 ACTIONS = [
- Act("SetAmbient", "Set ambient brightness", "Set ambient brightness to %0 (0 = pitch black, 1 = no darkness)",
-     [(F, "Ambient brightness (0 to 1)")], "Ambient light"),
- Act("CreateLight", "Create light at position", "Create light %0 at X=%1, Y=%2 (radius %3, brightness %4, shadow layer %5)",
+ Act("SetAmbient", "Set ambient brightness", "Set ambient brightness to %0 (0 = pitch black, 100 = no darkness)",
+     [(F, "Ambient brightness (0 to 100)")], "Ambient light"),
+ Act("CreateLight", "Create light at position", "Create light %0 at X=%1, Y=%2 (radius %3, brightness %4)",
      [(I, "Light ID (-1 = pick one automatically)"), (F, "X position"), (F, "Y position"), (F, "Radius in pixels"),
-      (F, "Brightness (0 to 1)"), (I, "Shadow layer (Fusion layer number)")], "Lights"),
+      (F, "Brightness (0 to 100)")], "Lights"),
  Act("DeleteLight", "Delete light", "Delete light %0", [(I, "Light ID")], "Lights"),
  Act("DeleteAllLights", "Delete all lights", "Delete all lights", [], "Lights"),
  Act("SetLightPosition", "Set light position", "Set position of light %0 to X=%1, Y=%2", [(I, "Light ID"), (F, "X position"), (F, "Y position")], "Lights"),
  Act("SetLightRadius", "Set light radius", "Set radius of light %0 to %1 pixels", [(I, "Light ID"), (F, "Radius in pixels")], "Lights"),
- Act("SetLightBrightness", "Set light brightness", "Set brightness of light %0 to %1", [(I, "Light ID"), (F, "Brightness (0 to 1)")], "Lights"),
+ Act("SetLightBrightness", "Set light brightness", "Set brightness of light %0 to %1 (0 to 100)", [(I, "Light ID"), (F, "Brightness (0 to 100)")], "Lights"),
  Act("SetLightFalloff", "Set light fade from center (falloff)", "Set fade from center of light %0 to %1 (1 = even, 2 = smooth, higher = tighter core)",
      [(I, "Light ID"), (F, "Falloff (1 = even, 2 = smooth, higher = tighter core)")], "Lights"),
  Act("SetLightEnabled", "Turn light on or off", "Turn light %0 on or off: %1 (1 = on, 0 = off)", [(I, "Light ID"), (I, "On (1) or off (0)")], "Lights"),
- Act("CreateLightOnObject", "Create light at object",
-     "Create light %0 on %1 (radius %2, brightness %3, shadow layer %4, offset X=%5, Y=%6)",
+ Act("CreateLightOnObject", "Create and attach light at object",
+     "Create light %0 on %1 and attach it (radius %2, brightness %3, offset X=%4, Y=%5)",
      [(I, "Light ID (-1 = pick one automatically)"), (O, "Object to attach the light to"), (F, "Radius in pixels"),
-      (F, "Brightness (0 to 1)"), (I, "Shadow layer (Fusion layer number)"), (F, "Offset X"), (F, "Offset Y")], "Lights"),
+      (F, "Brightness (0 to 100)"), (F, "Offset X"), (F, "Offset Y")], "Lights"),
  Act("AttachLightToObject", "Attach light to object", "Attach light %0 to %1 (offset X=%2, Y=%3)",
      [(I, "Light ID"), (O, "Object to follow"), (F, "Offset X"), (F, "Offset Y")], "Lights"),
  Act("DetachLight", "Detach light from object", "Detach light %0 from its object", [(I, "Light ID")], "Lights"),
- Act("AddObstacleRect", "Add shadow at custom rectangle", "Add shadow rectangle on shadow layer %0 at X=%1, Y=%2, size %3 x %4",
-     [(I, "Shadow layer (Fusion layer number)"), (I, "X position"), (I, "Y position"), (I, "Width"), (I, "Height")], "Shadows"),
+ Act("AddObstacleRect", "Add shadow at custom rectangle", "Add shadow rectangle at X=%0, Y=%1, size %2 x %3",
+     [(I, "X position"), (I, "Y position"), (I, "Width"), (I, "Height")], "Shadows"),
  Act("ClearObstacles", "Remove shadows at custom rectangles on a layer", "Remove all shadow rectangles on shadow layer %0",
-     [(I, "Shadow layer (Fusion layer number)")], "Shadows"),
- Act("AddShadowCasterObject", "Add shadow at active object", "Make %0 cast shadows on shadow layer %1",
-     [(O, "Object that casts shadows"), (I, "Shadow layer (Fusion layer number)")], "Shadows"),
+     [(I, "Shadow layer (1 = the usual one)")], "Shadows"),
+ Act("AddShadowCasterObject", "Add shadow at active object", "Make %0 cast shadows",
+     [(O, "Object that casts shadows")], "Shadows"),
  Act("RemoveShadowCasterObject", "Remove shadow at active object", "Stop %0 casting shadows", [(O, "Object")], "Shadows"),
  Act("SetQuality", "Set lightmap pixel size", "Set lightmap pixel size to %0 (1 = sharpest, 4 = fastest)", [(I, "Pixel size (1 to 16)")], "Performance"),
  Act("SetRenderOptions", "Debug: render options",
@@ -93,11 +93,21 @@ ACTIONS = [
      [(I, "Red (0 to 255)"), (I, "Green (0 to 255)"), (I, "Blue (0 to 255)")], "Ambient light"),
  Act("SetLightColor", "Set light color", "Set color of light %0 to R=%1, G=%2, B=%3 (white = no tint)",
      [(I, "Light ID"), (I, "Red (0 to 255)"), (I, "Green (0 to 255)"), (I, "Blue (0 to 255)")], "Lights"),
- Act("RemoveObstacleRect", "Remove shadow at custom rectangle", "Remove shadow rectangle on shadow layer %0 at X=%1, Y=%2, size %3 x %4",
-     [(I, "Shadow layer (Fusion layer number)"), (I, "X position"), (I, "Y position"), (I, "Width"), (I, "Height")], "Shadows"),
+ Act("RemoveObstacleRect", "Remove shadow at custom rectangle", "Remove shadow rectangle at X=%0, Y=%1, size %2 x %3",
+     [(I, "X position"), (I, "Y position"), (I, "Width"), (I, "Height")], "Shadows"),
  Act("RemoveAllShadowCasterObjects", "Remove shadows at all active objects", "Stop all objects casting shadows", [], "Shadows"),
  Act("ClearAllObstacles", "Remove shadows at all custom rectangles", "Remove all shadow rectangles (every shadow layer)", [], "Shadows"),
  Act("SetBackdropShadowsOn", "Set shadows on backdrops on/off", "Set shadows on backdrops %0 (1 = on, 0 = off)", [(I, "On (1) or off (0)")], "Shadows"),
+ Act("SetShadowLayer", "Set shadow layer", "Set shadow layer to %0 for lights and shadows created from now on",
+     [(I, "Shadow layer (1 = the usual one)")], "Shadows"),
+ Act("SetLightShadowLayer", "Set light shadow layer", "Set shadow layer of light %0 to %1", [(I, "Light ID"), (I, "Shadow layer")], "Lights"),
+ Act("SetDefaultLightColor", "Set default light color", "Set default color of new lights to R=%0, G=%1, B=%2 (white = no tint)",
+     [(I, "Red (0 to 255)"), (I, "Green (0 to 255)"), (I, "Blue (0 to 255)")], "Lights"),
+ Act("SetDefaultFalloff", "Set default fade from center", "Set default fade from center of new lights to %0 (1 = even, 2 = smooth, higher = tighter core)",
+     [(F, "Fade from center (1 = even, 2 = smooth, higher = tighter core)")], "Lights"),
+ Act("SetDefaultEdge", "Set default edge lighting", "Set default edge lighting of new lights to %0 pixels",
+     [(F, "Edge lighting in pixels (0 = none)")], "Lights"),
+ Act("SetLightEdge", "Set light edge lighting", "Set edge lighting of light %0 to %1 pixels", [(I, "Light ID"), (F, "Edge lighting in pixels (0 = none)")], "Lights"),
  Act("SetColoredLights", "Set colored lights on/off", "Set colored lights %0 (1 = on, 0 = off: lights are white, which is faster)",
      [(I, "On (1) or off (0)")], "Performance"),
 ]
@@ -110,8 +120,9 @@ ACTION_MENU = [
  ("Lights", [
    ("Create lights", ["CreateLight", "CreateLightOnObject"]),
    ("Delete lights", ["DeleteLight", "DeleteAllLights"]),
-   ("Update light", ["SetLightPosition", "SetLightBrightness", "SetLightRadius", "SetLightColor"]),
-   ("Light settings", ["SetLightFalloff", "SetLightEnabled", "AttachLightToObject", "DetachLight"]),
+   ("Update light", ["SetLightPosition", "SetLightBrightness", "SetLightRadius", "SetLightColor", "SetLightFalloff", "SetLightEdge"]),
+   ("Light settings", ["SetDefaultLightColor", "SetDefaultFalloff", "SetDefaultEdge", "SetLightShadowLayer", "SetLightEnabled",
+                       "AttachLightToObject", "DetachLight"]),
  ]),
  ("Shadows", [
    ("Set shadow casting", [
@@ -119,7 +130,7 @@ ACTION_MENU = [
      ("Active objects", ["AddShadowCasterObject", "AddObstacleRect"]),
    ]),
    ("Remove shadow casting", ["RemoveShadowCasterObject", "RemoveObstacleRect", "RemoveAllShadowCasterObjects", "ClearAllObstacles", "ClearObstacles"]),
-   ("Shadow settings", ["SetShadowShape"]),
+   ("Shadow settings", ["SetShadowShape", "SetShadowLayer"]),
  ]),
  ("Performance", ["SetQuality", "SetTextureTiles", "SetColoredLights", "SetMaxTextureUpdates"]),
  ("Light debug", ["SetRenderOptions", "ShowBlendTest", "SetTextureFormat", "DebugShadowMask", "DebugShadowSource", "DebugBackdropMeaning"]),
@@ -137,34 +148,44 @@ EXPRESSIONS = [
  Exp("LightX", "Light X position", "LightX(", F, [(I, "Light ID")], "Lights"),
  Exp("LightY", "Light Y position", "LightY(", F, [(I, "Light ID")], "Lights"),
  Exp("LightRadius", "Light radius", "LightRadius(", F, [(I, "Light ID")], "Lights"),
- Exp("LightBrightness", "Light brightness", "LightBrightness(", F, [(I, "Light ID")], "Lights"),
- Exp("Ambient", "Ambient brightness", "AmbientLevel(", F, [], "Ambient light"),
+ Exp("LightBrightness", "Light brightness (0 to 100)", "LightBrightness(", F, [(I, "Light ID")], "Lights"),
+ Exp("Ambient", "Ambient brightness (0 to 100)", "AmbientLevel(", F, [], "Ambient light"),
  Exp("DebugInfo", "Debug information", "DebugInfo$(", T, [], "Light debug"),
  Exp("LastError", "Last error message", "LastError$(", T, [], "Light debug"),
  Exp("AmbientColor", "Ambient color (Fusion color value)", "AmbientColor(", I, [], "Ambient light"),
  Exp("LightColor", "Light color (Fusion color value)", "LightColor(", I, [(I, "Light ID")], "Lights"),
 ]
 
-# Editor properties: (kind, title, info, default, extra). Kinds: folder / folderend / checkbox / slider (extra = (min, max))
-# / color / combo (extra = items; default = an item's text). Adding, removing or renaming one changes DarkEdif's property
+# Editor properties: (kind, title, info, default, extra). Kinds: heading (an always-visible bold text row; folders would
+# make collapsible sections) / checkbox / slider or spin (extra = (min, max)) / color / combo (extra = items; default = an
+# item's text). Adding, removing or renaming one changes DarkEdif's property
 # hash, so objects placed with an older build may have to be inserted again: change these rarely, and all at once.
 PROPERTIES = [
- ("folder", "Ambient light", "Light everywhere in the frame, before any light is added", None, None),
+ ("heading", "Ambient light", "Light everywhere in the frame, before any light is added", None, None),
  ("slider", "Ambient brightness (%)", "How bright the frame is with no lights. 0 = pitch black, 100 = no darkness at all", 10, (0, 100)),
  ("color", "Ambient color", "Colour of the darkness. Black for plain night, dark blue for moonlight, dark red for a cave or an alarm", 0, None),
- ("folderend", None, None, None, None),
- ("folder", "Shadows", "What casts shadows", None, None),
+ ("heading", "Default light", "What new lights start with. Each light can be changed afterwards (Lights > Update light)", None, None),
+ ("color", "Light color", "Colour new lights tint what they light. White = no tint (plain light)", 0xFFFFFF, None),
+ ("combo", "Light fade from center", "How a light fades from its centre to its edge. 1 = evenly, like a wide flat light; 2 = smooth natural glow; "
+  "higher = a bright core that drops off quickly, like a candle or a spotlight",
+  "2 (smooth, recommended)", ["1 (even)", "1.5", "2 (smooth, recommended)", "3 (tight)", "4 (very tight)"]),
+ ("slider", "Edge lighting (px)", "How many pixels deep a light reaches into the backdrops and objects that block it, so their side facing "
+  "the light looks lit. 0 = the shadow starts right at their edge. Works in steps of the lightmap pixel size (2 px by default)", 2, (0, 32)),
+ ("heading", "Shadows", "What casts shadows", None, None),
  ("checkbox", "Backdrops cast shadows", "Backdrops whose obstacle type is Obstacle or Platform block light", True, None),
  ("combo", "Shadow shape", "How objects cast shadows: the exact shape of their image, or their rectangle (slightly faster)",
   "Follow image transparency", ["Follow image transparency", "Bounding box"]),
- ("folderend", None, None, None, None),
- ("folder", "Performance", "Speed against sharpness", None, None),
+ ("spin", "Shadow layer", "A light is only blocked by shadows with the same layer number. New lights and new shadows get this number; "
+  "keep 1 unless some lights should ignore some shadows (change it with Set shadow layer / Set light shadow layer)", 1, (1, 99)),
+ ("heading", "Performance", "Speed against sharpness", None, None),
  ("combo", "Lightmap pixel size", "Resolution of the lighting. Larger is faster and softer; this setting has the biggest effect on speed",
   "2 (balanced)", ["1 (sharpest)", "2 (balanced)", "4 (fast)", "8 (fastest)"]),
- ("combo", "Texture tile size", "How the lighting is sent to the graphics card. Tiles re-send only the parts that changed, which helps moving lights and scrolling",
-  "128", ["One texture", "64", "128", "256"]),
+ ("combo", "Texture tile size", "How the lighting is sent to the graphics card. Smaller tiles are faster when only small parts change "
+  "(small moving lights, scrolling); larger tiles or one texture are faster when most of the screen changes at once (big lights, "
+  "ambient changes). Lumen already switches to one texture by itself when most of the screen changes, so 128 suits almost every game",
+  "128 (balanced, recommended)", ["64 (best for small moving lights and scrolling)", "128 (balanced, recommended)", "256",
+                                  "One texture (best for mostly still scenes)"]),
  ("checkbox", "Colored lights", "Lights tint what they light in their colour. Off: every light is white, which makes updating the lighting several times cheaper when many coloured lights move", True, None),
- ("folderend", None, None, None, None),
 ]
 
 
@@ -365,7 +386,7 @@ def build_lang(tmpl):
     # Minimum/Maximum and an integer DefaultState, "Color" with an integer DefaultState, "Combo Box" with Items and the
     # default item's text, "Folder" with a title, "FolderEnd" with nothing.
     tprops = lst("Properties")
-    TYPE = {"folder": "Folder", "folderend": "FolderEnd", "checkbox": "Checkbox", "slider": "Edit slider",
+    TYPE = {"heading": "Text", "checkbox": "Checkbox", "slider": "Edit slider", "spin": "Edit spin",
             "color": "Color", "combo": "Combo Box"}
     def find(kind):
         for p in tprops:
@@ -378,12 +399,14 @@ def build_lang(tmpl):
         for k in list(p.keys()):                         # keep only the fields this script controls (and Type)
             if k.lower() not in ("type",):
                 p.pop(k)
-        if kind != "folderend":
-            p["Title"] = title
-            p["Info"] = info
-        if kind in ("checkbox", "slider", "color", "combo"):
+        p["Title"] = title
+        p["Info"] = info
+        if kind == "heading":
+            p["DefaultState"] = ""
+            p["Bold"] = True
+        if kind in ("checkbox", "slider", "spin", "color", "combo"):
             p["DefaultState"] = default
-        if kind == "slider":
+        if kind in ("slider", "spin"):
             p["Minimum"], p["Maximum"] = extra
         if kind == "combo":
             p["Items"] = list(extra)
@@ -418,7 +441,8 @@ def decl(ret, fn, params):
 def members_inc():
     L = ["// Generated by gen_ext_json.py. Included inside `class Extension`. Do not edit."]
     L += ["std::unique_ptr<LumenState> lx;",
-          "void LumenInit(float ambientPercent, int ambientColor, bool backdropObstacles, const std::wstring& shadowShape,",
+          "void LumenInit(float ambientPercent, int ambientColor, int lightColor, const std::wstring& lightFade, float edgeLighting,",
+          "               bool backdropObstacles, const std::wstring& shadowShape, float shadowLayer,",
           "               const std::wstring& pixelSize, const std::wstring& tileSize, bool coloredLights, int objW, int objH);",
           "REFLAG LumenHandle();", "REFLAG LumenDisplay();", ""]
     L += ["// Actions"] + [decl("void", a.fn, a.params) for a in ACTIONS]
@@ -434,8 +458,12 @@ def ctor_inc():
     L += ["LinkExpression(%d, %s);" % (i, e.fn) for i, e in enumerate(EXPRESSIONS)]
     L += ["LumenInit(edPtr->Props.GetPropertyNum(std::string_view(\"Ambient brightness (%)\")),",
           "          (int)edPtr->Props.GetPropertyNum(std::string_view(\"Ambient color\")),",
+          "          (int)edPtr->Props.GetPropertyNum(std::string_view(\"Light color\")),",
+          "          std::wstring(edPtr->Props.GetPropertyStr(std::string_view(\"Light fade from center\"))),",
+          "          edPtr->Props.GetPropertyNum(std::string_view(\"Edge lighting (px)\")),",
           "          edPtr->Props.IsPropChecked(std::string_view(\"Backdrops cast shadows\")),",
           "          std::wstring(edPtr->Props.GetPropertyStr(std::string_view(\"Shadow shape\"))),",
+          "          edPtr->Props.GetPropertyNum(std::string_view(\"Shadow layer\")),",
           "          std::wstring(edPtr->Props.GetPropertyStr(std::string_view(\"Lightmap pixel size\"))),",
           "          std::wstring(edPtr->Props.GetPropertyStr(std::string_view(\"Texture tile size\"))),",
           "          edPtr->Props.IsPropChecked(std::string_view(\"Colored lights\")),",
@@ -478,10 +506,11 @@ def docs_md():
         out.append("- **%s**: `%s%s)` returns %s" % (e.label, e.title, ps, e.ret))
     out += ["", "## Editor properties", ""]
     for kind, title, info, default, extra in PROPERTIES:
-        if kind == "folder":
-            out.append("- **%s** (group): %s" % (title, info))
-        elif kind != "folderend":
+        if kind == "heading":
+            out.append("- **%s** (heading): %s" % (title, info))
+        else:
             if kind == "slider": what = "slider %d to %d" % extra
+            elif kind == "spin": what = "number %d to %d" % extra
             elif kind == "combo": what = "list: " + ", ".join(extra)
             elif kind == "color": what = "colour"
             else: what = "checkbox"
@@ -543,19 +572,19 @@ def selfcheck(root):
     am = j["ActionMenu"]
     if am[0] != "---" or am[-1] != "---":
         errs.append("ActionMenu should start and end with a separator")
-    names = [p[1] for p in PROPERTIES if p[0] != "folderend"]
+    names = [p[1] for p in PROPERTIES]
     if len(set(names)) != len(names):
         errs.append("duplicate property titles")
     for kind, title, info, default, extra in PROPERTIES:
         if kind == "combo" and default not in extra:
             errs.append("combo property %s: default %r is not one of its items" % (title, default))
-        if kind == "slider" and not (extra[0] <= default <= extra[1]):
+        if kind in ("slider", "spin") and not (extra[0] <= default <= extra[1]):
             errs.append("slider property %s: default outside its range" % title)
-    if [p[0] for p in PROPERTIES].count("folder") != [p[0] for p in PROPERTIES].count("folderend"):
-        errs.append("every property folder needs a folderend")
+    if any(p[0] in ("folder", "folderend") for p in PROPERTIES):
+        errs.append("no folders: they make collapsible sections; use headings")
     ctor = ctor_inc()
     for kind, title, info, default, extra in PROPERTIES:   # every value property is read by the constructor
-        if kind not in ("folder", "folderend") and ('"%s"' % title.replace('"', '\\"')) not in ctor:
+        if kind != "heading" and ('"%s"' % title.replace('"', '\\"')) not in ctor:
             errs.append("property %s is never read in LumenCtor.inc" % title)
     # C++ definitions must match the spec's signatures
     cpp = open(os.path.join(root, "extension", "LumenExt.cpp"), encoding="utf-8").read()

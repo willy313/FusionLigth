@@ -112,8 +112,8 @@ def run(variant):
         names = set(re.findall(r'(?:IsPropChecked|GetPropertyStr|GetPropertyNum)\s*\(\s*(?:std::string_view\s*\()?\s*"([^"]+)"', cpp + rd("Extension.hpp")))
         props = json.loads(rd("DarkExt.json"))["UK English"]["Properties"]
         titles = {x["Title"] for x in props if "Title" in x}     # FolderEnd entries have no title
-        need(len(names) == 7, "constructor reads all seven value properties (%s)" % sorted(names))
-        need(all(x["Type"] in ("Folder", "FolderEnd", "Checkbox", "Edit slider", "Color", "Combo Box") for x in props), "property types are DarkEdif names")
+        need(len(names) == len([q for q in GEN.PROPERTIES if q[0] != "heading"]), "constructor reads every value property (%s)" % sorted(names))
+        need(all(x["Type"] in ("Text", "Checkbox", "Edit slider", "Edit spin", "Color", "Combo Box") for x in props), "property types are DarkEdif names, no folders")
         need(all(x.get("DefaultState") in x["Items"] for x in props if x["Type"] == "Combo Box"), "combo defaults are items")
         need(names <= titles and names, "property reads %s not all in JSON %s" % (names, titles))
         need("Checkbox within folder" not in cpp and "Editable 6" not in cpp, "template example property reads removed")
@@ -139,7 +139,7 @@ def run(variant):
     need(j["Identifier"] == "LUMN" and "French" not in j and len(lang[ck]) == len(GEN.ACTIONS) and lang[ak]["Name"] == "Lumen", "json")
     am = lang.get("ActionMenu") or lang.get("actionmenu")
     labels = GEN.menu_labels(am)
-    need("Create light at object" in labels and not any("%" in l for l in labels), "friendly menu labels: %s" % labels)
+    need("Create and attach light at object" in labels and not any("%" in l for l in labels), "friendly menu labels: %s" % labels)
     need(am[0] == "---" and am[-1] == "---" and sorted(GEN.menu_ids(am)) == list(range(len(GEN.ACTIONS))), "menu: separators, every action once")
     acts = lang.get("Actions") or lang.get("actions")
     obj = [x for x in acts if x["Title"].startswith("Create light %0 on %1")]

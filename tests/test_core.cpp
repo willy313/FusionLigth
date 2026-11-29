@@ -257,6 +257,23 @@ static void test_clear_obstacles_and_resize() {
 	e.clearCasters(); CHECK(e.casterCount() == 0 && !e.grid().solid(0, 248 / 8, 200 / 8));
 }
 
+static void test_edge_lighting() {
+	Engine::Settings st = S(1); st.cell = 2;
+	Engine e(400, 400, st);
+	e.addObstacle(0, { 240, 100, 280, 300 });                  // a wall from x = 240
+	Light l = mk(1, 200, 200, 150); l.edge = 0; e.setLight(l);
+	e.render(V);
+	const int at241 = e.darknessAtWorld(241, 200), at247 = e.darknessAtWorld(247, 200);
+	CHECK(at241 >= 250 && at247 == 255);                       // edge 0: the wall's face is dark
+	CHECK(e.setEdge(1, 8)); e.render(V);
+	CHECK(e.darknessAtWorld(241, 200) < 200 && e.darknessAtWorld(245, 200) < 220);   // edge 8: lit 8 px into the wall
+	CHECK(e.darknessAtWorld(252, 200) == 255);                 // ...and dark beyond
+	CHECK(e.stats().lightsRecomputed == 1);                    // an edge change rebuilds the light
+	CHECK(e.darknessAtWorld(235, 200) < at241);                // in front of the wall: lit either way
+	CHECK(e.setLayer(1, 1)); e.render(V);
+	CHECK(e.darknessAtWorld(300, 200) < 255);                  // moved to layer 1: the layer 0 wall no longer blocks it
+}
+
 static void test_colour() {
 	Engine e(400, 400, S());
 	e.setLight(mk(1, 200, 200, 150));
@@ -600,7 +617,7 @@ int main() {
 	test_light_inside_caster(); test_culling_and_cache(); test_selective_invalidation();
 	test_upsert_and_limits(); test_brightness_sum_clamps(); test_attachment(); test_dynamic_caster();
 	test_clear_obstacles_and_resize(); test_divisors(); test_set_divisor(); test_huge_radius(); test_shaped_casters(); test_resize_changes_cell();
-	test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_align(); test_mask_decoders();
+	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_align(); test_mask_decoders();
 	std::printf("%d checks, %d failed\n", g_checks, g_fail);
 	bench();
 	return g_fail ? 1 : 0;
