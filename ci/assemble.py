@@ -157,7 +157,7 @@ def main():
             f.write("LUMEN_PROJECT_DIR=%s\n" % proj)
 
     # 3. overlay + generate
-    for src in ("core/lumen.hpp", "core/lumen.cpp", "core/lumen_png.hpp", "core/lumen_mask.hpp", "core/lumen_direct.hpp", "core/lumen_gpu.hpp", "core/lumen_soft.hpp", "extension/LumenState.hpp", "extension/LumenGfx.hpp", "extension/LumenExt.cpp",
+    for src in ("core/lumen.hpp", "core/lumen.cpp", "core/lumen_mask.hpp", "core/lumen_direct.hpp", "core/lumen_gpu.hpp", "core/lumen_soft.hpp", "extension/LumenState.hpp", "extension/LumenGfx.hpp", "extension/LumenExt.cpp",
                 "extension/lumen_gpu_d3d11.cpp"):
         shutil.copy(os.path.join(a.repo, src), proj)
     compile_shaders(os.path.join(a.repo, "shaders", "lumen_gpu.hlsl"), proj)

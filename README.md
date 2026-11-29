@@ -14,20 +14,20 @@ run shaders, so this is the efficient design it allows. Cost control:
 * lights outside the window are skipped; each light's lightmap is cached and only rebuilt if it or an obstacle in
   its range changed; scrolling reuses the caches (the lightmap is aligned to the world, not the screen)
 * shadows come from angular ray casting over a coarse obstacle grid, so cost does not grow with obstacle count
-* the lightmap reaches the GPU as world-aligned texture tiles: only changed tiles are uploaded, scrolling uploads only
-  newly visible ones, and a mostly-changed picture goes up as one texture
+* in Direct3D 11 a pixel shader shades the lightmap on the GPU (the CPU only casts the shadow rays); in other display
+  modes the visible part of the lightmap is written into memory and copied to the GPU as one texture, and only when it
+  changed
 * shadow casters: Active objects follow their image's transparency (read from Fusion's image bank); backdrops with
   obstacle type Obstacle or Platform are read from Fusion's background collision mask
 
 The light calculation is split over the CPU's cores (worker threads owned by each Lumen object). Benchmark (core only, 1280x720, pixel size 4, 100 lights of radius 200, 300 obstacles): full rebuild about 21 ms
-(was 38 ms), one moving light about 0.8 ms per frame, scrolling about 0.5 ms per frame. Encoding a 642x386 lightmap
-PNG takes about 1.2 ms (was 5 ms).
+(was 38 ms), one moving light about 0.8 ms per frame, scrolling about 0.5 ms per frame.
 
 ## Repository layout
 
 | Path | Contents |
 | --- | --- |
-| `core/` | portable C++17, no Fusion dependencies: lighting and backdrop scanning (`lumen.hpp/.cpp`), mask decoding (`lumen_mask.hpp`), PNG writer (`lumen_png.hpp`) |
+| `core/` | portable C++17, no Fusion dependencies: lighting and backdrop scanning (`lumen.hpp/.cpp`), mask decoding (`lumen_mask.hpp`), direct writers (`lumen_direct.hpp`), GPU data and shader reference (`lumen_gpu.hpp`), Standard-mode compositor (`lumen_soft.hpp`) |
 | `extension/` | the Fusion layer: `LumenExt.cpp`, `LumenState.hpp`, `LumenGfx.hpp`, and `gen_ext_json.py`, the single source of truth for actions, conditions, expressions, menus and properties |
 | `ci/assemble.py` | copies the DarkEdif template, overlays our code and patches what the template needs |
 | `.github/workflows/build.yml` | tests on Linux, builds the `.mfx` files on `windows-2022`, uploads them as an artifact |
@@ -76,8 +76,7 @@ Not verified:
    DarkEdif's own `CreateFromImageBankID` + `GetCollisionMask` is not used: it loses the alpha (its copy starts with
    an opaque alpha plane and is blitted without copy-alpha) and its `CollisionMask::get_width/get_height` return the
    height and the byte size.
-5. Texture tiles, grey+alpha and palette PNGs: encoder output checked with zlib and PIL, not yet loaded in Fusion.
-6. Scroll actions apply at the end of the tick, so a light may lag one tick behind a scroll.
+5. Scroll actions apply at the end of the tick, so a light may lag one tick behind a scroll.
 
 Also from pull request 1 (verified against the SDK source): "On light created" is queued with `Runtime.PushEvent`
 (generating it inside `Create light` crashed the runtime at random), and the editor build has no DarkEdif update check
@@ -86,15 +85,17 @@ Also from pull request 1 (verified against the SDK source): "On light created" i
 
 ## Diagnosing a crash
 
-A hard crash shows no message, so Lumen appends its first steps to `%TEMP%\Lumen-debug.log` (80 lines at most, rewritten
-at each start); the last line names the step that crashed. Lumen has three drawing methods (rectangles first, since both alpha-plane methods failed on the tested SDK) and remembers in
-`%TEMP%\Lumen-method.txt` which was tried and which was confirmed: a method that crashed is skipped on the next launch, so
-restarting the application a couple of times finds one that works. See `docs/INSTALL.txt`.
+A hard crash shows no message, so Lumen writes its first steps to `%TEMP%\Lumen-debug-<game>.log` (80 lines at most;
+the run before is kept as `-previous`); the last line names the step that crashed. Lumen tries its drawing methods in
+order (GPU, direct, rectangles, then the two alpha-plane methods) and, with "Fall back after a crash" on, remembers in
+`%TEMP%\Lumen-method-<game>.txt` which was tried and which was confirmed: a method that crashed is skipped on the next
+start. Both files have their own checkbox under Performance; with both off Lumen writes nothing to disk. See
+`docs/INSTALL.txt`.
 
 ## Stages
 
 1. **Done:** overlay, ambient, lights, obstacle rectangles, object-attached lights, object shadow casters.
-2. **Now:** shapes from the image bank, backdrop shadows, texture tiles and a first performance pass.
+2. **Now:** shapes from the image bank, backdrop shadows, GPU drawing in Direct3D 11 and performance work.
 3. Tune from real numbers (`DebugInfo$(`). Coloured and spot lights if wanted.
 
 Editor properties (four always-visible headings: Ambient light, Default light, Shadows, Performance; see

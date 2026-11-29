@@ -63,6 +63,7 @@ extern std::map<int, MockBankImage> g_bank;
 extern int g_bankLocks, g_bankOpen, g_alphaOpen, g_maskCalls, g_copies;
 extern int g_maskLayout;                 // how the mock "Fusion" lays out its 1-bit masks (lumen::MASK_*; real Fusion: unknown)
 extern bool g_maskInverted;
+extern bool g_mockDirect;               // tests: the direct method writes into the mock texture (LUMEN_MOCK_DIRECT)
 enum class LockImageSurfaceMode : int { ReadBlitOnly, AllReadAccess, HWACompatible };
 enum class SurfaceType : int { Memory, Memory_DeviceContext, Memory_PermanentDeviceContext, DirectDraw_SystemMemory, HWA_Screen,
 	HWA_RenderTargetTexture, HWA_UnmanagedTexture, HWA_ManagedTexture };
@@ -171,7 +172,8 @@ enum class BlitOperation { Copy, Blend };
 struct Blit { int srcW, srcH, dl, dt, dr, db; BlitOperation op; int coef; BlitOptions flags; bool transparent; };
 extern std::vector<Blit> g_blits;
 extern bool g_blitWhileLocked;
-extern bool g_failPngLoad;                                     // CreateFromFilePath returns null (e.g. not in a Direct3D display mode)
+extern bool g_failPngLoad;
+                                     // CreateFromFilePath returns null (e.g. not in a Direct3D display mode)
 extern int g_pngLoads;
 extern std::wstring g_lastPngPath;
 struct Surface;

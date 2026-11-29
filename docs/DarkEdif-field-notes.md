@@ -239,3 +239,7 @@ Measured later: Fusion calls the display routine of a full-window manual-display
 ## SurfaceDriver is not in version order
 
 `SurfaceDriver` runs DIB, WinGDI, DirectDraw, Bitmap, 3DFX, Direct3D9, Direct3D8, Direct3D11. A test like "driver < Direct3D8" (DarkEdif's `WasAltered` uses it for "software display mode") is also true in Direct3D 9. Software modes are the ones below Direct3D9.
+
+## Files on the player's disk
+
+Writing to the temp folder from a runtime extension should be opt-out and say where it writes. Lumen's PNG texture method (encode the lightmap as a PNG, write it to %TEMP%, load it with `CreateFromFilePath`) was removed: it rewrote a file whenever the lighting changed, which is pointless SSD wear, and the direct method (memory surface + blit into a texture) covers every display mode. What remains is behind two Performance checkboxes: "Fall back after a crash" (`Lumen-method-<game>.txt`, the crash guard for drawing methods and shape reading, compacted at every start) and "Write log files" (`Lumen-debug-<game>.log`). `<game>` comes from `Runtime.GetApplicationName`, so games do not share a crash memory. A normal shutdown (the object's destructor) writes "clean" for anything tried but not yet confirmed, so closing the game early does not look like a crash.

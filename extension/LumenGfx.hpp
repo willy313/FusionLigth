@@ -13,31 +13,18 @@
 
 struct Run { int x0, x1, y0, y1, q; };   // lightmap cells [x0,x1) x [y0,y1), darkness level q (1..levels)
 
-// PNG method: the lightmap reaches the GPU as PNG files loaded with CreateFromFilePath (the only confirmed way to get a
-// texture with per-pixel alpha). Two ways to cut it up:
-//  full   one texture for the whole lightmap (best when most of it changed, e.g. a big new light or an ambient change)
-//  tiles  world-aligned tiles of tileSize x tileSize lightmap pixels plus a 1 pixel border copied from the neighbours (so
-//         smoothed stretching shows no seams); only tiles whose content changed are uploaded again, and scrolling
-//         uploads only the newly revealed tiles.
-// The mode follows the changes: more than 60% of the tiles changed -> full; three smaller updates in a row -> tiles.
-struct TileTex { std::vector<std::uint32_t> px; std::unique_ptr<DarkEdif::Surface> tex; };   // px: ARGB content incl. border
-
 // Fusion surfaces made with cSurface::Create must be released with Delete() before they are freed (as DarkEdif does).
 struct CSurfaceDelete { void operator()(cSurface* s) const { if (s) { s->Delete(); delete s; } } };
 
 struct LumenGfx {
 	std::unique_ptr<DarkEdif::Surface> mask;       // methods 0 and 1
 	std::unique_ptr<DarkEdif::Surface> dot;        // method 2: 1x1 black
-	std::unique_ptr<DarkEdif::Surface> tex;        // method 3, full mode: GPU texture loaded from the PNG
 	int mw = 0, mh = 0;
 	std::vector<Run> runs;               // method 2
-	// method 3
-	int texOriginX = 0, texOriginY = 0;  // frame pixel of the full texture's top-left corner
-	int lastOriginX = 0, lastOriginY = 0, lastMw = 0, lastMh = 0;   // lightmap window of the last upload (both modes)
-	std::map<std::pair<int, int>, TileTex> tiles;   // key: world tile (lightmap pixels / tileSize)
-	std::vector<std::uint32_t> lastFull;            // ARGB content of the full texture
-	bool fullMode = true;
-	int smallStreak = 0;
+	// methods 4 and 5 (one texture over the window)
+	int texOriginX = 0, texOriginY = 0;  // frame pixel of the texture's top-left corner
+	int lastOriginX = 0, lastOriginY = 0, lastMw = 0, lastMh = 0;   // lightmap window of the last upload
+	std::vector<std::uint32_t> lastFull;            // ARGB content of the last upload (direct method)
 	bool uploaded = false;               // something drawable exists
 	std::unique_ptr<DarkEdif::Surface> frame;   // wrapper of Fusion's current frame surface (see frameSurface in LumenExt.cpp)
 	void* frameSurf = nullptr;           // the cSurface it wraps

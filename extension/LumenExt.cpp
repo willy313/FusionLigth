@@ -3,7 +3,6 @@
 #include "Common.hpp"
 #include "LumenGfx.hpp"
 #include "lumen_mask.hpp"
-#include "lumen_png.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -27,9 +26,14 @@ static_assert(sizeof(TCHAR) == sizeof(wchar_t), "Lumen is built for the Unicode 
 using namespace DarkEdif;
 
 // ------------------------------------------------------------------ breadcrumbs and method memory
-// A hard crash shows no message, so the first steps of every risky path are appended to %TEMP%\\Lumen-debug.log;
-// the LAST line is the step that crashed (bounded to 80 lines per run). A second small file, Lumen-method.txt, remembers
-// which drawing method was tried and which was confirmed, so a method that crashed is skipped on the next launch.
+// Lumen writes two kinds of files to the Windows temp folder, each behind its own property (Performance):
+//  - "Write log files": Lumen-debug-<game>.log, the first steps of every risky path (bounded to 80 lines per run). A hard
+//    crash shows no message; the LAST line is the step that crashed. The run before is kept as Lumen-debug-<game>-previous.log.
+//  - "Fall back after a crash": Lumen-method-<game>.txt, which drawing method was tried and which was confirmed, so a
+//    method that crashed is skipped on the next start.
+// Nothing else is written to disk.
+static std::string g_fileTag;              // "-<game name>" (letters, digits, - and _), or "" before the name is known
+static bool g_logFiles = true, g_crashMemory = true;
 static std::filesystem::path tempDir() {
 #ifdef _WIN32
 	wchar_t b[MAX_PATH + 2] = { 0 };
@@ -40,55 +44,112 @@ static std::filesystem::path tempDir() {
 	return std::filesystem::path(t ? t : "/tmp");
 #endif
 }
+static std::filesystem::path methodFile() { return tempDir() / ("Lumen-method" + g_fileTag + ".txt"); }
+static std::filesystem::path logFile(bool previous) { return tempDir() / ("Lumen-debug" + g_fileTag + (previous ? "-previous" : "") + ".log"); }
+#ifdef _WIN32
+// The game's name as a file name part: letters and digits kept, anything else becomes '_', at most 40 characters.
+static void setFileTag(const std::wstring& name) {
+	std::string t;
+	for (wchar_t c : name) {
+		if (t.size() >= 40) break;
+		const bool keep = (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') || (c >= L'0' && c <= L'9') || c == L'-' || c == L'_';
+		t += keep ? (char)c : '_';
+	}
+	while (!t.empty() && t.back() == '_') t.pop_back();
+	g_fileTag = t.empty() ? std::string() : "-" + t;
+}
+#endif
 static void crumb(const std::string& msg) {
 	static int n = 0;
-	if (n >= 80) return;
+	if (!g_logFiles || n >= 80) return;
 	if (n == 0) {                                    // keep the previous run's log: it is the one that shows a crash
 		std::error_code ec;
-		std::filesystem::copy_file(tempDir() / "Lumen-debug.log", tempDir() / "Lumen-debug-previous.log",
-			std::filesystem::copy_options::overwrite_existing, ec);
+		std::filesystem::copy_file(logFile(false), logFile(true), std::filesystem::copy_options::overwrite_existing, ec);
 	}
-	std::ofstream f(tempDir() / "Lumen-debug.log", n == 0 ? std::ios::trunc : std::ios::app);
+	std::ofstream f(logFile(false), n == 0 ? std::ios::trunc : std::ios::app);
 	if (f) { f << msg << "\n"; f.flush(); ++n; }
 }
 
-enum { M_ALPHA_LOCK = 0, M_ALPHA_SURFACE = 1, M_RECTS = 2, M_PNG = 3, M_DIRECT = 4, M_GPU = 5, M_COUNT = 6 };
+// Method numbers are stored in the method file, so they stay: 3 was the PNG texture method, removed (it rewrote a file in the
+// temp folder whenever the lighting changed).
+enum { M_ALPHA_LOCK = 0, M_ALPHA_SURFACE = 1, M_RECTS = 2, M_RETIRED_PNG = 3, M_DIRECT = 4, M_GPU = 5, M_COUNT = 6 };
 static const char* methodName(int m) {
-	return m == M_ALPHA_LOCK ? "alpha lock" : m == M_ALPHA_SURFACE ? "alpha surface" : m == M_RECTS ? "rectangles" : m == M_PNG ? "png texture" : m == M_DIRECT ? "direct" : m == M_GPU ? "gpu" : "unset";
+	return m == M_ALPHA_LOCK ? "alpha lock" : m == M_ALPHA_SURFACE ? "alpha surface" : m == M_RECTS ? "rectangles" : m == M_DIRECT ? "direct" : m == M_GPU ? "gpu" : "unset";
 }
 static const std::string kBuildId = std::string(__DATE__) + " " + __TIME__;   // a new build forgets old verdicts
 
-// The method file always starts with "build <id>"; a different build (or a missing header) starts it again.
+// The method file starts with "build <id>"; a different build (or a missing header) starts it again. The first access of a
+// run also compacts it to the verdicts that matter (per method: confirmed, or tried and never confirmed = crashed), so it
+// does not grow from run to run.
 static void ensureStateHeader() {
-	std::string first;
+	static std::filesystem::path compacted;          // the file already compacted in this run
+	const std::filesystem::path path = methodFile();
+	std::vector<std::string> lines;
 	{
-		std::ifstream f(tempDir() / "Lumen-method.txt");
-		std::getline(f, first);
+		std::ifstream f(path);
+		std::string line;
+		while (std::getline(f, line)) lines.push_back(line);
 	}
-	if (first != "build " + kBuildId) {
-		std::ofstream o(tempDir() / "Lumen-method.txt", std::ios::trunc);
+	if (lines.empty() || lines[0] != "build " + kBuildId) {
+		std::ofstream o(path, std::ios::trunc);
 		if (o) o << "build " << kBuildId << "\n";
+		compacted = path;
+		return;
 	}
+	if (compacted == path) return;
+	compacted = path;
+	enum { NONE, TRIED, OK };
+	int st[M_COUNT] = { NONE }; bool ok[M_COUNT] = { false };
+	int shape = NONE; bool shapeOk = false;
+	for (size_t i = 1; i < lines.size(); ++i) {
+		const std::string& l = lines[i];
+		if (l == "shape tried") shape = TRIED;
+		else if (l == "shape ok") shapeOk = true;
+		else if (l == "shape clean") shape = NONE;
+		else {
+			char w[16] = { 0 }; int m = -1;
+			if (std::sscanf(l.c_str(), "%15s %d", w, &m) == 2 && m >= 0 && m < M_COUNT) {
+				const std::string ws(w);
+				if (ws == "tried") st[m] = TRIED; else if (ws == "ok") ok[m] = true; else if (ws == "clean") st[m] = NONE;
+			}
+		}
+	}
+	std::ofstream o(path, std::ios::trunc);
+	if (!o) return;
+	o << "build " << kBuildId << "\n";
+	for (int m = 0; m < M_COUNT; ++m) { if (ok[m]) o << "ok " << m << "\n"; else if (st[m] == TRIED) o << "tried " << m << "\n"; }
+	if (shapeOk) o << "shape ok\n"; else if (shape == TRIED) o << "shape tried\n";
 }
 static void markMethod(const char* what, int m) {
+	if (!g_crashMemory) return;
 	ensureStateHeader();
-	std::ofstream f(tempDir() / "Lumen-method.txt", std::ios::app);
+	std::ofstream f(methodFile(), std::ios::app);
 	if (f) { f << what << " " << m << "\n"; f.flush(); }
 }
 // Shadow-shape extraction reads Fusion's image bank and mask generator: unverified code, so it is guarded the same way as
 // the drawing methods: "shape tried" is written before the first use and "shape ok" after the first complete draw. A tried
 // but unconfirmed shape feature means the app died while using it, and shapes stay off (boxes are used instead).
-static bool shapeDisabledByFile() {
+// A method that reported its failure (no crash): the reason, for DebugInfo of later runs, and "clean", so the next start
+// tries it again (it may work in another display mode).
+static void markFailed(const char* name, int m, const std::string& why) {
+	if (!g_crashMemory) return;
 	ensureStateHeader();
-	std::ifstream f(tempDir() / "Lumen-method.txt");
+	std::ofstream f(methodFile(), std::ios::app);
+	if (f) { f << name << " failed: " << why << "\nclean " << m << "\n"; f.flush(); }
+}
+static bool shapeDisabledByFile() {
+	if (!g_crashMemory) return false;
+	ensureStateHeader();
+	std::ifstream f(methodFile());
 	std::string line; bool tried = false, ok = false;
 	// "shape clean": a run that tried shapes ended normally before confirming them (closed quickly): not a crash.
 	while (std::getline(f, line)) { if (line == "shape tried") tried = true; else if (line == "shape ok") ok = true; else if (line == "shape clean") tried = false; }
 	return tried && !ok;
 }
 static void markShape(const char* what) {
+	if (!g_crashMemory) return;
 	ensureStateHeader();
-	std::ofstream f(tempDir() / "Lumen-method.txt", std::ios::app);
+	std::ofstream f(methodFile(), std::ios::app);
 	if (f) { f << "shape " << what << "\n"; f.flush(); }
 }
 // A method is "bad" when it was tried but never confirmed (the app died while using it).
@@ -98,9 +159,9 @@ static std::string g_directHistory, g_gpuHistory;              // what earlier r
 static int chooseMethod(unsigned excluded = 0) {
 	bool tried[M_COUNT] = { false }, ok[M_COUNT] = { false };
 	std::string directFailed, gpuFailed;
-	{
+	if (g_crashMemory) {
 		ensureStateHeader();
-		std::ifstream f(tempDir() / "Lumen-method.txt");
+		std::ifstream f(methodFile());
 		std::string line;
 		std::getline(f, line);                                   // header
 		while (std::getline(f, line)) {
@@ -116,17 +177,15 @@ static int chooseMethod(unsigned excluded = 0) {
 			}
 		}
 	}
-	// Preference order: the PNG texture first (a Direct3D texture with real per-pixel alpha, the route the field notes confirm
-	// for PNG tilesets), then rectangles (needs no alpha at all), then the two alpha-plane writers, which crashed or raised
+	// Preference order: the GPU method (Direct3D 11 shader), then direct (pixels written into a memory surface and blitted
+	// into a texture), then rectangles (needs no alpha at all), then the two alpha-plane writers, which crashed or raised
 	// "Unexpected depth 8" on the tested SDK build and stay available through the debug action.
-	// The direct method (pixels written into a memory surface, no PNG file) is tried first; if it fails or the application
-	// dies while using it, the PNG texture is next.
-	// The GPU method (Direct3D 11 shader) comes first, then direct.
-	static const int order[M_COUNT] = { M_GPU, M_DIRECT, M_PNG, M_RECTS, M_ALPHA_LOCK, M_ALPHA_SURFACE };
+	static const int order[] = { M_GPU, M_DIRECT, M_RECTS, M_ALPHA_LOCK, M_ALPHA_SURFACE };
+	const int nOrder = (int)(sizeof order / sizeof order[0]);
 	int pick = -1;
 	// The first method in order that is confirmed or not tried yet: a method that only failed cleanly in another display mode
 	// (the GPU method in a Standard-mode run) gets its turn again before a slower confirmed one.
-	for (int i = 0; i < M_COUNT && pick < 0; ++i)
+	for (int i = 0; i < nOrder && pick < 0; ++i)
 		if ((ok[order[i]] || !tried[order[i]]) && !(excluded & (1u << order[i]))) pick = order[i];
 	if (pick < 0) pick = M_RECTS;                                                           // everything died: most conservative
 	if (pick != M_GPU && tried[M_GPU] && !ok[M_GPU])
@@ -148,30 +207,12 @@ static int chooseMethod(unsigned excluded = 0) {
 //                   coefficient (a 1x1 surface stretched with CopySection is confirmed to fill a rectangle on the frame)
 // SetPixel moves colour only, never alpha, and SetAlpha() crashed in testing, so neither is used.
 
-static std::string pngTagFor() {
-	static int serial = 0;
-#ifdef _WIN32
-	const unsigned long pid = (unsigned long)GetCurrentProcessId();
-#else
-	const unsigned long pid = (unsigned long)getpid();
-#endif
-	return std::to_string(pid) + "-" + std::to_string(++serial);
-}
-static std::filesystem::path pngPath(const std::string& tag, int which) {
-	return tempDir() / ("Lumen-mask-" + tag + "-" + std::to_string(which) + ".png");
-}
-
 LumenState::~LumenState() {
 	// The run ends normally (Fusion destroys the object). Whatever was tried but not yet confirmed, because the application
 	// was closed before the first complete draw, did not crash: say so, or the next start would skip it as if it had.
 	if (strategy >= 0 && !strategyConfirmed && forcedStrategy < 0) markMethod("clean", strategy);
 	if (shapeState == 1) markShape("clean");
 	delete gfx;
-	if (!pngTag.empty()) {                           // only this object's files: other objects and other running copies keep theirs
-		std::error_code ec;
-		std::filesystem::remove(pngPath(pngTag, 0), ec);
-		std::filesystem::remove(pngPath(pngTag, 1), ec);
-	}
 }
 
 // Obstacle grid cell size: 2 px, so shadows hug their casters (with 4 px cells a round backdrop's shadow stood up to 4 px
@@ -183,8 +224,8 @@ static int cellFor(int frameW, int frameH) {
 }
 
 // Resolved blit options: the debug action's value, or the method's default.
-// The methods that end in one GPU texture drawn over the window (PNG file, or written directly).
-static bool texMethod(const LumenState& S) { return S.strategy == M_PNG || S.strategy == M_DIRECT || S.strategy == M_GPU; }
+// The methods that end in one GPU texture drawn over the window.
+static bool texMethod(const LumenState& S) { return S.strategy == M_DIRECT || S.strategy == M_GPU; }
 static bool optTransparent(const LumenState& S) { return S.optTransparent >= 0 ? S.optTransparent != 0 : texMethod(S); }
 static bool optCopyAlpha(const LumenState& S)   { return S.optCopyAlpha >= 0 ? S.optCopyAlpha != 0 : texMethod(S); }   // the flag the notes use for textures
 static bool optSmooth(const LumenState& S)      { return S.optSmooth >= 0 ? S.optSmooth != 0 : S.strategy != M_RECTS; }
@@ -281,45 +322,6 @@ static void writeAlphaSurface(LumenState& S) {
 	if (logged <= 2) crumb("alpha surface: written");
 }
 
-// Encodes alpha (w x h, rows `stride` apart) as a PNG, writes it to this object's temp file and loads it as a GPU texture.
-// Pixels are ARGB (alpha = coverage, rgb = colour). With colour in use the PNG is RGBA with colour; otherwise the chosen
-// alpha-only format (RGBA black, grey + alpha, or palette).
-static bool uploadPng(Extension& e, LumenState& S, const std::uint32_t* argb, int w, int h, int stride, std::unique_ptr<Surface>& out) {
-	using clk = std::chrono::steady_clock;
-	static int logged = 0;
-	const bool logIt = logged < 3;
-	if (logIt) { ++logged; crumb("png: encode " + std::to_string(w) + "x" + std::to_string(h) + " format " + std::to_string(S.pngFormat)); }
-	const auto t0 = clk::now();
-	std::vector<std::uint8_t> bytes;
-	if (S.engine.colorInUse()) bytes = lumen::encodeArgbPng(argb, w, h, stride);
-	else {
-		std::vector<std::uint8_t> a((size_t)w * h);
-		for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) a[(size_t)y * w + x] = (std::uint8_t)(argb[(size_t)y * stride + x] >> 24);
-		bytes = lumen::encodeAlphaPng8(a.data(), w, h, w, S.pngFormat);
-	}
-	const auto t1 = clk::now();
-	if (S.pngTag.empty()) S.pngTag = pngTagFor();
-	const std::filesystem::path path = pngPath(S.pngTag, S.pngSerial++ % 2);
-	{
-		std::ofstream f(path, std::ios::binary | std::ios::trunc);
-		if (!f) { S.lastError = "Lumen could not write its temp PNG"; return false; }
-		f.write(reinterpret_cast<const char*>(bytes.data()), (std::streamsize)bytes.size());
-	}
-	const auto t2 = clk::now();
-	if (logIt) crumb("png: written " + std::to_string(bytes.size()) + " bytes, loading as GPU texture");
-	out = Surface::CreateFromFilePath(&e, path.wstring(), false, false, true);   // no bitmap/text funcs: a hardware texture with alpha
-	const auto t3 = clk::now();
-	if (logIt) crumb(out ? "png: texture loaded" : "png: CreateFromFilePath returned null");
-	S.lastUploadMs = std::chrono::duration<double, std::milli>(t3 - t0).count();
-	S.encodeMs += std::chrono::duration<double, std::milli>(t1 - t0).count();
-	S.writeMs += std::chrono::duration<double, std::milli>(t2 - t1).count();
-	S.loadMs += std::chrono::duration<double, std::milli>(t3 - t2).count();
-	++S.uploads;
-	S.uploadedPixels += (long)w * h;
-	if (!out) { S.lastError = "Lumen could not load its PNG texture"; return false; }
-	return true;
-}
-
 // One texture for the lightmap, cut down to the part the window shows. The lightmap itself is rounded up to whole tiles
 // (128 px: 642 x 386 became 768 x 512), and uploading that padding cost about 60% more pixels on every update. The cut has
 // a 2 pixel margin and snaps to a 16 pixel grid, so a camera that moves a little does not force a new upload.
@@ -337,126 +339,24 @@ static void visibleCrop(const LumenState& S, int& x0, int& y0, int& x1, int& y1)
 	if (x1 <= x0 || y1 <= y0) { x0 = 0; y0 = 0; x1 = mw; y1 = mh; }
 }
 
-static bool pngFull(Extension& e, LumenState& S) {
-	LumenGfx& G = *S.gfx;
-	const int d = S.engine.settings().divisor, mw = S.engine.mapWidth();
-	const std::vector<std::uint32_t>& px = S.engine.pixels();
-	int x0, y0, x1, y1;
-	visibleCrop(S, x0, y0, x1, y1);
-	const int w = x1 - x0, h = y1 - y0;
-	const int tox = S.engine.originPxX() + x0 * d, toy = S.engine.originPxY() + y0 * d;
-	std::vector<std::uint32_t> cur((size_t)w * h);
-	for (int y = 0; y < h; ++y) std::copy_n(&px[(size_t)(y0 + y) * mw + x0], w, &cur[(size_t)y * w]);
-	if (G.tex && G.fullMode && G.lastFull == cur && G.mw == w && G.mh == h && G.texOriginX == tox && G.texOriginY == toy) {
-		++S.uploadsSkipped;                              // the lightmap was recomposed but came out identical
-		return true;
-	}
-	if (!uploadPng(e, S, cur.data(), w, h, w, G.tex)) return false;
-	if (S.measureCosts) S.avgFullMs = S.avgFullMs > 0 ? S.avgFullMs * 0.7 + S.lastUploadMs * 0.3 : S.lastUploadMs;
-	G.lastFull.swap(cur);
-	G.mw = w; G.mh = h; G.texOriginX = tox; G.texOriginY = toy;
-	G.fullMode = true;
-	for (auto& kv : G.tiles) kv.second.tex.reset();     // tile textures are stale now (their recorded content stays)
-	return true;
-}
-
 // Whether what was uploaded last still covers the window at camera (camX, camY), so the lighting may skip a frame.
 static bool uploadCoversView(const LumenState& S, int camX, int camY) {
 	const LumenGfx& G = *S.gfx;
-	if (G.fullMode || S.tileSize <= 0) {
-		const int d = S.engine.settings().divisor;
-		return (G.tex || G.directTex || G.gpuRT) && camX >= G.texOriginX && camY >= G.texOriginY &&
-			camX + S.winW <= G.texOriginX + G.mw * d && camY + S.winH <= G.texOriginY + G.mh * d;
-	}
-	return G.lastOriginX == S.engine.originPxX() && G.lastOriginY == S.engine.originPxY() &&
-		G.lastMw == S.engine.mapWidth() && G.lastMh == S.engine.mapHeight();
+	const int d = S.engine.settings().divisor;
+	return (G.directTex || G.gpuRT) && camX >= G.texOriginX && camY >= G.texOriginY &&
+		camX + S.winW <= G.texOriginX + G.mw * d && camY + S.winH <= G.texOriginY + G.mh * d;
 }
 
-static void tileContent(const std::vector<std::uint32_t>& px, int mw, int mh, int T, int i, int j, std::vector<std::uint32_t>& out) {
-	const int W = T + 2;
-	out.resize((size_t)W * W);
-	for (int y = 0; y < W; ++y) {
-		const int sy = (std::max)(0, (std::min)(mh - 1, j * T + y - 1));
-		const std::uint32_t* row = &px[(size_t)sy * mw];
-		std::uint32_t* dst = &out[(size_t)y * W];
-		for (int x = 0; x < W; ++x) dst[x] = row[(std::max)(0, (std::min)(mw - 1, i * T + x - 1))];
-	}
-}
-
-static bool pngTiles(Extension& e, LumenState& S) {
-	LumenGfx& G = *S.gfx;
-	const int T = S.tileSize, d = S.engine.settings().divisor;
-	const int mw = S.engine.mapWidth(), mh = S.engine.mapHeight();
-	const int ox = S.engine.originPxX() / d, oy = S.engine.originPxY() / d;   // lightmap pixels (the origin is a multiple of d)
-	if (T <= 0 || mw % T || mh % T || ox % T || oy % T) return pngFull(e, S); // not tile-aligned (yet)
-	const int nx = mw / T, ny = mh / T, total = nx * ny;
-	std::map<std::pair<int, int>, TileTex> next;
-	std::vector<std::uint32_t> c;
-	const std::vector<std::uint32_t>& px = S.engine.pixels();
-	int changed = 0;
-	for (int j = 0; j < ny; ++j)
-		for (int i = 0; i < nx; ++i) {
-			const std::pair<int, int> key(ox / T + i, oy / T + j);
-			tileContent(px, mw, mh, T, i, j, c);
-			auto it = G.tiles.find(key);
-			TileTex& t = next[key];
-			if (it != G.tiles.end() && it->second.px == c) { t = std::move(it->second); continue; }
-			t.px = c; t.tex.reset();
-			++changed;
-		}
-	G.tiles.swap(next);                                  // tiles that left the lightmap are dropped
-	const bool sameWindow = G.lastOriginX == S.engine.originPxX() && G.lastOriginY == S.engine.originPxY() && G.lastMw == mw && G.lastMh == mh;
-	S.lastTilesChanged = changed; S.tilesTotal = total;
-	// Costs measured in Fusion decide too: each texture load has a large fixed cost (first measurement: about 4 ms per
-	// 130 x 130 tile against about 10 ms for the whole screen), so tiles only pay when very few change.
-	const bool tilesCostMore = S.avgFullMs > 0 && S.avgTileMs > 0 && changed * S.avgTileMs >= S.avgFullMs * (G.fullMode ? 0.5 : 1.0);
-	if (G.fullMode) {
-		if (changed == 0 && sameWindow && G.tex) { ++S.uploadsSkipped; return true; }
-		if (changed * 10 >= total * 6 || tilesCostMore || ++G.smallStreak < 3) {
-			if (changed * 10 >= total * 6 || tilesCostMore) G.smallStreak = 0;
-			return pngFull(e, S);
-		}
-		G.fullMode = false;                              // three small updates in a row: switch to tiles
-		G.tex.reset();
-	} else if ((total > 1 && changed * 10 >= total * 6) || tilesCostMore) {
-		G.smallStreak = 0;
-		return pngFull(e, S);
-	}
-	G.smallStreak = 0;
-	int uploaded = 0;
-	for (auto& kv : G.tiles) {
-		if (kv.second.tex) continue;
-		if (!uploadPng(e, S, kv.second.px.data(), T + 2, T + 2, T + 2, kv.second.tex)) return false;
-		if (S.measureCosts) S.avgTileMs = S.avgTileMs > 0 ? S.avgTileMs * 0.8 + S.lastUploadMs * 0.2 : S.lastUploadMs;
-		++uploaded;
-	}
-	if (!uploaded) ++S.uploadsSkipped;
-	return true;
-}
-
-static bool writeMaskPng(Extension& e, LumenState& S) {
-	LumenGfx& G = *S.gfx;
-	S.encodeMs = S.writeMs = S.loadMs = 0;
-	const long uploads0 = S.uploads;
-	const bool ok = S.tileSize > 0 ? pngTiles(e, S) : pngFull(e, S);
-	G.lastOriginX = S.engine.originPxX(); G.lastOriginY = S.engine.originPxY();
-	G.lastMw = S.engine.mapWidth(); G.lastMh = S.engine.mapHeight();
-	G.uploaded = ok;
-	S.lastUploads = (int)(S.uploads - uploads0);
-	return ok;
-}
-
-// Drops every texture of the PNG method (pixel size or tile size changed: tile keys and textures no longer apply).
-static void resetPngTextures(LumenState& S) {
+// Drops the uploaded texture's record (pixel size changed): the next update uploads again.
+static void resetTextures(LumenState& S) {
 	if (!S.gfx) return;
-	S.gfx->tex.reset(); S.gfx->tiles.clear(); S.gfx->lastFull.clear();
-	S.gfx->fullMode = true; S.gfx->smallStreak = 0; S.gfx->uploaded = false;
+	S.gfx->lastFull.clear(); S.gfx->uploaded = false;
 }
 
 // ------------------------------------------------------------------ direct method
 // The lightmap is written straight into the memory of a Fusion memory surface (colour buffer + alpha plane) and blitted
-// into a GPU texture with copy-alpha, which is then drawn like the PNG texture. No PNG is encoded, written or imported:
-// in Fusion the import was most of each update (about 7 ms, mostly a fixed cost per texture).
+// into a GPU texture with copy-alpha, which is then drawn over the window. (The removed PNG method encoded, wrote and
+// imported a file: in Fusion the import was most of each update, about 7 ms, mostly a fixed cost per texture.)
 // Everything except writing into the surface's memory is already used elsewhere (memory surfaces with alpha and Blit
 // with copy-alpha for shadow shapes, Fill for the mask-layout measurement, the HWA texture as CreateFromFilePath makes
 // it). The memory layout is measured once before use: one byte written at the start of the colour buffer is read back
@@ -543,24 +443,11 @@ static bool directSetup(Extension& e, LumenState& S, int w, int h) {
 	return true;
 }
 
-static bool writeDirect(Extension& e, LumenState& S) {
+// Writes the visible part of the lightmap (cur: w x h ARGB, at lightmap pixel x0, y0; the lightmap is mh high) into the
+// memory surface and copies the surface into the texture. Sets encodeMs / loadMs / lastUploadMs.
+static bool directUpload(LumenState& S, const std::vector<std::uint32_t>& cur, int x0, int y0, int w, int h, int mh, bool logIt) {
 	LumenGfx& G = *S.gfx;
 	using clk = std::chrono::steady_clock;
-	const int d = S.engine.settings().divisor, mw = S.engine.mapWidth(), mh = S.engine.mapHeight();
-	S.encodeMs = S.writeMs = S.loadMs = 0;
-	const long uploads0 = S.uploads;
-	if (!directSetup(e, S, mw, mh)) return false;
-	int x0, y0, x1, y1;
-	visibleCrop(S, x0, y0, x1, y1);
-	const int w = x1 - x0, h = y1 - y0;
-	const int tox = S.engine.originPxX() + x0 * d, toy = S.engine.originPxY() + y0 * d;
-	const std::vector<std::uint32_t>& px = S.engine.pixels();
-	std::vector<std::uint32_t> cur((size_t)w * h);
-	for (int y = 0; y < h; ++y) std::copy_n(&px[(size_t)(y0 + y) * mw + x0], w, &cur[(size_t)y * w]);
-	if (G.uploaded && G.lastFull == cur && G.mw == w && G.mh == h && G.texOriginX == tox && G.texOriginY == toy) { ++S.uploadsSkipped; S.lastUploads = 0; return true; }
-	static int logged = 0;
-	const bool logIt = logged < 3;
-	if (logIt) { ++logged; crumb("direct: write " + std::to_string(w) + "x" + std::to_string(h)); }
 	const auto t0 = clk::now();
 	std::uint8_t* plane = G.directMem->LockAlpha();
 	if (!plane) { G.directNote = "LockAlpha gave no memory"; return false; }
@@ -596,10 +483,57 @@ static bool writeDirect(Extension& e, LumenState& S) {
 	S.loadMs = std::chrono::duration<double, std::milli>(t2 - t1).count();     // and as "load": the blit to the GPU
 	S.lastUploadMs = S.encodeMs + S.loadMs;
 	if (S.measureCosts) S.avgFullMs = S.avgFullMs > 0 ? S.avgFullMs * 0.7 + S.lastUploadMs * 0.3 : S.lastUploadMs;
+	return true;
+}
+#define LUMEN_HAS_DIRECT 1
+#elif defined(LUMEN_MOCK_DIRECT)
+// Linux tests: the mock has no Fusion memory surfaces, so the pixels go straight into the mock texture. Everything around
+// it (crop, unchanged-picture skip, bookkeeping, drawing) is the real code. Off unless a test switches it on.
+static bool directSetup(Extension& e, LumenState& S, int w, int h) {
+	LumenGfx& G = *S.gfx;
+	if (!g_mockDirect) { G.directNote = "not available in this build"; return false; }
+	if (G.directTex && G.directW == w && G.directH == h) return true;
+	G.directTex = std::make_unique<Surface>(e.rhPtr, false, false, (std::size_t)w, (std::size_t)h, true);
+	G.directW = w; G.directH = h; G.directNote = "mock";
+	return true;
+}
+static bool directUpload(LumenState& S, const std::vector<std::uint32_t>& cur, int x0, int y0, int w, int h, int, bool) {
+	Surface& t = *S.gfx->directTex;
+	for (int y = 0; y < h; ++y)
+		for (int x = 0; x < w; ++x) {
+			const std::uint32_t v = cur[(size_t)y * w + x];
+			t.alphaPlane[(size_t)(y0 + y) * t.alphaPitch + (x0 + x)] = (std::uint8_t)(v >> 24);
+			t.pix[(size_t)(y0 + y) * t.w + (x0 + x)] = v & 0xFFFFFF;
+		}
+	S.encodeMs = S.loadMs = 0; S.lastUploadMs = 0;
+	return true;
+}
+#define LUMEN_HAS_DIRECT 1
+#endif
+
+#ifdef LUMEN_HAS_DIRECT
+static bool writeDirect(Extension& e, LumenState& S) {
+	LumenGfx& G = *S.gfx;
+	const int d = S.engine.settings().divisor, mw = S.engine.mapWidth(), mh = S.engine.mapHeight();
+	S.encodeMs = S.writeMs = S.loadMs = 0;
+	const long uploads0 = S.uploads;
+	if (!directSetup(e, S, mw, mh)) return false;
+	int x0, y0, x1, y1;
+	visibleCrop(S, x0, y0, x1, y1);
+	const int w = x1 - x0, h = y1 - y0;
+	const int tox = S.engine.originPxX() + x0 * d, toy = S.engine.originPxY() + y0 * d;
+	const std::vector<std::uint32_t>& px = S.engine.pixels();
+	std::vector<std::uint32_t> cur((size_t)w * h);
+	for (int y = 0; y < h; ++y) std::copy_n(&px[(size_t)(y0 + y) * mw + x0], w, &cur[(size_t)y * w]);
+	if (G.uploaded && G.lastFull == cur && G.mw == w && G.mh == h && G.texOriginX == tox && G.texOriginY == toy) { ++S.uploadsSkipped; S.lastUploads = 0; return true; }
+	static int logged = 0;
+	const bool logIt = logged < 3;
+	if (logIt) { ++logged; crumb("direct: write " + std::to_string(w) + "x" + std::to_string(h)); }
+	if (!directUpload(S, cur, x0, y0, w, h, mh, logIt)) return false;
 	++S.uploads; S.uploadedPixels += (long)w * h;
 	G.lastFull.swap(cur);
 	G.mw = w; G.mh = h; G.texOriginX = tox; G.texOriginY = toy; G.directSrcX = x0; G.directSrcY = y0;   // drawn from the visible part
-	G.fullMode = true; G.uploaded = true;
+	G.uploaded = true;
 	G.lastOriginX = S.engine.originPxX(); G.lastOriginY = S.engine.originPxY(); G.lastMw = mw; G.lastMh = mh;
 	S.lastUploads = (int)(S.uploads - uploads0);
 	return true;
@@ -684,7 +618,7 @@ static bool writeGpu(Extension& e, LumenState& S) {
 	S.lastUploadMs = S.loadMs; ++S.uploads; S.lastUploads = 1;
 	if (S.measureCosts) S.avgFullMs = S.avgFullMs > 0 ? S.avgFullMs * 0.7 + S.lastUploadMs * 0.3 : S.lastUploadMs;
 	G.mw = f.width; G.mh = f.height; G.texOriginX = (int)f.originX; G.texOriginY = (int)f.originY;
-	G.fullMode = true; G.uploaded = true;
+	G.uploaded = true;
 	G.lastOriginX = S.engine.originPxX(); G.lastOriginY = S.engine.originPxY(); G.lastMw = f.width; G.lastMh = f.height;
 	return true;
 }
@@ -700,11 +634,7 @@ static void rebuildMask(Extension& e, LumenState& S) {
 		if (!S.gfx) S.gfx = new LumenGfx();
 		if (writeGpu(e, S)) { S.lastMaskMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); return; }
 		crumb("gpu: " + S.gfx->gpuNote + ", choosing another method");
-		{
-			ensureStateHeader();
-			std::ofstream mf(tempDir() / "Lumen-method.txt", std::ios::app);
-			if (mf) mf << "gpu failed: " << S.gfx->gpuNote << "\nclean " << M_GPU << "\n";
-		}
+		markFailed("gpu", M_GPU, S.gfx->gpuNote);
 		S.gfx->gpuNote = "failed: " + S.gfx->gpuNote;
 		S.gfx->gpu.reset(); S.gfx->gpuRT.reset();
 		S.failedMethods |= 1u << M_GPU;
@@ -723,28 +653,12 @@ static void rebuildMask(Extension& e, LumenState& S) {
 			// Not available or something unexpected: choose again for this run ("tried 4" without "ok 4" also makes the
 			// next launch skip it).
 			crumb("direct: " + S.gfx->directNote + ", choosing another method");
-			{
-				ensureStateHeader();
-				std::ofstream mf(tempDir() / "Lumen-method.txt", std::ios::app);
-				if (mf) mf << "direct failed: " << S.gfx->directNote << "\nclean " << M_DIRECT << "\n";
-			}
+			markFailed("direct", M_DIRECT, S.gfx->directNote);
 			S.gfx->directNote = "failed: " + S.gfx->directNote;
 			S.gfx->directMem.reset(); S.gfx->directTex.reset();
 			S.failedMethods |= 1u << M_DIRECT;
 			S.forcedStrategy = -1; S.strategyConfirmed = false;
 			S.strategy = chooseMethod(S.failedMethods);
-		}
-	}
-	if (S.strategy == M_PNG) {
-		if (!S.gfx) S.gfx = new LumenGfx();
-		if (!writeMaskPng(e, S)) {
-			// No texture (not in a Direct3D display mode, the file could not be written or loaded): never leave the screen
-			// undarkened. Use rectangles for this run; PNG stays "tried" without "ok", so the next launch skips it too.
-			crumb("png: no texture, falling back to the rectangles method");
-			S.strategy = M_RECTS;
-			S.strategyConfirmed = false;
-			S.forcedStrategy = -1;
-			markMethod("tried", M_RECTS);
 		}
 	}
 	if (texMethod(S)) {
@@ -1003,12 +917,21 @@ static std::uint32_t rgbFrom(int r, int g, int b) {
 // leading number of the text is used ("2 (balanced)" -> 2, "One texture" -> 0).
 void Extension::LumenInit(float ambientPercent, int ambientColor, int lightColor, const std::wstring& lightFade, float edgeLighting,
 	bool backdropObstacles, const std::wstring& shadowShape,
-	float pixelSize, bool coloredLights, float frameSkipping, int objW, int objH) {
+	float pixelSize, bool coloredLights, float frameSkipping, bool crashFallback, bool logFiles, int objW, int objH) {
+	// File settings first: they decide whether the crumbs below are written, and under which name.
+	g_crashMemory = crashFallback;
+	g_logFiles = logFiles;
+#ifdef _WIN32
+	{
+		TCHAR name[MAX_PATH + 1] = { 0 };
+		Runtime.GetApplicationName(name);
+		setFileTag(std::wstring(name));
+	}
+#endif
 	crumb("init: begin");
 	lumen::Engine::Settings st;
 	const int ps = (int)std::lround(pixelSize);
 	st.divisor = (ps >= 1 && ps <= 16) ? ps : 2;
-	const int tile = 0;                    // one texture (texture tiles only through Debug: texture tile size)
 	int fw = 1024, fh = 768;
 #ifdef FUSION_INTERNAL_ACCESS
 	fw = rhPtr->rhFrame->hdr.Width;
@@ -1016,9 +939,7 @@ void Extension::LumenInit(float ambientPercent, int ambientColor, int lightColor
 #endif
 	crumb("init: frame " + std::to_string(fw) + "x" + std::to_string(fh) + ", pixel size " + std::to_string(st.divisor));
 	st.cell = cellFor(fw, fh);
-	st.align = tile > 0 ? tile : 1;        // texture tiles of the PNG method (see pngTiles)
 	lx = std::make_unique<LumenState>(fw, fh, st);
-	lx->tileSize = tile;
 	lx->backdropObstacles = backdropObstacles;
 	lx->engine.setAmbient((std::max)(0.0f, (std::min)(100.0f, ambientPercent)) / 100.0f);
 	lx->engine.setAmbientColor(fromColorRef((std::uint32_t)ambientColor));
@@ -1029,7 +950,7 @@ void Extension::LumenInit(float ambientPercent, int ambientColor, int lightColor
 	const double fade = std::wcstod(lightFade.c_str(), nullptr);   // "2 (smooth)" -> 2
 	lx->defaultFalloff = fade >= 0.1 && fade <= 16 ? (float)fade : 2.0f;
 	lx->defaultEdge = (std::max)(0.0f, (std::min)(64.0f, edgeLighting));
-	crumb("init: ambient " + std::to_string((int)ambientPercent) + "%, fade " + std::to_string(lx->defaultFalloff) + ", edge " + std::to_string(lx->defaultEdge) + ", tile " + std::to_string(tile) + ", shape mode " + std::to_string(lx->shapeMode));
+	crumb("init: ambient " + std::to_string((int)ambientPercent) + "%, fade " + std::to_string(lx->defaultFalloff) + ", edge " + std::to_string(lx->defaultEdge) + ", shape mode " + std::to_string(lx->shapeMode));
 	lx->scanner.reset(fw, fh, st.cell);
 	int ow = objW, oh = objH;
 #ifdef FUSION_INTERNAL_ACCESS
@@ -1090,7 +1011,7 @@ REFLAG Extension::LumenHandle() {
 	// Ambient only: the uploaded picture is one colour, so scrolling just moves it to cover the window again (no new
 	// lightmap, no upload, no GPU pass).
 	if (!changed && camMoved && S.engine.uniformOutput() && S.gfx && S.gfx->uploaded && !S.maskDirty &&
-		(S.strategy == M_GPU || S.gfx->fullMode || S.tileSize <= 0)) {
+		texMethod(S)) {
 		LumenGfx& G = *S.gfx;
 		const int d = S.engine.settings().divisor;
 		G.texOriginX = v.camX - (G.mw * d - S.winW) / 2;
@@ -1352,26 +1273,6 @@ REFLAG Extension::LumenDisplay() {
 		const Rect dst(tx, ty, tx + G.mw * d, ty + G.mh * d, true);
 		if (logIt) crumb("display: direct texture blit " + std::to_string(G.mw) + "x" + std::to_string(G.mh));
 		if (G.directTex) G.directTex->CopySection(src, D, dst, optTransparent(S), flags, BlitOperation::Copy, 0);
-	} else if (S.strategy == M_PNG) {
-		const int wx = rhPtr->get_WindowX(), wy = rhPtr->get_WindowY();
-		if (G.fullMode || S.tileSize <= 0) {
-			const int tx = G.texOriginX - wx, ty = G.texOriginY - wy;
-			const Rect src(0, 0, G.mw, G.mh);
-			const Rect dst(tx, ty, tx + G.mw * d, ty + G.mh * d, true);
-			if (logIt) crumb("display: png texture blit " + std::to_string(G.mw) + "x" + std::to_string(G.mh) + " -> (" + std::to_string(tx) + "," + std::to_string(ty) + ") flags " + std::to_string((int)flags));
-			if (G.tex) G.tex->CopySection(src, D, dst, optTransparent(S), flags, BlitOperation::Copy, 0);
-		} else {
-			// Each tile texture is (T+2) x (T+2) with a border from its neighbours; the inner T x T is stretched to the screen.
-			const int T = S.tileSize, span = T * d;
-			const Rect src(1, 1, T + 1, T + 1);
-			if (logIt) crumb("display: png tiles " + std::to_string(G.tiles.size()));
-			for (const auto& kv : G.tiles) {
-				if (!kv.second.tex) continue;
-				const int tx = kv.first.first * span - wx, ty = kv.first.second * span - wy;
-				if (tx >= S.winW || ty >= S.winH || tx + span <= 0 || ty + span <= 0) continue;   // off screen
-				kv.second.tex->CopySection(src, D, Rect(tx, ty, tx + span, ty + span, true), optTransparent(S), flags, BlitOperation::Copy, 0);
-			}
-		}
 	} else if (S.strategy == M_RECTS) {
 		if (logIt) crumb("display: rectangles " + std::to_string(G.runs.size()));
 		const Rect one(0, 0, 1, 1);
@@ -1486,10 +1387,10 @@ void Extension::RemoveShadowCasterObject(RunObject* p0) {
 	if (p0) lx->engine.removeCaster(Runtime.FixedFromRunObjPtr(p0));
 }
 
-void Extension::SetQuality(int p0) { lx->engine.setDivisor(p0); resetPngTextures(*lx); lx->maskDirty = true; lx->forceRedraw = true; }
+void Extension::SetQuality(int p0) { lx->engine.setDivisor(p0); resetTextures(*lx); lx->maskDirty = true; lx->forceRedraw = true; }
 
 void Extension::SetRenderOptions(int p0, int p1, int p2, int p3, int p4, int p5) {
-	lx->forcedStrategy = (p0 >= 0 && p0 < M_COUNT) ? p0 : -1;
+	lx->forcedStrategy = (p0 >= 0 && p0 < M_COUNT && p0 != M_RETIRED_PNG) ? p0 : -1;
 	lx->strategy = lx->forcedStrategy;               // -1 = choose again automatically
 	lx->strategyConfirmed = lx->forcedStrategy >= 0; // forced methods are not remembered
 	lx->levels = (std::max)(4, (std::min)(64, p1));
@@ -1555,19 +1456,8 @@ void Extension::SetBackdropShadowsOn(int p0) {
 	if (!S.backdropObstacles) { S.engine.clearBackdrops(); S.backdropStatus = "off"; }
 }
 
-void Extension::SetTextureTiles(int p0) {
-	LumenState& S = *lx;
-	S.tileSize = p0 <= 0 ? 0 : (std::max)(16, (std::min)(1024, p0));
-	S.engine.setAlign(S.tileSize > 0 ? S.tileSize : 1);
-	resetPngTextures(S);
-	S.maskDirty = true; S.forceRedraw = true;
-}
-
-void Extension::SetTextureFormat(int p0) {
-	lx->pngFormat = (p0 >= lumen::PNG_RGBA && p0 <= lumen::PNG_PALETTE) ? p0 : lumen::PNG_RGBA;
-	resetPngTextures(*lx);
-	lx->maskDirty = true; lx->forceRedraw = true;
-}
+void Extension::SetCrashFallback(int p0) { g_crashMemory = p0 != 0; }
+void Extension::SetLogFiles(int p0) { g_logFiles = p0 != 0; }
 
 void Extension::SetMaxTextureUpdates(int p0) { lx->maxUploadsPerSec = (std::max)(0, p0); }
 
@@ -1616,27 +1506,26 @@ const TCHAR* Extension::DebugInfo() {
 	LumenState& S = *lx;
 	const lumen::Stats& st = S.engine.stats();
 	const LumenGfx* G = S.gfx;
-	static const char* fmtName[] = { "rgba", "grey+alpha", "palette" };   // colour in use always means RGBA with colour
 	char b[2600];
 	std::snprintf(b, sizeof b,
 		"lights %d (visible %d, rebuilt %d), rays %ld, composes %d, lightmap %dx%d at pixel size %d, "
 		"window %dx%d, handle %.2f ms, mask write %.2f ms, method %s%s (blits %d, levels %d), transparent %d, copyalpha %d, smooth %d, "
 		"shadow shape mode %d state %d masks %d (copy alpha %d, copy mask %d, bank mask %d, box %d), last [%s], mask layout %s, "
-		"gpu: %s, direct: %s, color %s, textures %s tile %d format %s: last update %d uploads (%d of %d tiles changed), encode %.2f write %.2f load %.2f ms, "
-		"uploads %ld skipped %ld deferred %ld, frame skipping up to %d (skipped %ld, calculation %.2f ms on %d threads, upload cost one texture %.1f ms, tile %.1f ms), "
+		"gpu: %s, direct: %s, color %s, last update %d uploads, write %.2f upload %.2f ms, "
+		"uploads %ld skipped %ld deferred %ld, frame skipping up to %d (skipped %ld, calculation %.2f ms on %d threads, upload cost %.1f ms), "
 		"backdrops %s (%s, %s): tiles %d queued %d, cells %ld, tests %ld, "
-		"handles %ld draws %ld (last frame %d) frame surface changes %d, display %s (full redraws %ld%s, zone draws %ld, clip at full redraw %s, at zone draw %s, draw %.2f ms, frames [%s]), standard drawing %s (%s, %ld draws, last frame: %ld pixels redrawn by Fusion, %ld of them back to the scene, %d screen zones, %ld pixels), ambient-only scrolls %ld",
+		"files: crash fallback %s, log %s (%s), handles %ld draws %ld (last frame %d) frame surface changes %d, display %s (full redraws %ld%s, zone draws %ld, clip at full redraw %s, at zone draw %s, draw %.2f ms, frames [%s]), standard drawing %s (%s, %ld draws, last frame: %ld pixels redrawn by Fusion, %ld of them back to the scene, %d screen zones, %ld pixels), ambient-only scrolls %ld",
 		st.lightsTotal, st.lightsVisible, st.lightsRecomputed, st.raysCast, st.composes,
 		S.engine.mapWidth(), S.engine.mapHeight(), S.engine.settings().divisor,
 		S.winW, S.winH, S.lastRenderMs, S.lastMaskMs, methodName(S.strategy), S.strategyConfirmed ? " (confirmed)" : "",
 		S.runCount, S.levels, optTransparent(S) ? 1 : 0, optCopyAlpha(S) ? 1 : 0, optSmooth(S) ? 1 : 0,
 		S.shapeMode, S.shapeState, S.shapeMasks, S.shapeFrom[1], S.shapeFrom[2], S.shapeFrom[3], S.shapeFrom[0], S.shapeLast.c_str(), S.maskLayoutNote.c_str(),
 		(G && G->gpuNote == "not used" && !g_gpuHistory.empty()) ? g_gpuHistory.c_str() : G ? G->gpuNote.c_str() : "-",
-		(G && G->directNote == "not used" && !g_directHistory.empty()) ? g_directHistory.c_str() : G ? G->directNote.c_str() : "-", S.engine.colorInUse() ? (S.engine.tintEnabled() ? "on" : "on (ambient only, colored lights off)") : (S.engine.tintEnabled() ? "off" : "off (colored lights off)"), (G && !G->fullMode && S.tileSize > 0) ? "tiles" : "full", S.tileSize, fmtName[S.pngFormat],
-		S.lastUploads, S.lastTilesChanged, S.tilesTotal, S.encodeMs, S.writeMs, S.loadMs,
-		S.uploads, S.uploadsSkipped, S.uploadsDeferred, S.frameSkipMax, S.framesSkipped, S.lastCalcMs, S.engine.threads() + 1, S.avgFullMs, S.avgTileMs,
+		(G && G->directNote == "not used" && !g_directHistory.empty()) ? g_directHistory.c_str() : G ? G->directNote.c_str() : "-", S.engine.colorInUse() ? (S.engine.tintEnabled() ? "on" : "on (ambient only, colored lights off)") : (S.engine.tintEnabled() ? "off" : "off (colored lights off)"),
+		S.lastUploads, S.encodeMs + S.writeMs, S.loadMs,
+		S.uploads, S.uploadsSkipped, S.uploadsDeferred, S.frameSkipMax, S.framesSkipped, S.lastCalcMs, S.engine.threads() + 1, S.avgFullMs,
 		S.backdropObstacles ? "on" : "off", S.backdropStatus.c_str(), S.bdMeaningNote.c_str(), S.scanner.tilesDone(), S.scanner.tilesQueued(),
-		S.scanner.cellsFound(), S.scanner.tests(), S.handles, S.draws, S.drawsLastFrame, S.frameSurfaceChanges,
+		S.scanner.cellsFound(), S.scanner.tests(), g_crashMemory ? "on" : "off", g_logFiles ? "on" : "off", ("Lumen-*" + g_fileTag).c_str(), S.handles, S.draws, S.drawsLastFrame, S.frameSurfaceChanges,
 		S.softwareDisplay ? "standard" : "direct3d", S.redisplays, S.alwaysRedisplay ? ", every frame" : ", only on changes", S.zoneDraws, S.clipFull.c_str(), S.clipZone.c_str(), S.drawMs, S.frameTrace.c_str(),
 		!S.softDrawing ? "fusion" : S.softActive ? "lumen (experimental)" : "fusion", G ? G->softNote.c_str() : "-", S.softDraws, G ? G->soft.changedPixels() : 0L, G ? G->soft.restoredPixels() : 0L, S.softZones, S.softZonePixels, S.uniformMoves);
 	return text(S, b);

@@ -139,10 +139,14 @@ In the order of the action menu.
   - Integer: Most frames to skip (0 = never, 3 = default; higher = smoother frame rate, lights trail more)
 - **Set maximum lightmap updates per second**: Set maximum lightmap updates to <Updates per second> per second (0 = no limit)
   - Integer: Updates per second (0 = no limit)
+- **Set fall back after a crash**: Set fall back after a crash <On> (1 = on, 0 = off)
+  - Integer: On (1) or off (0)
+- **Set write log files**: Set write log files <On> (1 = on, 0 = off)
+  - Integer: On (1) or off (0)
 
 ### Light debug
-- **Debug: render options**: Debug: method <Method> (-1 auto, 0-5), shade levels <Shade levels>, invert blend <Invert blend direction>, transparent <Transparent flag of the blit>, copy-alpha <Copy-alpha blit flag>, smooth <Anti-alias> (-1 = default, 0 = off, 1 = on)
-  - Integer: Method (-1 = automatic, 0 = alpha lock, 1 = alpha surface, 2 = rectangles, 3 = PNG texture, 4 = direct, 5 = GPU)
+- **Debug: render options**: Debug: method <Method> (-1 auto, 0-2, 4-5), shade levels <Shade levels>, invert blend <Invert blend direction>, transparent <Transparent flag of the blit>, copy-alpha <Copy-alpha blit flag>, smooth <Anti-alias> (-1 = default, 0 = off, 1 = on)
+  - Integer: Method (-1 = automatic, 0 = alpha lock, 1 = alpha surface, 2 = rectangles, 4 = direct, 5 = GPU)
   - Integer: Shade levels (4 to 64; rectangles method)
   - Integer: Invert blend direction (1/0, rectangles method)
   - Integer: Transparent flag of the blit (-1 = method default, 0, 1)
@@ -150,10 +154,6 @@ In the order of the action menu.
   - Integer: Anti-alias (smooth) blit flag (-1 = method default, 0, 1)
 - **Debug: show blend test pattern**: Debug: show blend test pattern <On> (1 = on, 0 = off)
   - Integer: On (1) or off (0)
-- **Debug: texture tile size**: Debug: texture tile size <Tile size> lightmap pixels (0 = one texture; only used by the PNG method)
-  - Integer: Tile size (0 = one texture, 16 to 1024)
-- **Debug: texture format**: Debug: texture format <Format> (0 = RGBA, 1 = grey + alpha, 2 = palette)
-  - Integer: Format (0 = RGBA, 1 = grey + alpha, 2 = palette)
 - **Debug: shadow mask bit layout**: Debug: shadow mask bit layout <Layout> (0 = measure, 1 = low bit first, 2 = high bit of 16-bit word, 3 = high bit of byte), invert <Invert> (1/0)
   - Integer: Layout (0 = measure, 1 = low bit first, 2 = high bit of 16-bit word, 3 = high bit of byte)
   - Integer: Invert (1/0, ignored when measuring)
@@ -163,6 +163,8 @@ In the order of the action menu.
   - Integer: Meaning (0 = detect, 1 = obstacle, 2 = free space)
 - **Debug: GPU premultiplied alpha**: Debug: GPU method writes premultiplied colour <Premultiplied> (1/0)
   - Integer: Premultiplied (1) or not (0)
+- **Debug: Standard mode drawing**: Debug: Standard display mode drawing <0 = Fusion blit with a full redraw every frame> (0 = Fusion blits with a full redraw every frame, 1 = experimental: Lumen blends into the frame)
+  - Integer: 0 = Fusion blit with a full redraw every frame (default), 1 = experimental: Lumen blends into the frame (faster, shows glitches)
 
 ## Conditions
 
@@ -199,3 +201,5 @@ In the order of the action menu.
   - **Lightmap pixel size** (number 1 to 16): Resolution of the lighting: one lightmap pixel covers this many screen pixels each way. 1 is the sharpest and slowest; 2 is balanced; 4 or more is faster and softer (4 has a quarter of the pixels of 2). This setting has the biggest effect on speed (default: 2)
   - **Colored lights** (checkbox): Lights tint what they light in their colour. Off: every light is white, which makes updating the lighting several times cheaper when many coloured lights move (default: True)
   - **Light calculation frame skipping** (number 0 to 10): Keeps the frame rate up when the lighting is expensive to update, for example a big light moving every frame. Lumen times each lighting update; when one takes long, the lighting skips up to this many frames before the next update, so the game keeps its speed and a moving light trails a little behind its object instead. Cheap updates never skip, and still scenes are not affected. 0 = never skip: the lighting is always exact, but the frame rate may drop. Higher = smoother, with more trailing. 3 suits most games (default: 3)
+  - **Fall back after a crash** (checkbox): If the game crashes while drawing the lights, the next start skips that render method and uses the next one (GPU, direct, rectangles). Remembered in %TEMP%\Lumen-method-<game>.txt (default: True)
+  - **Write log files** (checkbox): Writes Lumen-debug-<game>.log to %TEMP%, showing where a crash happened. Useful while testing (default: True)

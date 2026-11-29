@@ -105,8 +105,8 @@ Shadows
     large lights are still slower than small ones.
 
 Shadow shapes read Fusion's image bank, which could not be tested without Fusion. If the application crashes while a shape
-is first used, Lumen remembers it ("shape tried" without "shape ok" in %TEMP%\Lumen-method.txt) and uses bounding boxes from
-then on. DebugInfo$( shows "shadow shape mode M state S masks N (copy alpha A, copy mask K, bank mask J, box B), last [...]":
+is first used, Lumen remembers it ("shape tried" without "shape ok" in %TEMP%\Lumen-method-<game>.txt, when "Fall back after
+a crash" is on) and uses bounding boxes from then on. DebugInfo$( shows "shadow shape mode M state S masks N (copy alpha A, copy mask K, bank mask J, box B), last [...]":
 state 1 = in use, 2 = confirmed, 3 = switched off after a crash; the counts say how each image was read, and "last [...]"
 describes the last image (size, surface type, alpha, mask size, opaque pixels). A mask under 1% opaque counts as a failed
 read and the bounding box is used, so an object never casts no shadow at all.
@@ -122,57 +122,53 @@ look inverted or boxy, "Debug: backdrop test meaning" 1 or 2 forces it.
 
 Speed
 -----
-  * DebugInfo$( reports, for the last lightmap update: how many textures were uploaded, how many tiles changed, and the
-    time spent encoding, writing and loading them ("encode / write / load ms").
-  * The lightmap is cut into texture tiles of 128 x 128 lightmap pixels. When only part of the picture changes (a small
-    moving light) or the camera scrolls, only the affected or newly visible tiles are uploaded. When most of it changes
-    (a big new light, an ambient change) one texture is uploaded for the whole lightmap. "Set texture tile size 0" turns
-    tiles off (always one texture), for comparing.
+  * DebugInfo$( reports, for the last lightmap update: how many textures were uploaded and the time spent writing
+    and uploading them ("write / upload ms").
   * Only the part of the lightmap the window shows is uploaded as one texture (about a third fewer pixels than before).
   * Light calculation frame skipping (property and action, default 3, 0 to 10): Lumen times each lighting update
     (calculation and upload). When one takes long, the lighting skips up to this many frames before the next update, so
     the game keeps its speed and a moving light trails a little behind its object instead. Cheap updates never skip and
     still scenes are not affected. 0 = never skip. DebugInfo$( shows how many frames were skipped.
   * Drawing method 4 ("direct", the default when it works) writes the lightmap straight into memory and copies it to the
-    graphics card: about 1.2 ms per update in the first test, against about 8.6 ms for the PNG method. Texture tile size
-    and texture format only matter for the PNG method and are Light debug actions now.
+    graphics card: about 1.2 ms per update in the first test.
   * "Set maximum lightmap updates per second" caps uploads when many lights move every frame (0 = no limit).
-  * "Debug: texture format" 1 (grey + alpha) or 2 (palette) makes the PNG files 2 or 4 times smaller. They are standard
-    PNG formats, but not yet confirmed in Fusion: if the darkness looks wrong (solid black, or no smooth edges) go back
-    to 0.
   * The "Lightmap pixel size" property (any whole number from 1 to 16, or "Set lightmap pixel size") is the biggest lever:
     4 has a quarter of the pixels of 2.
 
 If the application crashes without any message
 ----------------------------------------------
-Lumen has four ways to put the darkness on the screen. The SDK does not say which of them works, so Lumen finds out:
+Lumen has five ways to put the darkness on the screen. The SDK does not say which of them works, so Lumen finds out:
 
   method 5  gpu            (tried FIRST, experimental, Direct3D 11 display mode only) the CPU casts the shadow rays and
                            a Direct3D 11 pixel shader shades the lighting on the graphics card. DebugInfo$( shows "gpu: ..."
                            with the graphics level, or why it was not used. "Debug: GPU premultiplied alpha" 1 if the
                            colours or edges look wrong.
   method 4  direct         (tried next, works) the darkness is written straight into a memory surface and copied
-                           into a Direct3D texture: no PNG file. DebugInfo$( shows "direct: ..." with the measured memory
-                           layout, or why it was not used.
-  method 3  PNG texture    (tried next) the darkness is written as a small PNG file in %TEMP% and loaded as a Direct3D
-                           texture with real per-pixel alpha, then drawn in ONE blit by the graphics card with smooth
-                           stretching. Needs the Direct3D display mode (Application properties, Runtime options).
+                           into a texture. Works in every display mode tested (Direct3D 8, 9, 11 and Standard).
+                           DebugInfo$( shows "direct: ..." with the measured memory layout, or why it was not used.
+  (method 3 was the PNG texture method; removed, because it rewrote a file on disk whenever the lighting changed)
   method 2  rectangles     no alpha: runs of equal darkness drawn as stretched 1x1 black blits with a Blend coefficient
   method 0  alpha lock     writes the darkness through GetAlphaBytes()      (crashed in testing)
   method 1  alpha surface  writes it through GetAlphaSurface()              (Fusion error "Unexpected depth 8")
 
-  * Before using a method, Lumen writes "tried N" to  %TEMP%\Lumen-method.txt.
-  * If the application then crashes, JUST START IT AGAIN. Lumen sees "tried N" without "ok N", skips that method
-    and tries the next one.
-  * The first complete draw writes "ok N", and from then on that method is used every time.
-  * A new Lumen build forgets these notes and starts again at method 5.
+Every start tries the best method first and falls back during the run when one is not available (the GPU method outside
+Direct3D 11, for example). With "Fall back after a crash" on (Performance, default on), Lumen also protects against crashes:
+  * Before using a method, Lumen writes "tried N" to  %TEMP%\Lumen-method-<game>.txt.
+  * If the application then crashes, JUST START IT AGAIN. Lumen sees "tried N" without "ok N" or "clean N", skips that
+    method and tries the next one.
+  * The first complete draw writes "ok N". A method that fails without crashing, or a run closed before the first draw,
+    writes "clean N": the next start tries it again.
+  * The file is compacted at every start (one line per method). A new Lumen build forgets it and starts again at method 5.
+With "Write log files" on (default on), Lumen writes its first steps to  %TEMP%\Lumen-debug-<game>.log  (the run before is
+kept as Lumen-debug-<game>-previous.log). With both off, Lumen writes nothing to disk at all.
+<game> is the application's name, so different games keep separate files.
 
-If it still crashes, send me  %TEMP%\Lumen-debug.log  (press Win+R, type %TEMP%\Lumen-debug.log, Enter). The LAST
-line is the step that was running. The file has at most 80 short lines and is rewritten at every start.
-To start the method search over, delete  %TEMP%\Lumen-method.txt.
+If it still crashes, send me  %TEMP%\Lumen-debug-<game>.log  (press Win+R, type %TEMP%, Enter; if the game was started
+again since, the crashed run is in Lumen-debug-<game>-previous.log). The LAST line is the step that was running. The file has at most 80 short lines.
+To start the method search over, delete  %TEMP%\Lumen-method-<game>.txt.
 
-To try a method by hand, use the action  Debug: render options  with method 0, 1, 2, 3, 4 or 5 (-1 = automatic). Methods 0 and 1
-may crash. Transparent, copy-alpha and smooth are blit flags: -1 uses the method's own default (method 3: transparent on,
+To try a method by hand, use the action  Debug: render options  with method 0, 1, 2, 4 or 5 (-1 = automatic). Methods 0 and 1
+may crash. Transparent, copy-alpha and smooth are blit flags: -1 uses the method's own default (texture methods: transparent on,
 copy-alpha on, smooth on). For method 2 you can lower the shade levels (default 16; fewer = fewer blits = faster, but
 coarser steps), and if the lighting looks inverted set invert blend to 1.
 
@@ -182,10 +178,10 @@ What to report back
  * The text of  Lumen.DebugInfo$(  shown in a String object (timings and counts).
  * Does the shadow of an Active object have the object's shape (diamond, circle)? Is it mirrored or inverted?
  * Do backdrops with obstacle type Obstacle cast shadows? The "backdrops ..." part of DebugInfo$( (status, cells found).
- * The "textures ..." part of DebugInfo$( after clicking a few lights, while a light moves, and while scrolling.
+ * The "last update ... uploads" part of DebugInfo$( after clicking a few lights, while a light moves, and while scrolling.
  * Try the "Lightmap pixel size" property (1, 2, 4) or the action "Set lightmap pixel size". 1 is sharpest; larger values
    are faster and are smoothed when stretched.
  * If the picture looks wrong (all black, or a tint), try "Debug: render options" with smooth edges 1, copy-alpha 0,
-   method 3 first; if it is wrong try transparent 0 / copy-alpha 0, or smooth 0, and say which combination looks right.
+   method 4 first; if it is wrong try transparent 0 / copy-alpha 0, or smooth 0, and say which combination looks right.
    Send what DebugInfo$( says (method, flags, mask write time).
  * Frame rate with 1 light and with 50 lights.

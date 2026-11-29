@@ -61,8 +61,8 @@ ACTIONS = [
  Act("RemoveShadowCasterObject", "Remove shadow at active object", "Stop %0 casting shadows", [(O, "Object")], "Shadows"),
  Act("SetQuality", "Set lightmap pixel size", "Set lightmap pixel size to %0 (1 = sharpest, 2 = balanced, 4 or more = faster and softer)", [(I, "Pixel size (1 to 16)")], "Performance"),
  Act("SetRenderOptions", "Debug: render options",
-     "Debug: method %0 (-1 auto, 0-5), shade levels %1, invert blend %2, transparent %3, copy-alpha %4, smooth %5 (-1 = default, 0 = off, 1 = on)",
-     [(I, "Method (-1 = automatic, 0 = alpha lock, 1 = alpha surface, 2 = rectangles, 3 = PNG texture, 4 = direct, 5 = GPU)"),
+     "Debug: method %0 (-1 auto, 0-2, 4-5), shade levels %1, invert blend %2, transparent %3, copy-alpha %4, smooth %5 (-1 = default, 0 = off, 1 = on)",
+     [(I, "Method (-1 = automatic, 0 = alpha lock, 1 = alpha surface, 2 = rectangles, 4 = direct, 5 = GPU)"),
       (I, "Shade levels (4 to 64; rectangles method)"),
       (I, "Invert blend direction (1/0, rectangles method)"),
       (I, "Transparent flag of the blit (-1 = method default, 0, 1)"),
@@ -79,10 +79,6 @@ ACTIONS = [
      [(I, "On (1) or off (0)"), (I, "Fusion layer the backdrops are on (0 = all Fusion layers)"),
       (I, "Lumen layer whose lights they block (-1 = all Lumen layers)"), (I, "Platform backdrops cast shadows too (1/0)")], "Shadows"),
  Act("RescanBackdrops", "Update shadows on backdrops", "Update shadows on backdrops (after adding or removing backdrops)", [], "Shadows"),
- Act("SetTextureTiles", "Debug: texture tile size", "Debug: texture tile size %0 lightmap pixels (0 = one texture; only used by the PNG method)",
-     [(I, "Tile size (0 = one texture, 16 to 1024)")], "Light debug"),
- Act("SetTextureFormat", "Debug: texture format", "Debug: texture format %0 (0 = RGBA, 1 = grey + alpha, 2 = palette)",
-     [(I, "Format (0 = RGBA, 1 = grey + alpha, 2 = palette)")], "Light debug"),
  Act("SetMaxTextureUpdates", "Set maximum lightmap updates per second", "Set maximum lightmap updates to %0 per second (0 = no limit)",
      [(I, "Updates per second (0 = no limit)")], "Performance"),
  Act("DebugShadowSource", "Debug: shadow shape source", "Debug: read shadow shapes from %0 (0 = copy + collision mask, 1 = copy + alpha plane, 2 = image bank's own mask)",
@@ -117,6 +113,10 @@ ACTIONS = [
      [(I, "Premultiplied (1) or not (0)")], "Light debug"),
  Act("DebugStandardDrawing", "Debug: Standard mode drawing", "Debug: Standard display mode drawing %0 (0 = Fusion blits with a full redraw every frame, 1 = experimental: Lumen blends into the frame)",
      [(I, "0 = Fusion blit with a full redraw every frame (default), 1 = experimental: Lumen blends into the frame (faster, shows glitches)")], "Light debug"),
+ Act("SetCrashFallback", "Set fall back after a crash", "Set fall back after a crash %0 (1 = on, 0 = off)",
+     [(I, "On (1) or off (0)")], "Performance"),
+ Act("SetLogFiles", "Set write log files", "Set write log files %0 (1 = on, 0 = off)",
+     [(I, "On (1) or off (0)")], "Performance"),
 ]
 
 # The action menu, in the order it appears in Fusion. Names are action functions; "---" is a separator line, which
@@ -139,8 +139,8 @@ ACTION_MENU = [
    ("Remove shadow casting", ["RemoveShadowCasterObject", "RemoveObstacleRect", "RemoveAllShadowCasterObjects", "ClearAllObstacles", "ClearObstacles"]),
    ("Shadow settings", ["SetShadowShape", "SetObjectShadowLayer"]),
  ]),
- ("Performance", ["SetQuality", "SetColoredLights", "SetFrameSkipping", "SetMaxTextureUpdates"]),
- ("Light debug", ["SetRenderOptions", "ShowBlendTest", "SetTextureTiles", "SetTextureFormat", "DebugShadowMask", "DebugShadowSource", "DebugBackdropMeaning", "DebugGpuPremultiply", "DebugStandardDrawing"]),
+ ("Performance", ["SetQuality", "SetColoredLights", "SetFrameSkipping", "SetMaxTextureUpdates", "---", "SetCrashFallback", "SetLogFiles"]),
+ ("Light debug", ["SetRenderOptions", "ShowBlendTest", "DebugShadowMask", "DebugShadowSource", "DebugBackdropMeaning", "DebugGpuPremultiply", "DebugStandardDrawing"]),
  "---",
 ]
 
@@ -192,6 +192,9 @@ PROPERTIES = [
   "the game keeps its speed and a moving light trails a little behind its object instead. Cheap updates never skip, and still "
   "scenes are not affected. 0 = never skip: the lighting is always exact, but the frame rate may drop. Higher = smoother, "
   "with more trailing. 3 suits most games", 3, (0, 10)),
+ ("checkbox", "Fall back after a crash", "If the game crashes while drawing the lights, the next start skips that render method and uses "
+  "the next one (GPU, direct, rectangles). Remembered in %TEMP%\\Lumen-method-<game>.txt", True, None),
+ ("checkbox", "Write log files", "Writes Lumen-debug-<game>.log to %TEMP%, showing where a crash happened. Useful while testing", True, None),
 ]
 
 
@@ -446,7 +449,7 @@ def members_inc():
     L += ["std::unique_ptr<LumenState> lx;",
           "void LumenInit(float ambientPercent, int ambientColor, int lightColor, const std::wstring& lightFade, float edgeLighting,",
           "               bool backdropObstacles, const std::wstring& shadowShape,",
-          "               float pixelSize, bool coloredLights, float frameSkipping,",
+          "               float pixelSize, bool coloredLights, float frameSkipping, bool crashFallback, bool logFiles,",
           "               int objW, int objH);",
           "REFLAG LumenHandle();", "REFLAG LumenDisplay();", ""]
     L += ["// Actions"] + [decl("void", a.fn, a.params) for a in ACTIONS]
@@ -470,6 +473,8 @@ def ctor_inc():
           "          edPtr->Props.GetPropertyNum(std::string_view(\"Lightmap pixel size\")),",
           "          edPtr->Props.IsPropChecked(std::string_view(\"Colored lights\")),",
           "          edPtr->Props.GetPropertyNum(std::string_view(\"Light calculation frame skipping\")),",
+          "          edPtr->Props.IsPropChecked(std::string_view(\"Fall back after a crash\")),",
+          "          edPtr->Props.IsPropChecked(std::string_view(\"Write log files\")),",
           "          (int)edPtr->objSize.width, (int)edPtr->objSize.height);"]
     return "\n".join(L) + "\n"
 
