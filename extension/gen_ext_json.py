@@ -152,7 +152,7 @@ ACTION_MENU = [
    ("Create lights", ["CreateLight", "CreateLightOnObject"]),
    ("Delete lights", ["DeleteLight", "DeleteAllLights"]),
    ("Update light", [
-     "---", "(Shape and position)",
+     "(Shape and position)",                     # no separator first: DarkEdif needs an item first to see a submenu
      ("Set light shape and size", ["SetLightShapeCircle", "SetLightShapeEllipse", "SetLightShapeRectangle", "SetLightShapeCone"]),
      "SetLightPosition", "SetLightRotation",
      "---", "(Brightness and color)",
@@ -643,6 +643,16 @@ def selfcheck(root):
     am = j["ActionMenu"]
     if am[0] != "---" or am[-1] != "---":
         errs.append("ActionMenu should start and end with a separator")
+    def check_submenus(entries, path):
+        # DarkEdif (LoadMenuJSON) treats ["Name", ...] as a submenu only when its second entry is a list; a submenu that
+        # starts with "---" shows up as a single item called "---" (seen in Fusion) and everything in it is lost.
+        for e in entries:
+            if isinstance(e, list) and e and isinstance(e[0], str):
+                if len(e) < 2 or not isinstance(e[1], list):
+                    errs.append("submenu %s must start with an item, not %r" % (" > ".join(path + [e[0]]), e[1] if len(e) > 1 else None))
+                check_submenus(e[1:], path + [e[0]])
+    for key in ("ActionMenu", "ConditionMenu", "ExpressionMenu"):
+        check_submenus(j[key], [key])
     names = [p[1] for p in PROPERTIES]
     if len(set(names)) != len(names):
         errs.append("duplicate property titles")
