@@ -46,7 +46,7 @@ static_assert(sizeof(RayCB) == 16 + 4 * kGpuMaxLights, "matches cbuffer Rays");
 struct SavedState {
 	ID3D11InputLayout* layout = nullptr; D3D11_PRIMITIVE_TOPOLOGY topo = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
 	ID3D11VertexShader* vs = nullptr; ID3D11PixelShader* ps = nullptr; ID3D11GeometryShader* gs = nullptr;
-	ID3D11Buffer* psCB[2] = { nullptr, nullptr }; ID3D11Buffer* vsCB[3] = { nullptr, nullptr, nullptr }; ID3D11ShaderResourceView* psSRV[4] = { nullptr, nullptr, nullptr, nullptr };
+	ID3D11Buffer* psCB[2] = { nullptr, nullptr }; ID3D11Buffer* vsCB[3] = { nullptr, nullptr, nullptr }; ID3D11ShaderResourceView* psSRV[5] = { nullptr, nullptr, nullptr, nullptr, nullptr };
 	ID3D11RasterizerState* rs = nullptr; D3D11_VIEWPORT vp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]; UINT vpCount = 0;
 	ID3D11BlendState* bs = nullptr; FLOAT blendFactor[4] = { 0, 0, 0, 0 }; UINT sampleMask = 0xFFFFFFFF;
 	ID3D11DepthStencilState* dss = nullptr; UINT stencilRef = 0;
@@ -54,7 +54,7 @@ struct SavedState {
 	void save(ID3D11DeviceContext* c) {
 		c->IAGetInputLayout(&layout); c->IAGetPrimitiveTopology(&topo);
 		c->VSGetShader(&vs, nullptr, nullptr); c->PSGetShader(&ps, nullptr, nullptr); c->GSGetShader(&gs, nullptr, nullptr);
-		c->PSGetConstantBuffers(0, 2, psCB); c->VSGetConstantBuffers(0, 3, vsCB); c->PSGetShaderResources(0, 4, psSRV);
+		c->PSGetConstantBuffers(0, 2, psCB); c->VSGetConstantBuffers(0, 3, vsCB); c->PSGetShaderResources(0, 5, psSRV);
 		c->RSGetState(&rs); vpCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE; c->RSGetViewports(&vpCount, vp);
 		c->OMGetBlendState(&bs, blendFactor, &sampleMask); c->OMGetDepthStencilState(&dss, &stencilRef);
 		c->OMGetRenderTargets(1, &rtv, &dsv);
@@ -62,12 +62,12 @@ struct SavedState {
 	void restore(ID3D11DeviceContext* c) {
 		c->IASetInputLayout(layout); c->IASetPrimitiveTopology(topo);
 		c->VSSetShader(vs, nullptr, 0); c->PSSetShader(ps, nullptr, 0); c->GSSetShader(gs, nullptr, 0);
-		c->PSSetConstantBuffers(0, 2, psCB); c->VSSetConstantBuffers(0, 3, vsCB); c->PSSetShaderResources(0, 4, psSRV);
+		c->PSSetConstantBuffers(0, 2, psCB); c->VSSetConstantBuffers(0, 3, vsCB); c->PSSetShaderResources(0, 5, psSRV);
 		c->RSSetState(rs); if (vpCount) c->RSSetViewports(vpCount, vp);
 		c->OMSetBlendState(bs, blendFactor, sampleMask); c->OMSetDepthStencilState(dss, stencilRef);
 		c->OMSetRenderTargets(1, &rtv, dsv);
 		release(layout); release(vs); release(ps); release(gs); release(psCB[0]); release(psCB[1]); release(vsCB[0]); release(vsCB[1]); release(vsCB[2]);
-		release(psSRV[0]); release(psSRV[1]); release(psSRV[2]); release(psSRV[3]); release(rs); release(bs); release(dss); release(rtv); release(dsv);
+		release(psSRV[0]); release(psSRV[1]); release(psSRV[2]); release(psSRV[3]); release(psSRV[4]); release(rs); release(bs); release(dss); release(rtv); release(dsv);
 	}
 };
 
@@ -78,7 +78,7 @@ public:
 		release(vs_); release(ps_); release(rayVs_); release(rayPs_); release(cbFrame_); release(cbLights_); release(cbRays_); release(rs_); release(dss_);
 		release(hitsRtv_);
 		release(hitsTex_); release(hitsSrv_); release(maskTex_); release(maskSrv_);
-		release(tilesTex_); release(tilesSrv_); release(indexBuf_); release(indexSrv_);
+		release(tilesTex_); release(tilesSrv_); release(indexBuf_); release(indexSrv_); release(imagesTex_); release(imagesSrv_);
 		for (Timer& t : timers_) { release(t.disjoint); release(t.begin); release(t.end); }
 		release(ctx_); release(dev_);
 	}
@@ -116,6 +116,14 @@ public:
 			qd.Query = D3D11_QUERY_TIMESTAMP;
 			if (FAILED(dev_->CreateQuery(&qd, &t.begin)) || FAILED(dev_->CreateQuery(&qd, &t.end))) break;
 		}
+		{   // light images: one slice per image, 128 x 128 RGBA
+			D3D11_TEXTURE2D_DESC td = {};
+			td.Width = td.Height = (UINT)kLightImageSize; td.MipLevels = 1; td.ArraySize = (UINT)kImageSlots;
+			td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+			if (FAILED(dev_->CreateTexture2D(&td, nullptr, &imagesTex_)) || FAILED(dev_->CreateShaderResourceView(imagesTex_, nullptr, &imagesSrv_))) {
+				err = "light image texture not created"; return false;
+			}
+		}
 		return ensureHits(16, err) && ensureMask(1, 1, err);
 	}
 
@@ -124,10 +132,11 @@ public:
 	bool canCastRays() const override { return rayOk_; }
 	std::uint64_t memoryBytes() const override {
 		return (std::uint64_t)kGpuMaxRays * hitsRows_ * 4 + (std::uint64_t)maskW_ * maskH_ * 2 + (std::uint64_t)tilesW_ * tilesH_ * 8 +
-			(std::uint64_t)indexCap_ * 2 + sizeof(FrameCB) + sizeof(LightCB) * kGpuMaxLights;
+			(std::uint64_t)indexCap_ * 2 + sizeof(FrameCB) + sizeof(LightCB) * kGpuMaxLights + (std::uint64_t)kImageSlots * kLightImageSize * kLightImageSize * 4;
 	}
 	std::string stats() const override {
 		return std::string(rayOk_ ? "ray pass ready" : "ray pass not available") + ", light rows recast on the card " + std::to_string(raysCast_) +
+			", light images sent " + std::to_string(imageUploads_) + (imagesDropped_ ? ", images left out (over " + std::to_string(kImageSlots) + " in one pass) " + std::to_string(imagesDropped_) : std::string()) +
 			", obstacle map sent whole " + std::to_string(maskFullUploads_) + " times, in pieces " + std::to_string(maskPartial_);
 	}
 
@@ -183,6 +192,7 @@ public:
 		fc.maskX = f.maskX; fc.maskY = f.maskY; fc.maskW = f.mask ? f.maskW : 0; fc.maskH = f.mask ? f.maskH : 0;
 		ctx_->UpdateSubresource(cbFrame_, 0, nullptr, &fc, 0, 0);
 		passBytes_ += sizeof fc;
+		++passNo_;
 		lights_.resize((size_t)(std::max)(1, n));
 		for (int i = 0; i < n; ++i) {
 			const GpuLight& L = f.lights[i];
@@ -191,7 +201,8 @@ public:
 			c.x = L.x; c.y = L.y; c.radius = L.radius; c.brightness = L.brightness;
 			c.falloff = L.falloff; c.edge = L.edge; c.rays = (float)((L.hits || f.raysOnGpu) ? L.rays : 0); c.row = (float)i;   // rays on the card: no processor hits, still rays
 			c.color = L.color; c.solidMask = L.solidMask;
-			c.shape = (UINT)L.sp.shape; c.softness = L.sp.softness; c.p0 = L.sp.p0; c.p1 = L.sp.p1; c.cosR = L.sp.cosR; c.sinR = L.sp.sinR;
+			c.shape = (UINT)L.sp.shape | ((UINT)imageSlot(L.mask) << 8) | ((UINT)imageSlot(L.proj) << 16);
+			c.softness = L.sp.softness; c.p0 = L.sp.p0; c.p1 = L.sp.p1; c.cosR = L.sp.cosR; c.sinR = L.sp.sinR;
 		}
 		{
 			D3D11_MAPPED_SUBRESOURCE ms = {};
@@ -232,8 +243,8 @@ public:
 			for (size_t q = 0; q < castRows_.size() && q < (size_t)kGpuMaxLights; ++q) rc.rows[q] = castRows_[q];
 			ctx_->UpdateSubresource(cbRays_, 0, nullptr, &rc, 0, 0);
 			passBytes_ += sizeof rc;
-			ID3D11ShaderResourceView* none4[4] = { nullptr, nullptr, nullptr, nullptr };
-			ctx_->PSSetShaderResources(0, 4, none4);
+			ID3D11ShaderResourceView* none5[5] = { nullptr, nullptr, nullptr, nullptr, nullptr };
+			ctx_->PSSetShaderResources(0, 5, none5);
 			ctx_->OMSetRenderTargets(1, &hitsRtv_, nullptr);
 			D3D11_VIEWPORT rvp = { 0, 0, (FLOAT)kGpuMaxRays, (FLOAT)hitsRows_, 0, 1 };
 			ctx_->RSSetViewports(1, &rvp);
@@ -251,8 +262,8 @@ public:
 		ctx_->VSSetShader(vs_, nullptr, 0); ctx_->PSSetShader(ps_, nullptr, 0); ctx_->GSSetShader(nullptr, nullptr, 0);
 		ID3D11Buffer* cbs[2] = { cbFrame_, cbLights_ };
 		ctx_->PSSetConstantBuffers(0, 2, cbs);
-		ID3D11ShaderResourceView* srvs[4] = { hitsSrv_, maskSrv_, tilesSrv_, indexSrv_ };
-		ctx_->PSSetShaderResources(0, 4, srvs);
+		ID3D11ShaderResourceView* srvs[5] = { hitsSrv_, maskSrv_, tilesSrv_, indexSrv_, imagesSrv_ };
+		ctx_->PSSetShaderResources(0, 5, srvs);
 		ctx_->RSSetState(rs_);
 		D3D11_VIEWPORT vp = { 0, 0, (FLOAT)f.width, (FLOAT)f.height, 0, 1 };
 		ctx_->RSSetViewports(1, &vp);
@@ -263,13 +274,32 @@ public:
 		ctx_->OMSetRenderTargets(1, &rtv, nullptr);
 		ctx_->Draw(3, 0);
 		if (tm) { ctx_->End(tm->end); ctx_->End(tm->disjoint); tm->pending = true; }
-		ID3D11ShaderResourceView* none[4] = { nullptr, nullptr, nullptr, nullptr };
-		ctx_->PSSetShaderResources(0, 4, none);
+		ID3D11ShaderResourceView* none[5] = { nullptr, nullptr, nullptr, nullptr, nullptr };
+		ctx_->PSSetShaderResources(0, 5, none);
 		st.restore(ctx_);
 		return true;
 	}
 
 private:
+	static constexpr int kImageSlots = 32;
+	// The texture slice (1-based, 0 = none) holding image `im`, uploading it into the least recently used slice when it is
+	// not there yet. A slice used by this pass is never taken; with more than kImageSlots images in one pass the rest get none.
+	int imageSlot(const LightImage* im) {
+		if (!im || im->px.size() != (size_t)kLightImageSize * kLightImageSize) return 0;
+		for (int i = 0; i < kImageSlots; ++i) if (slotUid_[i] == im->uid) { slotUsed_[i] = passNo_; return i + 1; }
+		int best = -1;
+		for (int i = 0; i < kImageSlots; ++i) if (slotUsed_[i] != passNo_ && (best < 0 || slotUsed_[i] < slotUsed_[best])) best = i;
+		if (best < 0) { ++imagesDropped_; return 0; }
+		std::vector<std::uint32_t> rgba(im->px.size());
+		for (size_t k = 0; k < im->px.size(); ++k) {     // 0xAARRGGBB -> bytes R, G, B, A
+			const std::uint32_t v = im->px[k];
+			rgba[k] = ((v >> 16) & 0xFF) | (v & 0xFF00) | ((v & 0xFF) << 16) | (v & 0xFF000000u);
+		}
+		ctx_->UpdateSubresource(imagesTex_, D3D11CalcSubresource(0, (UINT)best, 1), nullptr, rgba.data(), (UINT)(kLightImageSize * 4), 0);
+		passBytes_ += (std::uint64_t)kLightImageSize * kLightImageSize * 4;
+		slotUid_[best] = im->uid; slotUsed_[best] = passNo_; ++imageUploads_;
+		return best + 1;
+	}
 	struct Timer { ID3D11Query* disjoint = nullptr; ID3D11Query* begin = nullptr; ID3D11Query* end = nullptr; bool pending = false; };
 	// Reads finished measurements without waiting (DONOTFLUSH); a slot still in flight is simply skipped.
 	void collectTimers() {
@@ -357,6 +387,9 @@ private:
 	std::vector<int> rowIds_; std::vector<std::uint64_t> rowVersions_;
 	std::vector<LightCB> lights_;
 	GpuTiles tiles_;
+	ID3D11Texture2D* imagesTex_ = nullptr; ID3D11ShaderResourceView* imagesSrv_ = nullptr;
+	std::uint64_t slotUid_[kImageSlots] = {}; std::uint64_t slotUsed_[kImageSlots] = {}; std::uint64_t passNo_ = 1;
+	long imageUploads_ = 0, imagesDropped_ = 0;
 	ID3D11Texture2D* tilesTex_ = nullptr; ID3D11ShaderResourceView* tilesSrv_ = nullptr; int tilesW_ = 0, tilesH_ = 0;
 	ID3D11Buffer* indexBuf_ = nullptr; ID3D11ShaderResourceView* indexSrv_ = nullptr; int indexCap_ = 0;
 	Timer timers_[4];

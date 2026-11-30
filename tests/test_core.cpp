@@ -7,6 +7,7 @@
 #include <functional>
 #include <chrono>
 #include <vector>
+#include <memory>
 #include <cstdio>
 #include <cmath>
 #include <cstdlib>
@@ -786,6 +787,58 @@ static void test_light_shapes() {
 	}
 }
 
+// Light images: a mask (black blocks, transparent passes) and a projection (tints), turning with the light.
+static void test_light_images() {
+	const View W{ 0, 0, 400, 400 };
+	auto img = [](auto fn) { auto im = std::make_shared<LightImage>(); im->px.resize((size_t)kLightImageSize * kLightImageSize);
+		for (int y = 0; y < kLightImageSize; ++y) for (int x = 0; x < kLightImageSize; ++x) im->px[(size_t)y * kLightImageSize + x] = fn(x, y);
+		static std::uint64_t uid = 1; im->uid = uid++; return std::shared_ptr<const LightImage>(im); };
+	auto bar = img([](int x, int) { return (x >= 56 && x < 72) ? 0xFF000000u : 0x00FFFFFFu; });   // a black vertical bar, transparent around
+	auto red = img([](int, int) { return 0xFFFF0000u; });
+	auto lit = [&](Engine& e, float x, float y) { return e.darknessAtWorld(x, y) < 200; };
+	{
+		Engine e(400, 400, S(2)); e.setLight(mk(1, 200, 200, 150));
+		CHECK(e.setMask(1, bar)); e.render(W);
+		CHECK(!lit(e, 200, 140) && !lit(e, 200, 260) && lit(e, 140, 200) && lit(e, 260, 200));   // the bar runs up and down
+		e.setRotation(1, 90); e.render(W);                                          // turned: the bar lies across
+		CHECK(lit(e, 200, 140) && !lit(e, 140, 200) && !lit(e, 260, 200));
+		e.setMask(1, nullptr); e.render(W);
+		CHECK(lit(e, 140, 200) && lit(e, 200, 140));
+	}
+	{
+		Engine e(400, 400, S(2)); e.setLight(mk(1, 200, 200, 150));
+		e.setProjection(1, red); e.render(W);
+		CHECK(e.colorInUse());
+		const uint32_t px = e.pixels()[(size_t)((210 - e.originPxY()) / 2) * e.mapWidth() + (210 - e.originPxX()) / 2];
+		CHECK(((px >> 16) & 0xFF) > 150 && (px & 0xFF) < 60);                       // red where the light falls
+	}
+	{   // the shader's C++ copy matches the processor with images, and a new image needs no new rays on the card
+		auto build = [&](Engine& e) {
+			e.addObstacle(0, { 260, 150, 270, 260 });
+			e.setLight(mk(1, 200, 200, 150)); e.setMask(1, bar); e.setRotation(1, 30);
+			e.setLight(mk(2, 120, 300, 100)); e.setProjection(2, red); e.setShape(2, SHAPE_CONE, 100, 120);
+		};
+		Engine cpu(400, 400, S(2)), gpu(400, 400, S(2));
+		build(cpu); build(gpu); gpu.setGpuMode(true);
+		cpu.render(W); gpu.render(W);
+		GpuFrame f; gpu.gpuFrame(f);
+		CHECK(f.lights[0].mask == bar.get() && f.lights[1].proj == red.get());
+		int worstA = 0, worstC = 0;
+		for (int j = 0; j < f.height; ++j)
+			for (int i = 0; i < f.width; ++i) {
+				const uint32_t c = cpu.pixels()[(size_t)j * f.width + i], g = gpuReferencePixel(f, i, j);
+				worstA = std::max(worstA, std::abs((int)(c >> 24) - (int)(g >> 24)));
+				for (int sh : { 0, 8, 16 }) worstC = std::max(worstC, std::abs((int)((c >> sh) & 0xFF) - (int)((g >> sh) & 0xFF)) * (int)(c >> 24) / 255);
+			}
+		CHECK(worstA <= 4 && worstC <= 6);
+		if (worstA > 4 || worstC > 6) std::printf("images gpu vs cpu: alpha %d colour %d\n", worstA, worstC);
+		const auto v0 = f.lights[0].hitsVersion;
+		gpu.setMask(1, red); CHECK(gpu.render(W));                                   // picture changed...
+		GpuFrame f2; gpu.gpuFrame(f2);
+		CHECK(f2.lights[0].hitsVersion == v0 && f2.lights[0].mask == red.get());      // ...rays kept
+	}
+}
+
 static void test_gpu_matches_cpu() {
 	auto build = [](Engine& e) {
 		e.addObstacle(0, { 240, 100, 256, 300 });
@@ -1023,7 +1076,7 @@ int main() {
 	test_light_inside_caster(); test_culling_and_cache(); test_selective_invalidation();
 	test_upsert_and_limits(); test_brightness_sum_clamps(); test_attachment(); test_dynamic_caster();
 	test_clear_obstacles_and_resize(); test_divisors(); test_set_divisor(); test_huge_radius(); test_shaped_casters(); test_resize_changes_cell();
-	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_backdrop_recheck(); test_align(); test_mask_decoders(); test_direct_writers(); test_gpu_matches_cpu(); test_uniform_scroll(); test_soft_compositor(); test_gpu_tiles_edges(); test_gpu_rays(); test_light_shapes();
+	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_backdrop_recheck(); test_align(); test_mask_decoders(); test_direct_writers(); test_gpu_matches_cpu(); test_uniform_scroll(); test_soft_compositor(); test_gpu_tiles_edges(); test_gpu_rays(); test_light_shapes(); test_light_images();
 	std::printf("%d checks, %d failed\n", g_checks, g_fail);
 	bench();
 	return g_fail ? 1 : 0;

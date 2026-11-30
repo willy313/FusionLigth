@@ -136,6 +136,18 @@ ACTIONS = [
      [(I, "Light ID"), (F, "Rotation in degrees (0 = right, 90 = up)")], "Lights"),
  Act("SetLightSoftness", "Set light softness", "Set softness of light %0 to %1 pixels (fades its outline: cone sides, rectangle corners; 0 = hard)",
      [(I, "Light ID"), (F, "Softness in pixels (0 = hard outline)")], "Lights"),
+ Act("SetLightMaskAnimation", "Play object's animation", "Light %0: mask plays animation %2, direction %3 of %1 at %4 frames per second, loop %5, from frame %6 (-1 = random)",
+     [(I, "Light ID"), (O, "Active object holding the frames"), (I, "Animation number (0 = Stopped, 1 = Walking, ...)"), (I, "Direction (0 to 31)"),
+      (F, "Frames per second"), (I, "Loop (1 = yes, 0 = no)"), (I, "Start frame (-1 = random, so lights do not move in step)")], "Lights"),
+ Act("SetLightMaskImage", "Use object's image", "Light %0: mask is the image of %1 (follow its animation: %2)",
+     [(I, "Light ID"), (O, "Active object"), (I, "Follow its animation (1 = follow, 0 = take the current image once)")], "Lights"),
+ Act("SetLightProjectionAnimation", "Play object's animation", "Light %0: projection plays animation %2, direction %3 of %1 at %4 frames per second, loop %5, from frame %6 (-1 = random)",
+     [(I, "Light ID"), (O, "Active object holding the frames"), (I, "Animation number (0 = Stopped, 1 = Walking, ...)"), (I, "Direction (0 to 31)"),
+      (F, "Frames per second"), (I, "Loop (1 = yes, 0 = no)"), (I, "Start frame (-1 = random, so lights do not move in step)")], "Lights"),
+ Act("SetLightProjectionImage", "Use object's image", "Light %0: projection is the image of %1 (follow its animation: %2)",
+     [(I, "Light ID"), (O, "Active object"), (I, "Follow its animation (1 = follow, 0 = take the current image once)")], "Lights"),
+ Act("RemoveLightMask", "Remove light mask", "Remove the mask of light %0", [(I, "Light ID")], "Lights"),
+ Act("RemoveLightProjection", "Remove light projection", "Remove the projection of light %0", [(I, "Light ID")], "Lights"),
 ]
 
 # Not in the menu: the retired ones, and "Set light radius" (replaced by Set light shape and size > Circle; still works in
@@ -157,6 +169,10 @@ ACTION_MENU = [
      "SetLightPosition", "SetLightRotation",
      "---", "(Brightness and color)",
      "SetLightBrightness", "SetLightColor", "SetLightFalloff", "SetLightSoftness", "SetLightEnabled",
+     "---", "(Light images)",
+     ("Set light mask", ["SetLightMaskAnimation", "SetLightMaskImage"]),
+     ("Set light projection", ["SetLightProjectionAnimation", "SetLightProjectionImage"]),
+     "RemoveLightMask", "RemoveLightProjection",
      "---", "(Walls and shadows)",
      "SetLightEdge", "SetLightShadowLayer",
    ]),
@@ -183,28 +199,51 @@ CONDITIONS = [
 EXPRESSIONS = [
  Exp("LightCount", "Number of lights", "NumberOfLights(", I, [], "Lights"),
  Exp("LastLightID", "ID of the last created light", "LastCreatedLightID(", I, [], "Lights"),
- Exp("LightX", "Light X position", "LightX(", F, [(I, "Light ID")], "Lights"),
- Exp("LightY", "Light Y position", "LightY(", F, [(I, "Light ID")], "Lights"),
- Exp("LightRadius", "Light radius", "LightRadius(", F, [(I, "Light ID")], "Lights"),
- Exp("LightBrightness", "Light brightness (0 to 100)", "LightBrightness(", F, [(I, "Light ID")], "Lights"),
+ Exp("LightX", "X position", "LightX(", F, [(I, "Light ID")], "Lights"),
+ Exp("LightY", "Y position", "LightY(", F, [(I, "Light ID")], "Lights"),
+ Exp("LightRadius", "Radius (reach)", "LightRadius(", F, [(I, "Light ID")], "Lights"),
+ Exp("LightBrightness", "Brightness (0 to 100)", "LightBrightness(", F, [(I, "Light ID")], "Lights"),
  Exp("Ambient", "Ambient brightness (0 to 100)", "AmbientLevel(", F, [], "Ambient light"),
  Exp("DebugInfo", "Debug information", "DebugInfo$(", T, [], "Light debug"),
  Exp("LastError", "Last error message", "LastError$(", T, [], "Light debug"),
  Exp("AmbientColor", "Ambient color (Fusion color value)", "AmbientColor(", I, [], "Ambient light"),
- Exp("LightColor", "Light color (Fusion color value)", "LightColor(", I, [(I, "Light ID")], "Lights"),
+ Exp("LightColor", "Color (Fusion color value)", "LightColor(", I, [(I, "Light ID")], "Lights"),
  Exp("RenderMethod", "Render method", "RenderMethod$(", T, [], "Performance"),
  Exp("LightsOnScreen", "Number of lights on screen", "NumberOfLightsOnScreen(", I, [], "Lights"),
- Exp("LightShape", "Light shape (circle, ellipse, rectangle, cone)", "LightShape$(", T, [(I, "Light ID")], "Lights"),
- Exp("LightRotation", "Light rotation (degrees)", "LightRotation(", F, [(I, "Light ID")], "Lights"),
- Exp("LightRadiusX", "Light X radius", "LightRadiusX(", F, [(I, "Light ID")], "Lights"),
- Exp("LightRadiusY", "Light Y radius", "LightRadiusY(", F, [(I, "Light ID")], "Lights"),
- Exp("LightConeWidth", "Light cone width (degrees)", "LightConeWidth(", F, [(I, "Light ID")], "Lights"),
- Exp("LightSoftness", "Light softness (pixels)", "LightSoftness(", F, [(I, "Light ID")], "Lights"),
+ Exp("LightShape", "Shape (circle, ellipse, rectangle, cone)", "LightShape$(", T, [(I, "Light ID")], "Lights"),
+ Exp("LightRotation", "Rotation (degrees)", "LightRotation(", F, [(I, "Light ID")], "Lights"),
+ Exp("LightRadiusX", "X radius", "LightRadiusX(", F, [(I, "Light ID")], "Lights"),
+ Exp("LightRadiusY", "Y radius", "LightRadiusY(", F, [(I, "Light ID")], "Lights"),
+ Exp("LightConeWidth", "Cone width (degrees)", "LightConeWidth(", F, [(I, "Light ID")], "Lights"),
+ Exp("LightSoftness", "Softness (pixels)", "LightSoftness(", F, [(I, "Light ID")], "Lights"),
+ Exp("LightMaskFrame", "Mask frame (-1 = none)", "LightMaskFrame(", I, [(I, "Light ID")], "Lights"),
+ Exp("LightProjectionFrame", "Projection frame (-1 = none)", "LightProjectionFrame(", I, [(I, "Light ID")], "Lights"),
+ Exp("LightFalloff", "Fade from center", "LightFadeFromCenter(", F, [(I, "Light ID")], "Lights"),
+ Exp("LightEnabled", "Enabled (1 = on, 0 = off)", "LightEnabled(", I, [(I, "Light ID")], "Lights"),
+ Exp("LightDepthIntoWalls", "Depth into walls (pixels)", "LightDepthIntoWalls(", F, [(I, "Light ID")], "Lights"),
+ Exp("LightLumenLayer", "Lumen layer", "LightLumenLayer(", I, [(I, "Light ID")], "Lights"),
 ]
 
-# Menu position of expressions added later (IDs stay at the end of the list): name -> shown right after this one.
-EXPRESSION_AFTER = {"LightsOnScreen": "LightCount", "LightShape": "LightRadius", "LightRadiusX": "LightShape", "LightRadiusY": "LightRadiusX",
-                    "LightConeWidth": "LightRadiusY", "LightRotation": "LightConeWidth", "LightSoftness": "LightRotation"}
+# The expression menu, laid out like the action menu ("---" separators, "(Heading)" greyed lines, (name, [...]) submenus).
+EXPRESSION_MENU = [
+ ("Ambient light", ["Ambient", "AmbientColor"]),
+ ("Lights", [
+   "LastLightID", "LightCount", "LightsOnScreen",
+   "---",
+   ("Light properties", [
+     "(Shape and position)",
+     "LightShape", "LightX", "LightY", "LightRadius", "LightRadiusX", "LightRadiusY", "LightConeWidth", "LightRotation",
+     "---", "(Brightness and color)",
+     "LightBrightness", "LightColor", "LightFalloff", "LightSoftness", "LightEnabled",
+     "---", "(Light images)",
+     "LightMaskFrame", "LightProjectionFrame",
+     "---", "(Walls and shadows)",
+     "LightDepthIntoWalls", "LightLumenLayer",
+   ]),
+ ]),
+ ("Performance", ["RenderMethod"]),
+ ("Light debug", ["DebugInfo", "LastError"]),
+]
 
 # Editor properties: (kind, title, info, default, extra). Kinds: heading (Fusion's "Group" property: the blue section title
 # other extensions show; "Folder" would make collapsible sections, "Text" a plain row) / checkbox / slider or spin (extra = (min, max)) / color / combo (extra = items; default = an
@@ -317,22 +356,33 @@ def menu(entries, group_of, label_of, after=None):
     return [[g] + groups[g] for g in order]
 
 
-def action_menu():
-    """ACTION_MENU in DarkEdif format: [id, "Label"] items, "---" separators, ["Submenu", ...] groups (nested)."""
-    ids = {a.fn: i for i, a in enumerate(ACTIONS)}
+def spec_menu(spec, items, header_fn):
+    """A menu spec in DarkEdif format: [id, "Label"] items, "---" separators, "(Heading)" greyed items (using the id of
+    header_fn, which cannot be chosen while greyed), ["Submenu", ...] groups (nested)."""
+    ids = {a.fn: i for i, a in enumerate(items)}
     def build(entries):
         out = []
         for e in entries:
             if e == "---":
                 out.append("---")
             elif isinstance(e, str) and e.startswith("("):
-                out.append([ids[HEADER_ID_FN], e, True])          # greyed: a heading, cannot be chosen
+                out.append([ids[header_fn], e, True])          # greyed: a heading, cannot be chosen
             elif isinstance(e, tuple):
                 out.append([e[0]] + build(e[1]))
             else:
-                out.append([ids[e], ACTIONS[ids[e]].label])
+                out.append([ids[e], items[ids[e]].label])
         return out
-    return build(ACTION_MENU)
+    return build(spec)
+
+
+def action_menu():
+    """ACTION_MENU in DarkEdif format."""
+    return spec_menu(ACTION_MENU, ACTIONS, HEADER_ID_FN)
+
+
+def expression_menu():
+    """EXPRESSION_MENU in DarkEdif format."""
+    return spec_menu(EXPRESSION_MENU, EXPRESSIONS, "LightCount")
 
 
 def menu_ids(menu_list):
@@ -442,7 +492,7 @@ def build_lang(tmpl):
     j[K(j, "Actions")], j[K(j, "Conditions")], j[K(j, "Expressions")] = acts, conds, exprs
     j[K(j, "ActionMenu")] = action_menu()
     j[K(j, "ConditionMenu")] = menu(CONDITIONS, lambda e: e.group, lambda e: e.label)
-    j[K(j, "ExpressionMenu")] = menu(EXPRESSIONS, lambda e: e.group, lambda e: e.label, EXPRESSION_AFTER)
+    j[K(j, "ExpressionMenu")] = expression_menu()
     tm = tmpl.get(K(tmpl, "ActionMenu"))
     # the template's menus hold [id, "Name"] items, "---" separators and ["Submenu", [id, "Name"], ...] groups
     if tm and not any(isinstance(e, list) and e and isinstance(e[0], (int, str)) for e in tm):
@@ -606,9 +656,17 @@ def selfcheck(root):
         names = [e.fn for e in lst]
         if len(set(names)) != len(names):
             errs.append("duplicate %s function names" % kind)
-        labels = [e.label for e in lst]
-        if len(set(labels)) != len(labels):
-            errs.append("duplicate %s menu labels" % kind)
+        if kind == "condition":
+            labels = [e.label for e in lst]
+            if len(set(labels)) != len(labels):
+                errs.append("duplicate %s menu labels" % kind)
+    def dup_labels(entries, path):                         # the same label twice in one submenu (other submenus may repeat it)
+        labels = [e[1] for e in entries if isinstance(e, list) and e and isinstance(e[0], int) and not (len(e) > 2 and e[2] is True)]
+        for l in set(labels):
+            if labels.count(l) > 1: errs.append("menu %s lists '%s' twice" % (" > ".join(path), l))
+        for e in entries:
+            if isinstance(e, list) and e and isinstance(e[0], str): dup_labels(e[1:], path + [e[0]])
+    dup_labels(action_menu(), ["actions"]); dup_labels(expression_menu(), ["expressions"])
     for kind, lst in (("action", ACTIONS), ("condition", CONDITIONS)):
         for i, e in enumerate(lst):                       # titles reference exactly the existing parameters
             used = {int(x) for x in re.findall(r"%(\d+)", e.title)}

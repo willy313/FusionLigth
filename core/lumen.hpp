@@ -34,6 +34,7 @@ struct Light {
 	float sx = 0, sy = 0;        // ellipse / rectangle: X and Y radius; cone: sx = width in degrees
 	float rotation = 0;          // degrees, counter-clockwise from the right (Fusion's angles)
 	float softness = 0;          // pixels over which the light fades out at its outline
+	std::shared_ptr<const LightImage> mask, proj;   // light images (see LightImage in lumen_gpu.hpp); null = none
 	// Optional attachment to a Fusion object (Fixed value, 0 = none).
 	long attachedObj = 0;
 	float offX = 0, offY = 0;
@@ -142,6 +143,8 @@ public:
 	bool setShape(int id, int shape, float a, float b = 0);
 	bool setRotation(int id, float degrees);
 	bool setSoftness(int id, float px);
+	bool setMask(int id, std::shared_ptr<const LightImage> image);        // null removes it
+	bool setProjection(int id, std::shared_ptr<const LightImage> image);
 	bool setLayer(int id, int layer);
 	bool attach(int id, long obj, float offX, float offY, bool deleteWithObject);
 	bool detach(int id);
@@ -217,6 +220,8 @@ private:
 		std::vector<uint8_t> data;
 		float x = 0, y = 0, radius = 0, brightness = 0, falloff = 0, edge = 0;
 		int shape = 0; float sx = 0, sy = 0, rotation = 0, softness = 0;
+		const LightImage* mask = nullptr; const LightImage* proj = nullptr;   // the images the pixels were made with
+		std::vector<std::uint32_t> rgb;          // with a projection: each pixel's colour (0xRRGGBB), like data
 		std::vector<float> hits;                 // ray hit distances (GPU mode reads them)
 		int rays = 0;
 		std::uint64_t hitsVersion = 0;
@@ -233,10 +238,12 @@ private:
 	void computeLight(const Light& L, Cache& c, const IRect& region, bool pixels = true, bool castRays = true);
 	float castRay(const uint16_t* a, const uint16_t* b, float ox, float oy, float dx, float dy, float maxDist) const;
 	static bool sameShape(const Light& a, const Light& b);
-	static bool cacheMatches(const Cache& c, const Light& L) {
+	// images: also compare the light images (the processor bakes them into the pixels; the GPU applies them while shading,
+	// so a new animation frame there needs no new rays)
+	static bool cacheMatches(const Cache& c, const Light& L, bool images) {
 		return c.valid && c.x == L.x && c.y == L.y && c.radius == L.radius && c.brightness == L.brightness && c.falloff == L.falloff &&
 			c.edge == L.edge && c.layer == L.layer && c.shape == L.shape && c.sx == L.sx && c.sy == L.sy && c.rotation == L.rotation &&
-			c.softness == L.softness;
+			c.softness == L.softness && (!images || (c.mask == L.mask.get() && c.proj == L.proj.get()));
 	}
 
 	Settings s_;

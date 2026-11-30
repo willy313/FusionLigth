@@ -31,6 +31,10 @@ need("static_assert(sizeof(LightCB) == 64" in d3d and "float4 d;" in hlsl, "ligh
 need("std::vector<std::uint16_t> indices;" in hpp and "sd.Format = DXGI_FORMAT_R16_UINT; sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER" in d3d,
      "tile light index buffer: 16-bit on both sides")
 need(maxl and int(maxl.group(1)) <= 65536, "light numbers must fit 16 bits")
+need("Texture2DArray<float4> gImages : register(t4)" in hlsl and "DXGI_FORMAT_R8G8B8A8_UNORM" in d3d and "PSSetShaderResources(0, 5, srvs)" in d3d,
+     "light images: an RGBA texture array at t4")
+need("constexpr int kLightImageSize = 128;" in hpp and "const float S = 128;" in hlsl, "light image size must match the shader")
+need("(L.c.z & 0xFF) == 3" in hlsl and "L.c.z & 0xFF;" in hlsl, "the shape is the low byte of c.z (image slots above it)")
 need("0x8000u" in hpp and "1u << (std::min)(14" in hpp, "layer bits: 15 Lumen layers + backdrops in 16 bits")
 if errs:
     print("gpu interface FAILED:"); [print(" -", e) for e in errs]; sys.exit(1)

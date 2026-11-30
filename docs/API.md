@@ -83,6 +83,39 @@ In the order of the action menu.
 - **Enable / disable light**: Turn light <Light ID> on or off: <On> (1 = on, 0 = off)
   - Integer: Light ID
   - Integer: On (1) or off (0)
+- *Light images*
+
+##### Lights > Update light > Set light mask
+- **Play object's animation**: Light <Light ID>: mask plays animation <Animation number>, direction <Direction> of <Active object holding the frames> at <Frames per second> frames per second, loop <Loop>, from frame <Start frame> (-1 = random)
+  - Integer: Light ID
+  - Object: Active object holding the frames
+  - Integer: Animation number (0 = Stopped, 1 = Walking, ...)
+  - Integer: Direction (0 to 31)
+  - Float: Frames per second
+  - Integer: Loop (1 = yes, 0 = no)
+  - Integer: Start frame (-1 = random, so lights do not move in step)
+- **Use object's image**: Light <Light ID>: mask is the image of <Active object> (follow its animation: <Follow its animation>)
+  - Integer: Light ID
+  - Object: Active object
+  - Integer: Follow its animation (1 = follow, 0 = take the current image once)
+
+##### Lights > Update light > Set light projection
+- **Play object's animation**: Light <Light ID>: projection plays animation <Animation number>, direction <Direction> of <Active object holding the frames> at <Frames per second> frames per second, loop <Loop>, from frame <Start frame> (-1 = random)
+  - Integer: Light ID
+  - Object: Active object holding the frames
+  - Integer: Animation number (0 = Stopped, 1 = Walking, ...)
+  - Integer: Direction (0 to 31)
+  - Float: Frames per second
+  - Integer: Loop (1 = yes, 0 = no)
+  - Integer: Start frame (-1 = random, so lights do not move in step)
+- **Use object's image**: Light <Light ID>: projection is the image of <Active object> (follow its animation: <Follow its animation>)
+  - Integer: Light ID
+  - Object: Active object
+  - Integer: Follow its animation (1 = follow, 0 = take the current image once)
+- **Remove light mask**: Remove the mask of light <Light ID>
+  - Integer: Light ID
+- **Remove light projection**: Remove the projection of light <Light ID>
+  - Integer: Light ID
 - *Walls and shadows*
 - **Set light depth into walls**: Set depth into walls of light <Light ID> to <How many pixels deep a light reaches into walls> pixels
   - Integer: Light ID
@@ -202,23 +235,29 @@ In the order of the action menu.
 
 - **Number of lights**: `NumberOfLights()` returns Integer
 - **ID of the last created light**: `LastCreatedLightID()` returns Integer
-- **Light X position**: `LightX(Light ID)` returns Float
-- **Light Y position**: `LightY(Light ID)` returns Float
-- **Light radius**: `LightRadius(Light ID)` returns Float
-- **Light brightness (0 to 100)**: `LightBrightness(Light ID)` returns Float
+- **X position**: `LightX(Light ID)` returns Float
+- **Y position**: `LightY(Light ID)` returns Float
+- **Radius (reach)**: `LightRadius(Light ID)` returns Float
+- **Brightness (0 to 100)**: `LightBrightness(Light ID)` returns Float
 - **Ambient brightness (0 to 100)**: `AmbientLevel()` returns Float
 - **Debug information**: `DebugInfo$()` returns Text
 - **Last error message**: `LastError$()` returns Text
 - **Ambient color (Fusion color value)**: `AmbientColor()` returns Integer
-- **Light color (Fusion color value)**: `LightColor(Light ID)` returns Integer
+- **Color (Fusion color value)**: `LightColor(Light ID)` returns Integer
 - **Render method**: `RenderMethod$()` returns Text
 - **Number of lights on screen**: `NumberOfLightsOnScreen()` returns Integer
-- **Light shape (circle, ellipse, rectangle, cone)**: `LightShape$(Light ID)` returns Text
-- **Light rotation (degrees)**: `LightRotation(Light ID)` returns Float
-- **Light X radius**: `LightRadiusX(Light ID)` returns Float
-- **Light Y radius**: `LightRadiusY(Light ID)` returns Float
-- **Light cone width (degrees)**: `LightConeWidth(Light ID)` returns Float
-- **Light softness (pixels)**: `LightSoftness(Light ID)` returns Float
+- **Shape (circle, ellipse, rectangle, cone)**: `LightShape$(Light ID)` returns Text
+- **Rotation (degrees)**: `LightRotation(Light ID)` returns Float
+- **X radius**: `LightRadiusX(Light ID)` returns Float
+- **Y radius**: `LightRadiusY(Light ID)` returns Float
+- **Cone width (degrees)**: `LightConeWidth(Light ID)` returns Float
+- **Softness (pixels)**: `LightSoftness(Light ID)` returns Float
+- **Mask frame (-1 = none)**: `LightMaskFrame(Light ID)` returns Integer
+- **Projection frame (-1 = none)**: `LightProjectionFrame(Light ID)` returns Integer
+- **Fade from center**: `LightFadeFromCenter(Light ID)` returns Float
+- **Enabled (1 = on, 0 = off)**: `LightEnabled(Light ID)` returns Integer
+- **Depth into walls (pixels)**: `LightDepthIntoWalls(Light ID)` returns Float
+- **Lumen layer**: `LightLumenLayer(Light ID)` returns Integer
 
 ## Editor properties
 

@@ -59,6 +59,59 @@ inline float lightShapeFactor(const ShapeParams& p, float dx, float dy, float di
 	const float soft = p.softness > 0 ? (std::min)(1.0f, (std::max)(0.0f, edge / p.softness)) : 1.0f;
 	return fade * soft;
 }
+// Light images: a mask (blocks or dims light) or a projection (tints it), laid over the light's shape box and turning
+// with it. Always kLightImageSize x kLightImageSize, ARGB (0xAARRGGBB). The image's right side points along the light's
+// direction (rotation 0 = as drawn).
+constexpr int kLightImageSize = 128;
+struct LightImage {
+	std::vector<std::uint32_t> px;       // kLightImageSize * kLightImageSize
+	std::uint64_t uid = 0;               // unique per image (the graphics card caches by it)
+};
+// Bilinear sample at (u, v) in 0..1 (clamped), channels 0..1: r, g, b, a. The shader samples the same way (4 loads).
+inline void sampleLightImage(const LightImage& im, float u, float v, float out[4]) {
+	const int S = kLightImageSize;
+	const float fx = (std::min)((float)S - 1, (std::max)(0.0f, u * S - 0.5f)), fy = (std::min)((float)S - 1, (std::max)(0.0f, v * S - 0.5f));
+	const int x0 = (int)fx, y0 = (int)fy, x1 = (std::min)(S - 1, x0 + 1), y1 = (std::min)(S - 1, y0 + 1);
+	const float ax = fx - x0, ay = fy - y0;
+	const std::uint32_t p00 = im.px[(size_t)y0 * S + x0], p10 = im.px[(size_t)y0 * S + x1], p01 = im.px[(size_t)y1 * S + x0], p11 = im.px[(size_t)y1 * S + x1];
+	const int shifts[4] = { 16, 8, 0, 24 };
+	for (int c = 0; c < 4; ++c) {
+		const int sh = shifts[c];
+		const float a = ((p00 >> sh) & 0xFF) / 255.0f, b = ((p10 >> sh) & 0xFF) / 255.0f, cc = ((p01 >> sh) & 0xFF) / 255.0f, d = ((p11 >> sh) & 0xFF) / 255.0f;
+		const float top = a + (b - a) * ax, bot = cc + (d - cc) * ax;
+		out[c] = top + (bot - top) * ay;
+	}
+}
+// The images' effect at offset (dx, dy): returns the brightness factor (mask, and the projection's brightness) and writes
+// the projection's colour (normalised: its brightest channel 1) to rgb. No images: 1 and white.
+inline float lightImageFactor(const ShapeParams& p, const LightImage* mask, const LightImage* proj, float dx, float dy, float rgb[3]) {
+	rgb[0] = rgb[1] = rgb[2] = 1;
+	if (!mask && !proj) return 1;
+	const float lx = dx * p.cosR - dy * p.sinR, ly = dx * p.sinR + dy * p.cosR;
+	const bool box = p.shape == SHAPE_ELLIPSE || p.shape == SHAPE_RECTANGLE;
+	const float ex = box ? p.p0 : p.radius, ey = box ? p.p1 : p.radius;
+	const float u = 0.5f + lx / (2 * ex), v = 0.5f + ly / (2 * ey);
+	float k = 1, s[4];
+	if (mask) {                        // transparent and white let light through, black blocks it, grey dims it
+		sampleLightImage(*mask, u, v, s);
+		const float lum = (s[0] + s[1] + s[2]) / 3;
+		k *= 1 - s[3] * (1 - lum);
+	}
+	if (proj) {                        // the colour tints the light; transparent keeps the light's own colour
+		sampleLightImage(*proj, u, v, s);
+		const float r = 1 + (s[0] - 1) * s[3], g = 1 + (s[1] - 1) * s[3], b = 1 + (s[2] - 1) * s[3];
+		const float m = (std::max)(r, (std::max)(g, b));
+		k *= m;
+		if (m > 0) { rgb[0] = r / m; rgb[1] = g / m; rgb[2] = b / m; }
+	}
+	return k;
+}
+// A light's colour (0xRRGGBB) times a projection colour (0..1 per channel).
+inline std::uint32_t tintColor(std::uint32_t color, const float rgb[3]) {
+	auto ch = [](std::uint32_t c, float k) { return (std::uint32_t)(std::min)(255.0f, (std::max)(0.0f, c * k + 0.5f)); };
+	return (ch((color >> 16) & 0xFF, rgb[0]) << 16) | (ch((color >> 8) & 0xFF, rgb[1]) << 8) | ch(color & 0xFF, rgb[2]);
+}
+
 // Rays that can matter for a cone: within its width plus a margin of a few rays (the rest are not cast).
 inline bool rayInShape(const ShapeParams& p, float rdx, float rdy, int rays) {
 	if (p.shape != SHAPE_CONE || p.p1 <= -0.9999f) return true;
@@ -77,6 +130,8 @@ struct GpuLight {
 	const float* hits = nullptr;         // distance to the first blocking cell for each ray (rays values)
 	std::uint64_t hitsVersion = 0;       // changes whenever hits change, so the renderer uploads only changed rows
 	ShapeParams sp;                      // shape, rotation, outline softness (radius and falloff duplicate the fields above)
+	const LightImage* mask = nullptr;    // light images (owned by the engine's lights; valid for the frame)
+	const LightImage* proj = nullptr;
 };
 
 struct GpuFrame {
@@ -245,10 +300,12 @@ inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const Gp
 				vis = v0 + (v1 - v0) * fr;
 			}
 		}
-		const float v = (std::min)(1.0f, (std::max)(0.0f, L.brightness * shape * vis));
+		float prgb[3];
+		const float img = lightImageFactor(L.sp, L.mask, L.proj, dx, dy, prgb);
+		const float v = (std::min)(1.0f, (std::max)(0.0f, L.brightness * shape * vis * img));
 		lit += v;
-		if (f.tint && (L.color & 0xFFFFFF) != 0xFFFFFF) {
-			const float r = ((L.color >> 16) & 0xFF) / 255.0f, g = ((L.color >> 8) & 0xFF) / 255.0f, b = (L.color & 0xFF) / 255.0f;
+		const float r = ((L.color >> 16) & 0xFF) / 255.0f * prgb[0], g = ((L.color >> 8) & 0xFF) / 255.0f * prgb[1], b = (L.color & 0xFF) / 255.0f * prgb[2];
+		if (f.tint && (r < 1 || g < 1 || b < 1)) {
 			const float w = 1 - (std::min)(r, (std::min)(g, b)), vw = v * w;
 			tw += vw; tr += vw * r; tg += vw * g; tb += vw * b;
 		}

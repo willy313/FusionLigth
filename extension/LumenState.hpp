@@ -108,6 +108,19 @@ struct LumenState {
 		std::uint64_t diskSecond[60] = {}; int diskIdx = 0; std::uint64_t diskAtWindow = 0, diskLastMinute = 0;
 		std::string warnings;
 	} hw;
+	// Light images (mask, projection): each light plays its own copy of an animation, or follows an object's image
+	struct ImagePlayer {
+		std::vector<int> imageIds;                                    // the animation's frames (image numbers)
+		std::vector<std::shared_ptr<const lumen::LightImage>> frames;
+		double fps = 0; bool loop = true; int startFrame = 0;
+		std::chrono::steady_clock::time_point start{};
+		bool follow = false; long objFixed = 0; int lastImg = 0;       // "Use object's image": follow it (or a snapshot)
+		int current = -1;                                             // frame shown now
+	};
+	std::map<std::pair<int, int>, ImagePlayer> imagePlayers;         // (light id, 0 = mask / 1 = projection)
+	std::map<int, std::shared_ptr<const lumen::LightImage>> imageCache;   // by image number
+	std::uint64_t imageUid = 0;
+	std::string imageNote = "none";
 	double gpuFusionMs = 0, gpuOwnMs = 0;   // GPU method: the pass split into Fusion's BeginRendering/EndRendering and Lumen's part
 	double gpuPrepMs = 0;            // GPU method: building the frame description (rays, obstacle map) on the CPU     // GPU method: output premultiplied colour (Debug: GPU premultiplied alpha)
 

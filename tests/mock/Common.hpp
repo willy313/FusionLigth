@@ -36,7 +36,9 @@ struct HeaderObject {
 	int get_ImgXSpot() const { return spotX; } int get_ImgYSpot() const { return spotY; }
 	void SetSize(int w, int h) { sizeW = w; sizeH = h; ++setSizeCalls; }
 };
-struct RunObject { HeaderObject ho; int fixed = 0; rCom roc; bool hasRoc = false; HeaderObject* get_rHo() { return &ho; } rCom* get_roc() { return hasRoc ? &roc : nullptr; } };
+struct RunObject { HeaderObject ho; int fixed = 0; rCom roc; bool hasRoc = false;
+	std::map<std::pair<int, int>, std::vector<int>> anims;   // (animation, direction) -> image numbers: what Fusion's animation tables hold
+ HeaderObject* get_rHo() { return &ho; } rCom* get_roc() { return hasRoc ? &roc : nullptr; } };
 struct RunObjectMultiPlatPtr { RunObject* ro; RunObject* operator->() { return ro; } };   // real one is used as rdPtr->get_rHo()
 struct FrameHdr { int Width = 2000, Height = 1500; unsigned Flags = 0; };
 struct Frame { FrameHdr hdr; };
@@ -58,7 +60,7 @@ struct RunHeader {
 // mask from its own CreateMask; a memory surface gives the right one.
 using COLORREF = std::uint32_t;
 #define RGB(r, g, b) ((COLORREF)(((std::uint32_t)(r)) | ((std::uint32_t)(g) << 8) | ((std::uint32_t)(b) << 16)))
-struct MockBankImage { std::vector<std::string> rows; bool alpha = true; int type = 0; COLORREF transparent = 0xFF00FF; };
+struct MockBankImage { std::vector<std::string> rows; bool alpha = true; int type = 0; COLORREF transparent = 0xFF00FF; COLORREF color = 0; };   // color: of the 'X' pixels
 extern std::map<int, MockBankImage> g_bank;
 extern int g_bankLocks, g_bankOpen, g_alphaOpen, g_maskCalls, g_copies;
 extern int g_maskLayout;                 // how the mock "Fusion" lays out its 1-bit masks (lumen::MASK_*; real Fusion: unknown)
@@ -79,6 +81,8 @@ public:
 	// Content: 'X' opaque, '.' transparent. alphaRows: 255/0 per pixel when the surface has an alpha plane.
 	std::vector<std::string> rows; int type = 0; bool hasAlphaPlane = false, alphaFromImage = false, valid = false;
 	COLORREF transparent = 0, pixelKey = 0xFF00FF;    // pixelKey: the colour '.' pixels really have
+	COLORREF opaqueColor = 0;                         // the colour 'X' pixels have
+	BOOL GetPixel(int x, int y, COLORREF& c) const { c = rows[y][x] == 'X' ? opaqueColor : pixelKey; return TRUE; }
 	std::vector<std::uint8_t> alphaPlane; int alphaPitch = 0;
 	int GetWidth() const { return rows.empty() ? 0 : (int)rows[0].size(); }
 	int GetHeight() const { return (int)rows.size(); }
@@ -94,7 +98,7 @@ public:
 	COLORREF GetTransparentColor() { return transparent; }
 	BOOL Blit(cSurface& d, int, int, BlitMode, BlitOp, long, ULONG flags) const {
 		++g_copies;
-		d.rows = rows; d.pixelKey = pixelKey;
+		d.rows = rows; d.pixelKey = pixelKey; d.opaqueColor = opaqueColor;
 		if (d.hasAlphaPlane) d.alphaFromImage = hasAlphaPlane && (flags & (ULONG)WinSurf_BlitOptions::CopyAlpha) != 0;   // else stays transparent
 		return TRUE;
 	}
@@ -139,7 +143,7 @@ inline BOOL LockImageSurface(void*, ULONG id, cSurface& cs, int = 0) {
 	const MockBankImage& b = it->second;
 	cs.rows = b.rows; cs.type = b.type; cs.valid = true;
 	cs.hasAlphaPlane = b.alpha; cs.alphaFromImage = b.alpha;
-	cs.transparent = b.transparent; cs.pixelKey = b.transparent;
+	cs.transparent = b.transparent; cs.pixelKey = b.transparent; cs.opaqueColor = b.color;
 	++g_bankLocks; ++g_bankOpen; return TRUE;
 }
 inline void UnlockImageSurface(cSurface&) { --g_bankOpen; }

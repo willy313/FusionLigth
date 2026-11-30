@@ -20,7 +20,7 @@ struct LightData
 {
 	float4 a;   // x, y, radius (reach), brightness
 	float4 b;   // falloff, edge, rays, hits row
-	uint4 c;    // colour 0xRRGGBB, solid mask, shape (LightShape), softness (asfloat)
+	uint4 c;    // colour 0xRRGGBB, solid mask, shape (bits 0-7) | mask image slot + 1 (8-15) | projection slot + 1 (16-23), softness (asfloat)
 	float4 d;   // shape: ellipse / rectangle X and Y radius, or cone sin / cos of half its width; then cos / sin of the rotation
 };
 
@@ -32,7 +32,8 @@ cbuffer Lights : register(b1)
 Texture2D<float> gHits : register(t0);    // one row per light: distance to the first blocking cell, per ray
 Texture2D<uint> gMaskTex : register(t1);  // 16 bits per cell: bit k = Lumen layer k (above 14 share 14), bit 15 = backdrops
 Texture2D<uint2> gTiles : register(t2);   // per 32 x 32 pixel tile: first entry in gIndex, number of lights
-Buffer<uint> gIndex : register(t3);       // light numbers (16-bit), tile after tile (see gpuBuildTiles in core/lumen_gpu.hpp)
+Buffer<uint> gIndex : register(t3);       // light numbers (16-bit), tile after tile
+Texture2DArray<float4> gImages : register(t4);   // light images, 128 x 128, one slice per image (masks and projections) (see gpuBuildTiles in core/lumen_gpu.hpp)
 static const uint TILE = 32;              // kGpuTile in core/lumen_gpu.hpp
 
 static const float PI = 3.14159265358979;
@@ -49,7 +50,7 @@ cbuffer Rays : register(b2)
 float LightShape(LightData L, float2 dv, float dist)
 {
 	const float lx = dv.x * L.d.z - dv.y * L.d.w, ly = dv.x * L.d.w + dv.y * L.d.z;
-	const uint shape = L.c.z;
+	const uint shape = L.c.z & 0xFF;
 	const float softness = asfloat(L.c.w);
 	float t, edge;
 	if (shape == 1)
@@ -76,6 +77,48 @@ float LightShape(LightData L, float2 dv, float dist)
 	const float fade = (L.b.x == 1) ? u : (L.b.x == 2) ? u * u : pow(u, L.b.x);
 	const float soft = softness > 0 ? saturate(edge / softness) : 1.0;
 	return fade * soft;
+}
+
+// sampleLightImage in core/lumen_gpu.hpp: bilinear, clamped, from slice `slot`.
+float4 SampleImage(uint slot, float u, float v)
+{
+	const float S = 128;
+	const float fx = min(S - 1, max(0.0, u * S - 0.5)), fy = min(S - 1, max(0.0, v * S - 0.5));
+	const int x0 = (int)fx, y0 = (int)fy, x1 = min(127, x0 + 1), y1 = min(127, y0 + 1);
+	const float ax = fx - x0, ay = fy - y0;
+	const float4 p00 = gImages.Load(int4(x0, y0, slot, 0)), p10 = gImages.Load(int4(x1, y0, slot, 0));
+	const float4 p01 = gImages.Load(int4(x0, y1, slot, 0)), p11 = gImages.Load(int4(x1, y1, slot, 0));
+	const float4 top = p00 + (p10 - p00) * ax, bot = p01 + (p11 - p01) * ax;
+	return top + (bot - top) * ay;
+}
+
+// lightImageFactor in core/lumen_gpu.hpp: brightness factor of the mask and projection; rgb = projection colour.
+float LightImages(LightData L, float2 dv, out float3 rgb)
+{
+	rgb = float3(1, 1, 1);
+	const uint maskSlot = (L.c.z >> 8) & 0xFF, projSlot = (L.c.z >> 16) & 0xFF;
+	if (maskSlot == 0 && projSlot == 0) return 1;
+	const float lx = dv.x * L.d.z - dv.y * L.d.w, ly = dv.x * L.d.w + dv.y * L.d.z;
+	const uint shape = L.c.z & 0xFF;
+	const bool box = shape == 1 || shape == 2;
+	const float ex = box ? L.d.x : L.a.z, ey = box ? L.d.y : L.a.z;
+	const float u = 0.5 + lx / (2 * ex), v = 0.5 + ly / (2 * ey);
+	float k = 1;
+	if (maskSlot != 0)
+	{
+		const float4 s = SampleImage(maskSlot - 1, u, v);
+		const float lum = (s.r + s.g + s.b) / 3;
+		k *= 1 - s.a * (1 - lum);
+	}
+	if (projSlot != 0)
+	{
+		const float4 s = SampleImage(projSlot - 1, u, v);
+		const float3 c = float3(1, 1, 1) + (s.rgb - float3(1, 1, 1)) * s.a;
+		const float m = max(c.r, max(c.g, c.b));
+		k *= m;
+		if (m > 0) rgb = c / m;
+	}
+	return k;
 }
 
 // One triangle that covers the whole target.
@@ -123,11 +166,13 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 				vis = v0 + (v1 - v0) * fr;
 			}
 		}
-		const float v = saturate(L.a.w * shapeV * vis);
+		float3 prgb;
+		const float img = LightImages(L, dv, prgb);
+		const float v = saturate(L.a.w * shapeV * vis * img);
 		lit += v;
-		if (gTint != 0 && (L.c.x & 0xFFFFFF) != 0xFFFFFF)
+		const float3 rgb = float3((L.c.x >> 16) & 0xFF, (L.c.x >> 8) & 0xFF, L.c.x & 0xFF) / 255.0 * prgb;
+		if (gTint != 0 && (rgb.r < 1 || rgb.g < 1 || rgb.b < 1))
 		{
-			const float3 rgb = float3((L.c.x >> 16) & 0xFF, (L.c.x >> 8) & 0xFF, L.c.x & 0xFF) / 255.0;
 			const float wt = 1 - min(rgb.r, min(rgb.g, rgb.b)), vw = v * wt;
 			tw += vw; tc += vw * rgb;
 		}
@@ -182,7 +227,7 @@ float RayPS(RayVSOut i) : SV_Target
 	const float C = gCell;
 	const float a = -PI + (2 * PI) * k / rays;
 	const float dx = cos(a), dy = sin(a);
-	if (L.c.z == 3 && L.d.y > -0.9999)               // rayInShape: a cone casts only the rays inside it (plus a margin)
+	if ((L.c.z & 0xFF) == 3 && L.d.y > -0.9999)      // rayInShape: a cone casts only the rays inside it (plus a margin)
 	{
 		const float lx = dx * L.d.z - dy * L.d.w, ly = dx * L.d.w + dy * L.d.z;
 		const float margin = sin(min(1.5, 4 * 6.2831853 / max(1, rays)));

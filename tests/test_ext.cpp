@@ -669,6 +669,57 @@ int main() {
 		x.SetLightShapeCone(99, 10, 10); CHECK(std::wcsstr(x.LastError(), L"no such light") != nullptr);
 		CHECK(std::wcscmp(x.LightShape(99), L"") == 0);
 	}
+	// ---- light images: read from an Active's frames, each light playing its own copy, or following the object's image
+	{
+		Frame fr; RunHeader r; r.rhFrame = &fr; EDITDATA edi; RunObject so;
+		g_bank[501] = MockBankImage{ { "XXXX", "XXXX", "XXXX", "XXXX" }, false, 0, 0xFF00FF, RGB(255, 0, 0) };   // solid red
+		g_bank[502] = MockBankImage{ { "X..X", "X..X", "X..X", "X..X" }, false, 0, 0xFF00FF, RGB(0, 0, 255) };   // blue sides, transparent middle
+		g_bank[503] = MockBankImage{ { "....", "....", "....", "...." }, false, 0, 0xFF00FF, 0 };
+		Extension x(&r, &so, &edi);
+		RunObject holder = makeObj(0x20001, 50, 50, 4, 4, 0, 0); holder.hasRoc = true; holder.roc.image = 501; holder.ho.hoType = 2;
+		holder.anims[{ 0, 0 }] = { 501, 502, 503 };
+		x.Runtime.objects[holder.fixed] = &holder;
+		x.CreateLight(1, 200, 150, 100, 100, 0); x.CreateLight(2, 400, 150, 100, 100, 0);
+		CHECK(x.LightMaskFrame(1) == -1 && x.LightProjectionFrame(1) == -1);
+		x.SetLightProjectionAnimation(1, &holder, 0, 0, 10, 1, 0);
+		CHECK(x.LightProjectionFrame(1) == 0 && x.lx->engine.find(1)->proj != nullptr);
+		{
+			const auto& im = *x.lx->engine.find(1)->proj;
+			CHECK(im.px.size() == (size_t)lumen::kLightImageSize * lumen::kLightImageSize && im.px[0] == 0xFFFF0000u && im.uid > 0);   // red, opaque
+		}
+		auto& P = x.lx->imagePlayers[{ 1, 1 }];
+		P.start -= std::chrono::milliseconds(250); x.LumenHandle();                   // 10 frames per second: 0.25 s -> frame 2
+		CHECK(x.LightProjectionFrame(1) == 2);
+		{
+			const auto& im = *x.lx->engine.find(1)->proj;
+			CHECK((im.px[0] >> 24) == 0);                                              // image 503: transparent (its transparent colour)
+		}
+		P.start -= std::chrono::milliseconds(200); x.LumenHandle();                   // 0.45 s -> frame 4 -> loops to 1
+		CHECK(x.LightProjectionFrame(1) == 1);
+		{
+			const auto& im = *x.lx->engine.find(1)->proj;
+			const int S = lumen::kLightImageSize;
+			CHECK(im.px[0] == 0xFF0000FFu && (im.px[(size_t)(S / 2)] >> 24) == 0);    // blue at the side, transparent in the middle
+		}
+		x.SetLightMaskAnimation(2, &holder, 0, 0, 0, 1, -1);                          // random start, standing still
+		CHECK(x.LightMaskFrame(2) >= 0 && x.LightMaskFrame(2) < 3 && x.lx->engine.find(2)->mask != nullptr);
+		CHECK(x.lx->imageCache.size() == 3);                                          // each frame read once, shared
+		x.SetLightMaskAnimation(2, &holder, 7, 0, 5, 1, 0);                           // no animation 7: follows the object's image
+		CHECK(std::wcsstr(x.LastError(), L"following the object's image") != nullptr && x.lx->engine.find(2)->mask == x.lx->imageCache[501]);
+		holder.roc.image = 502; x.LumenHandle();
+		CHECK(x.lx->engine.find(2)->mask == x.lx->imageCache[502] && x.LightMaskFrame(2) == 0);
+		x.SetLightMaskImage(2, &holder, 0);                                           // a snapshot: no longer follows
+		holder.roc.image = 501; x.LumenHandle();
+		CHECK(x.lx->engine.find(2)->mask == x.lx->imageCache[502]);
+		x.SetLightMaskImage(2, &holder, 1); x.LumenHandle();                          // follows again
+		CHECK(x.lx->engine.find(2)->mask == x.lx->imageCache[501]);
+		x.RemoveLightMask(2); x.RemoveLightProjection(1); x.LumenHandle();
+		CHECK(x.LightMaskFrame(2) == -1 && x.LightProjectionFrame(1) == -1 && x.lx->imagePlayers.empty());
+		x.SetLightProjectionImage(99, &holder, 1); CHECK(std::wcsstr(x.LastError(), L"no such light") != nullptr);
+		x.SetLightMaskAnimation(1, &holder, 0, 0, 10, 1, 0); x.DeleteLight(1); x.LumenHandle();
+		CHECK(x.lx->imagePlayers.empty());                                            // players of deleted lights go
+		CHECK(std::wcsstr(x.DebugInfo(), L"light images: ") != nullptr);
+	}
 	// ---- hardware report and warnings
 	{
 		Frame fr; RunHeader r; r.rhFrame = &fr; EDITDATA edh; RunObject so;
