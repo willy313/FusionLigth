@@ -952,6 +952,20 @@ static std::array<std::uint64_t, 4> extTileBits(const LumenState& S, const Lumen
 	std::array<std::uint64_t, 4> bits{};
 	const int C = S.engine.grid().cell();
 	const std::uint8_t* rows = reinterpret_cast<const std::uint8_t*>(m) + sizeof(sMask);
+	{   // fast path: a tile whose mask bytes are all 0 (or, with the mask inverted, all 0xFF) has no solid cell
+		const int px0 = (X.gx0 + tx * kExtTile) * C - X.ox, px1 = (X.gx0 + (tx + 1) * kExtTile) * C - X.ox;
+		const int py0 = (X.gy0 + ty * kExtTile) * C - X.oy, py1 = (X.gy0 + (ty + 1) * kExtTile) * C - X.oy;
+		const int x0 = (std::max)(0, px0), x1 = (std::min)(X.w, px1);
+		if (x1 <= 0 || px0 >= X.w || py1 <= 0 || py0 >= X.h) return bits;
+		const int bx0 = x0 / 16 * 2, bytes = (std::min)(stride, (x1 + 15) / 16 * 2) - bx0;   // whole 16-bit words: right for every bit layout
+		const std::uint8_t empty = S.maskInvert ? 0xFF : 0x00;
+		bool any = false;
+		for (int my = (std::max)(0, py0); my < (std::min)(X.h, py1) && !any; ++my) {
+			const std::uint8_t* r = rows + (size_t)my * stride + bx0;
+			for (int k = 0; k < bytes; ++k) if (r[k] != empty) { any = true; break; }
+		}
+		if (!any) return bits;
+	}
 	for (int cy = 0; cy < kExtTile; ++cy)
 		for (int cx = 0; cx < kExtTile; ++cx) {
 			const int gx = X.gx0 + tx * kExtTile + cx, gy = X.gy0 + ty * kExtTile + cy;
