@@ -1053,6 +1053,7 @@ static void updateExtCasters(Extension& e, LumenState& S) {
 		reach.push_back(lumen::IRect{ (int)std::floor(L.x - L.radius), (int)std::floor(L.y - L.radius), (int)std::ceil(L.x + L.radius), (int)std::ceil(L.y + L.radius) });
 	});
 	std::vector<std::uint8_t> nearTile;
+	std::vector<int> nearList;
 	for (auto it = S.extCasters.begin(); it != S.extCasters.end();) {
 		auto& X = it->second;
 		RunObject* ro = e.Runtime.RunObjPtrFromFixed((int)it->first);
@@ -1092,26 +1093,30 @@ static void updateExtCasters(Extension& e, LumenState& S) {
 			// re-check: the tiles within some light's reach, in turn, paced to go round them once per recheckSweepSec, within
 			// the time budget shared by all such objects
 			const int total = X.tilesX * X.tilesY, span = kExtTile * C;
-			nearTile.assign((size_t)total, 0);
-			int nearCount = 0;
+			// The tiles in reach are listed (sorted), and the re-check walks that list: walking every tile of the map and
+			// skipping the far ones took the whole time budget on a big map (10240 x 6000 is 60,000 tiles), not the reading.
+			nearTile.assign((size_t)total, 0); nearList.clear();
 			for (const lumen::IRect& q : reach) {
 				const int tx0 = (std::max)(0, (int)std::floor((double)(q.l - X.gx0 * C) / span)), tx1 = (std::min)(X.tilesX, (int)std::ceil((double)(q.r - X.gx0 * C) / span));
 				const int ty0 = (std::max)(0, (int)std::floor((double)(q.t - X.gy0 * C) / span)), ty1 = (std::min)(X.tilesY, (int)std::ceil((double)(q.b - X.gy0 * C) / span));
 				for (int ty = ty0; ty < ty1; ++ty)
 					for (int tx = tx0; tx < tx1; ++tx) {
-						std::uint8_t& n = nearTile[(size_t)ty * X.tilesX + tx];
-						if (!n) { n = 1; ++nearCount; }
+						const int t = ty * X.tilesX + tx;
+						if (!nearTile[(size_t)t]) { nearTile[(size_t)t] = 1; nearList.push_back(t); }
 					}
 			}
+			std::sort(nearList.begin(), nearList.end());
+			const int nearCount = (int)nearList.size();
 			X.nearTiles = nearCount;
 			if (nearCount > 0) {
 				const double per = S.recheckSweepSec > 0 && dt > 0 ? (std::min)(1.0, dt / S.recheckSweepSec) : 1.0;
 				X.quota = (std::min)((double)nearCount, X.quota + nearCount * per);
 			}
-			for (int n = 0; n < total && X.quota >= 1; ++n) {
-				if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() >= S.extRecheckMs) break;
-				const int t = X.cursor; X.cursor = (X.cursor + 1) % total;
-				if (!nearTile[(size_t)t]) continue;
+			std::size_t k = (std::size_t)(std::lower_bound(nearList.begin(), nearList.end(), X.cursor) - nearList.begin());
+			for (int n = 0; n < nearCount && X.quota >= 1; ++n, ++k) {
+				if (n > 0 && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() >= S.extRecheckMs) break;
+				if (k >= nearList.size()) k = 0;
+				const int t = nearList[k]; X.cursor = (t + 1) % total;
 				X.quota -= 1;
 				const int tx = t % X.tilesX, ty = t / X.tilesX;
 				const auto bits = extTileBits(S, X, m, stride, tx, ty);
