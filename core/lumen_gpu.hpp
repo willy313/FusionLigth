@@ -13,7 +13,59 @@
 
 namespace lumen {
 
-constexpr int kGpuMaxLights = 1024;  // lights per frame the shader takes (constant buffer: 48 bytes each, 64 KB at most)
+constexpr int kGpuMaxLights = 1024;  // lights per frame the shader takes (constant buffer: 64 bytes each, 64 KB at most)
+
+// Light shapes. The shape is the area the light covers; shadows are always cast from the light's centre.
+enum LightShape { SHAPE_CIRCLE = 0, SHAPE_ELLIPSE = 1, SHAPE_RECTANGLE = 2, SHAPE_CONE = 3 };
+struct ShapeParams {
+	int shape = SHAPE_CIRCLE;
+	float radius = 1;           // reach: circle radius, cone length, the farthest point of an ellipse or rectangle
+	float p0 = 0, p1 = 0;       // ellipse / rectangle: X and Y radius; cone: sin and cos of half its width
+	float cosR = 1, sinR = 0;   // rotation (Fusion: degrees counter-clockwise from the right, screen y down)
+	float softness = 0;         // pixels over which the light fades out at its outline (0 = a hard outline)
+	float falloff = 2;          // fade from the centre: exponent of (1 - t)
+};
+inline ShapeParams makeShapeParams(int shape, float radius, float sx, float sy, float rotationDeg, float softness, float falloff) {
+	const float kPi = 3.14159265358979f;
+	ShapeParams p; p.shape = shape; p.radius = radius; p.softness = softness; p.falloff = falloff;
+	const float a = rotationDeg * kPi / 180.0f;
+	p.cosR = std::cos(a); p.sinR = std::sin(a);
+	if (shape == SHAPE_CONE) { const float half = (std::min)(180.0f, (std::max)(0.5f, sx * 0.5f)) * kPi / 180.0f; p.p0 = std::sin(half); p.p1 = std::cos(half); }
+	else { p.p0 = (std::max)(1.0f, sx); p.p1 = (std::max)(1.0f, sy); }
+	return p;
+}
+// How much of the light reaches offset (dx, dy) from its centre (dist = its length), before brightness and shadows:
+// the fade from the centre, times the fade at the outline. 0 outside the shape. The shader (LightShape in
+// shaders/lumen_gpu.hlsl) is this function line for line.
+inline float lightShapeFactor(const ShapeParams& p, float dx, float dy, float dist) {
+	const float lx = dx * p.cosR - dy * p.sinR, ly = dx * p.sinR + dy * p.cosR;   // along / across the light's direction
+	float t, edge;
+	if (p.shape == SHAPE_ELLIPSE) {
+		const float ex = lx / p.p0, ey = ly / p.p1;
+		t = std::sqrt(ex * ex + ey * ey); edge = (1 - t) * (std::min)(p.p0, p.p1);
+	} else if (p.shape == SHAPE_RECTANGLE) {
+		t = (std::max)(std::fabs(lx) / p.p0, std::fabs(ly) / p.p1); edge = (std::min)(p.p0 - std::fabs(lx), p.p1 - std::fabs(ly));
+	} else {
+		t = dist / p.radius; edge = p.radius - dist;
+		if (p.shape == SHAPE_CONE && p.p1 > -0.9999f) {   // a cone of less than 360 degrees
+			const float side = p.p0 * lx - p.p1 * std::fabs(ly);   // distance to the nearer side (negative = outside)
+			if (side < 0 && dist > 0.001f) return 0;
+			edge = (std::min)(edge, side);
+		}
+	}
+	if (t >= 1) return 0;
+	const float u = 1 - t;
+	const float fade = p.falloff == 1 ? u : p.falloff == 2 ? u * u : std::pow(u, p.falloff);
+	const float soft = p.softness > 0 ? (std::min)(1.0f, (std::max)(0.0f, edge / p.softness)) : 1.0f;
+	return fade * soft;
+}
+// Rays that can matter for a cone: within its width plus a margin of a few rays (the rest are not cast).
+inline bool rayInShape(const ShapeParams& p, float rdx, float rdy, int rays) {
+	if (p.shape != SHAPE_CONE || p.p1 <= -0.9999f) return true;
+	const float lx = rdx * p.cosR - rdy * p.sinR, ly = rdx * p.sinR + rdy * p.cosR;
+	const float margin = std::sin((std::min)(1.5f, 4 * 6.2831853f / (float)(std::max)(1, rays)));
+	return p.p0 * lx - p.p1 * std::fabs(ly) >= -margin;
+}
 constexpr int kGpuMaxRays = 4096;    // rays per light at most (row width of the hits texture); the setting caps it lower
 
 struct GpuLight {
@@ -24,6 +76,7 @@ struct GpuLight {
 	int rays = 0;                        // 0 = nothing can block this light
 	const float* hits = nullptr;         // distance to the first blocking cell for each ray (rays values)
 	std::uint64_t hitsVersion = 0;       // changes whenever hits change, so the renderer uploads only changed rows
+	ShapeParams sp;                      // shape, rotation, outline softness (radius and falloff duplicate the fields above)
 };
 
 struct GpuFrame {
@@ -131,6 +184,7 @@ inline float gpuReferenceRay(const GpuFrame& f, const GpuLight& L, int k) {
 	const float C = f.cell;
 	const float a = -kPi + (2 * kPi) * k / L.rays;
 	const float dx = std::cos(a), dy = std::sin(a);
+	if (!rayInShape(L.sp, dx, dy, L.rays)) return kGpuNoHit;   // outside a cone: not cast
 	const float maxDist = L.radius + C + L.edge;
 	auto solidAt = [&](int x, int y) {
 		const int mx = x - f.maskX, my = y - f.maskY;
@@ -168,6 +222,8 @@ inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const Gp
 		const GpuLight& L = f.lights[tiles ? tiles->indices[first + q] : q];
 		const float dx = wx - L.x, dy = wy - L.y, dist = std::sqrt(dx * dx + dy * dy);
 		if (dist >= L.radius) continue;
+		const float shape = lightShapeFactor(L.sp, dx, dy, dist);
+		if (shape <= 0) continue;                       // outside the light's shape (a cone's sides, an ellipse's rim)
 		float vis = 1;
 		if (L.rays > 0) {
 			const float fpos = (std::atan2(dy, dx) + kPi) * L.rays / (2 * kPi);
@@ -189,8 +245,6 @@ inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const Gp
 				vis = v0 + (v1 - v0) * fr;
 			}
 		}
-		const float u = 1 - dist / L.radius;
-		const float shape = L.falloff == 1 ? u : L.falloff == 2 ? u * u : std::pow(u, L.falloff);
 		const float v = (std::min)(1.0f, (std::max)(0.0f, L.brightness * shape * vis));
 		lit += v;
 		if (f.tint && (L.color & 0xFFFFFF) != 0xFFFFFF) {

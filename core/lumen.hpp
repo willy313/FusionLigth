@@ -30,6 +30,10 @@ struct Light {
 	bool enabled = true;
 	float edge = 2;              // edge lighting: how many pixels deep the light reaches into what blocks it (0 = none)
 	uint32_t color = 0xFFFFFF;   // 0xRRGGBB; white = plain light, anything else tints what it lights (see Engine::render)
+	int shape = SHAPE_CIRCLE;    // LightShape; radius above is the reach (see Engine::setShape)
+	float sx = 0, sy = 0;        // ellipse / rectangle: X and Y radius; cone: sx = width in degrees
+	float rotation = 0;          // degrees, counter-clockwise from the right (Fusion's angles)
+	float softness = 0;          // pixels over which the light fades out at its outline
 	// Optional attachment to a Fusion object (Fixed value, 0 = none).
 	long attachedObj = 0;
 	float offX = 0, offY = 0;
@@ -134,6 +138,10 @@ public:
 	bool setEnabled(int id, bool on);
 	bool setColor(int id, uint32_t rgb);
 	bool setEdge(int id, float px);
+	// Shapes: circle (a = radius), ellipse / rectangle (a, b = X and Y radius), cone (a = reach, b = width in degrees).
+	bool setShape(int id, int shape, float a, float b = 0);
+	bool setRotation(int id, float degrees);
+	bool setSoftness(int id, float px);
 	bool setLayer(int id, int layer);
 	bool attach(int id, long obj, float offX, float offY, bool deleteWithObject);
 	bool detach(int id);
@@ -208,6 +216,7 @@ private:
 		int gx0 = 0, gy0 = 0, w = 0, h = 0;
 		std::vector<uint8_t> data;
 		float x = 0, y = 0, radius = 0, brightness = 0, falloff = 0, edge = 0;
+		int shape = 0; float sx = 0, sy = 0, rotation = 0, softness = 0;
 		std::vector<float> hits;                 // ray hit distances (GPU mode reads them)
 		int rays = 0;
 		std::uint64_t hitsVersion = 0;
@@ -224,6 +233,11 @@ private:
 	void computeLight(const Light& L, Cache& c, const IRect& region, bool pixels = true, bool castRays = true);
 	float castRay(const uint16_t* a, const uint16_t* b, float ox, float oy, float dx, float dy, float maxDist) const;
 	static bool sameShape(const Light& a, const Light& b);
+	static bool cacheMatches(const Cache& c, const Light& L) {
+		return c.valid && c.x == L.x && c.y == L.y && c.radius == L.radius && c.brightness == L.brightness && c.falloff == L.falloff &&
+			c.edge == L.edge && c.layer == L.layer && c.shape == L.shape && c.sx == L.sx && c.sy == L.sy && c.rotation == L.rotation &&
+			c.softness == L.softness;
+	}
 
 	Settings s_;
 	ObstacleGrid grid_;

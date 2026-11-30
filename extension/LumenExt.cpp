@@ -1532,6 +1532,12 @@ void Extension::SetLightShadowLayer(int p0, int p1) { if (!lx->engine.setLayer(p
 void Extension::SetDefaultLightColor(int p0, int p1, int p2) { lx->defaultColor = rgbFrom(p0, p1, p2); }
 void Extension::SetDefaultFalloff(float p0) { lx->defaultFalloff = (std::max)(0.1f, p0); }
 void Extension::SetDefaultEdge(float p0) { lx->defaultEdge = (std::max)(0.0f, (std::min)(64.0f, p0)); }
+void Extension::SetLightShapeCircle(int p0, float p1) { if (!lx->engine.setShape(p0, lumen::SHAPE_CIRCLE, p1)) fail(*lx, "Circle: no such light", p0); }
+void Extension::SetLightShapeEllipse(int p0, float p1, float p2) { if (!lx->engine.setShape(p0, lumen::SHAPE_ELLIPSE, p1, p2)) fail(*lx, "Ellipse: no such light", p0); }
+void Extension::SetLightShapeRectangle(int p0, float p1, float p2) { if (!lx->engine.setShape(p0, lumen::SHAPE_RECTANGLE, p1, p2)) fail(*lx, "Rectangle: no such light", p0); }
+void Extension::SetLightShapeCone(int p0, float p1, float p2) { if (!lx->engine.setShape(p0, lumen::SHAPE_CONE, p1, p2)) fail(*lx, "Cone: no such light", p0); }
+void Extension::SetLightRotation(int p0, float p1) { if (!lx->engine.setRotation(p0, p1)) fail(*lx, "Rotation: no such light", p0); }
+void Extension::SetLightSoftness(int p0, float p1) { if (!lx->engine.setSoftness(p0, p1)) fail(*lx, "Softness: no such light", p0); }
 void Extension::SetLightEdge(int p0, float p1) { if (!lx->engine.setEdge(p0, p1)) fail(*lx, "Edge lighting: no such light", p0); }
 
 void Extension::SetFrameSkipping(int p0) { lx->frameSkipMax = (std::max)(0, (std::min)(10, p0)); if (lx->skipLeft > lx->frameSkipMax) lx->skipLeft = lx->frameSkipMax; }
@@ -1592,6 +1598,22 @@ bool Extension::LightExists(int p0) { return lx->engine.find(p0) != nullptr; }
 int Extension::LightCount() { return (int)lx->engine.lightCount(); }
 // Lights whose circle reaches the window (with the lightmap's small margin), as of the last update.
 int Extension::LightsOnScreen() { return lx->engine.stats().lightsVisible; }
+const TCHAR* Extension::LightShape(int p0) {
+	static const char* names[] = { "circle", "ellipse", "rectangle", "cone" };
+	auto* l = lx->engine.find(p0);
+	return text(*lx, l && l->shape >= 0 && l->shape <= 3 ? names[l->shape] : "");
+}
+float Extension::LightRotation(int p0) { auto* l = lx->engine.find(p0); return l ? l->rotation : 0.0f; }
+float Extension::LightRadiusX(int p0) {
+	auto* l = lx->engine.find(p0);
+	return !l ? 0.0f : (l->shape == lumen::SHAPE_ELLIPSE || l->shape == lumen::SHAPE_RECTANGLE) ? l->sx : l->radius;
+}
+float Extension::LightRadiusY(int p0) {
+	auto* l = lx->engine.find(p0);
+	return !l ? 0.0f : (l->shape == lumen::SHAPE_ELLIPSE || l->shape == lumen::SHAPE_RECTANGLE) ? l->sy : l->radius;
+}
+float Extension::LightConeWidth(int p0) { auto* l = lx->engine.find(p0); return l && l->shape == lumen::SHAPE_CONE ? l->sx : 0.0f; }
+float Extension::LightSoftness(int p0) { auto* l = lx->engine.find(p0); return l ? l->softness : 0.0f; }
 int Extension::LastLightID() { return lx->lastLightId; }
 float Extension::LightX(int p0) { auto* l = lx->engine.find(p0); return l ? l->x : 0.0f; }
 float Extension::LightY(int p0) { auto* l = lx->engine.find(p0); return l ? l->y : 0.0f; }

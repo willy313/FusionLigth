@@ -44,7 +44,7 @@ ACTIONS = [
  Act("SetLightBrightness", "Set light brightness", "Set brightness of light %0 to %1 (0 to 100)", [(I, "Light ID"), (F, "Brightness (0 to 100)")], "Lights"),
  Act("SetLightFalloff", "Set light fade from center (falloff)", "Set fade from center of light %0 to %1 (1 = even, 2 = smooth, higher = tighter core)",
      [(I, "Light ID"), (F, "Falloff (1 = even, 2 = smooth, higher = tighter core)")], "Lights"),
- Act("SetLightEnabled", "Turn light on or off", "Turn light %0 on or off: %1 (1 = on, 0 = off)", [(I, "Light ID"), (I, "On (1) or off (0)")], "Lights"),
+ Act("SetLightEnabled", "Enable / disable light", "Turn light %0 on or off: %1 (1 = on, 0 = off)", [(I, "Light ID"), (I, "On (1) or off (0)")], "Lights"),
  Act("CreateLightOnObject", "Create and attach light at object",
      "Create light %0 on %1 and attach it (radius %2, brightness %3, Lumen layer %4, offset X=%5, Y=%6)",
      [(I, "Light ID (-1 = pick one automatically)"), (O, "Object to attach the light to"), (F, "Radius in pixels"),
@@ -103,9 +103,9 @@ ACTIONS = [
      [(I, "Red (0 to 255)"), (I, "Green (0 to 255)"), (I, "Blue (0 to 255)")], "Lights"),
  Act("SetDefaultFalloff", "Set default fade from center", "Set default fade from center of new lights to %0 (1 = even, 2 = smooth, higher = tighter core)",
      [(F, "Fade from center (1 = even, 2 = smooth, higher = tighter core)")], "Lights"),
- Act("SetDefaultEdge", "Set default edge lighting", "Set default edge lighting of new lights to %0 pixels",
-     [(F, "Edge lighting in pixels (0 = none)")], "Lights"),
- Act("SetLightEdge", "Set light edge lighting", "Set edge lighting of light %0 to %1 pixels", [(I, "Light ID"), (F, "Edge lighting in pixels (0 = none)")], "Lights"),
+ Act("SetDefaultEdge", "Set default depth into walls", "Set default depth into walls of new lights to %0 pixels",
+     [(F, "How many pixels deep a light reaches into walls (0 = none)")], "Lights"),
+ Act("SetLightEdge", "Set light depth into walls", "Set depth into walls of light %0 to %1 pixels", [(I, "Light ID"), (F, "How many pixels deep a light reaches into walls (0 = none)")], "Lights"),
  Act("SetObjectShadowLayer", "Set Lumen layer of active object", "Set Lumen layer of %0 to %1 (it casts shadows from now on)",
      [(O, "Object"), (I, "Lumen layer")], "Shadows"),
  Act("SetColoredLights", "Set colored lights on/off", "Set colored lights %0 (1 = on, 0 = off: lights are white, which is faster)",
@@ -125,9 +125,23 @@ ACTIONS = [
      [(I, "Most rays per light (32 to 4096)")], "Performance"),
  Act("DebugGpuRays", "Debug: GPU ray casting", "Debug: graphics card casts the shadow rays %0 (1 = yes, default; 0 = the processor casts them)",
      [(I, "On (1) or off (0)")], "Light debug"),
+ Act("SetLightShapeCircle", "Circle", "Set light %0 to a circle of radius %1", [(I, "Light ID"), (F, "Radius in pixels")], "Lights"),
+ Act("SetLightShapeEllipse", "Ellipse", "Set light %0 to an ellipse of X radius %1, Y radius %2",
+     [(I, "Light ID"), (F, "X radius in pixels"), (F, "Y radius in pixels")], "Lights"),
+ Act("SetLightShapeRectangle", "Rectangle", "Set light %0 to a rectangle of X radius %1, Y radius %2 (half its width and height)",
+     [(I, "Light ID"), (F, "X radius in pixels (half the width)"), (F, "Y radius in pixels (half the height)")], "Lights"),
+ Act("SetLightShapeCone", "Cone", "Set light %0 to a cone reaching %1 pixels, %2 degrees wide",
+     [(I, "Light ID"), (F, "Reach in pixels"), (F, "Width in degrees (1 to 360)")], "Lights"),
+ Act("SetLightRotation", "Set light rotation", "Set rotation of light %0 to %1 degrees (0 = right, counter-clockwise)",
+     [(I, "Light ID"), (F, "Rotation in degrees (0 = right, 90 = up)")], "Lights"),
+ Act("SetLightSoftness", "Set light softness", "Set softness of light %0 to %1 pixels (fades its outline: cone sides, rectangle corners; 0 = hard)",
+     [(I, "Light ID"), (F, "Softness in pixels (0 = hard outline)")], "Lights"),
 ]
 
-RETIRED_ACTIONS = {"RetiredTextureTiles", "RetiredTextureFormat"}   # never in the menu (see ACTIONS)
+# Not in the menu: the retired ones, and "Set light radius" (replaced by Set light shape and size > Circle; still works in
+# existing events).
+RETIRED_ACTIONS = {"RetiredTextureTiles", "RetiredTextureFormat", "SetLightRadius"}
+HEADER_ID_FN = "RetiredTextureTiles"   # menu category lines like "(Brightness and color)": greyed items, using a do-nothing action
 
 # The action menu, in the order it appears in Fusion. Names are action functions; "---" is a separator line, which
 # keeps Lumen's actions apart from Fusion's own entries above and below them.
@@ -137,9 +151,16 @@ ACTION_MENU = [
  ("Lights", [
    ("Create lights", ["CreateLight", "CreateLightOnObject"]),
    ("Delete lights", ["DeleteLight", "DeleteAllLights"]),
-   ("Update light", ["SetLightPosition", "SetLightBrightness", "SetLightRadius", "SetLightColor", "SetLightFalloff", "SetLightEdge"]),
-   ("Light settings", ["SetDefaultLightColor", "SetDefaultFalloff", "SetDefaultEdge", "SetLightShadowLayer", "SetLightEnabled",
-                       "AttachLightToObject", "DetachLight"]),
+   ("Update light", [
+     "---", "(Shape and position)",
+     ("Set light shape and size", ["SetLightShapeCircle", "SetLightShapeEllipse", "SetLightShapeRectangle", "SetLightShapeCone"]),
+     "SetLightPosition", "SetLightRotation",
+     "---", "(Brightness and color)",
+     "SetLightBrightness", "SetLightColor", "SetLightFalloff", "SetLightSoftness", "SetLightEnabled",
+     "---", "(Walls and shadows)",
+     "SetLightEdge", "SetLightShadowLayer",
+   ]),
+   ("Light settings", ["SetDefaultLightColor", "SetDefaultFalloff", "SetDefaultEdge", "AttachLightToObject", "DetachLight"]),
  ]),
  ("Shadows", [
    ("Set shadow casting", [
@@ -173,10 +194,17 @@ EXPRESSIONS = [
  Exp("LightColor", "Light color (Fusion color value)", "LightColor(", I, [(I, "Light ID")], "Lights"),
  Exp("RenderMethod", "Render method", "RenderMethod$(", T, [], "Performance"),
  Exp("LightsOnScreen", "Number of lights on screen", "NumberOfLightsOnScreen(", I, [], "Lights"),
+ Exp("LightShape", "Light shape (circle, ellipse, rectangle, cone)", "LightShape$(", T, [(I, "Light ID")], "Lights"),
+ Exp("LightRotation", "Light rotation (degrees)", "LightRotation(", F, [(I, "Light ID")], "Lights"),
+ Exp("LightRadiusX", "Light X radius", "LightRadiusX(", F, [(I, "Light ID")], "Lights"),
+ Exp("LightRadiusY", "Light Y radius", "LightRadiusY(", F, [(I, "Light ID")], "Lights"),
+ Exp("LightConeWidth", "Light cone width (degrees)", "LightConeWidth(", F, [(I, "Light ID")], "Lights"),
+ Exp("LightSoftness", "Light softness (pixels)", "LightSoftness(", F, [(I, "Light ID")], "Lights"),
 ]
 
 # Menu position of expressions added later (IDs stay at the end of the list): name -> shown right after this one.
-EXPRESSION_AFTER = {"LightsOnScreen": "LightCount"}
+EXPRESSION_AFTER = {"LightsOnScreen": "LightCount", "LightShape": "LightRadius", "LightRadiusX": "LightShape", "LightRadiusY": "LightRadiusX",
+                    "LightConeWidth": "LightRadiusY", "LightRotation": "LightConeWidth", "LightSoftness": "LightRotation"}
 
 # Editor properties: (kind, title, info, default, extra). Kinds: heading (Fusion's "Group" property: the blue section title
 # other extensions show; "Folder" would make collapsible sections, "Text" a plain row) / checkbox / slider or spin (extra = (min, max)) / color / combo (extra = items; default = an
@@ -191,8 +219,8 @@ PROPERTIES = [
  ("combo", "Light fade from center", "How a light fades from its centre to its edge. 1 = evenly, like a wide flat light; 2 = smooth natural glow; "
   "higher = a bright core that drops off quickly, like a candle or a spotlight",
   "2 (smooth)", ["1 (even)", "1.5", "2 (smooth)", "3 (tight)", "4 (very tight)"]),
- ("slider", "Edge lighting (px)", "How many pixels deep a light reaches into the backdrops and objects that block it, so their side facing "
-  "the light looks lit. 0 = the shadow starts right at their edge. Works in steps of the lightmap pixel size (2 px by default)", 2, (0, 32)),
+ ("slider", "Light depth into walls (px)", "How many pixels deep a light reaches into the walls (backdrops and objects) that block it, so their "
+  "side facing the light looks lit. 0 = the shadow starts right at their edge. Works in steps of the lightmap pixel size (2 px by default)", 2, (0, 32)),
  ("heading", "Shadows", "What casts shadows", None, None),
  ("checkbox", "Backdrops cast shadows", "Backdrops whose obstacle type is Obstacle or Platform block light", True, None),
  ("combo", "Shadow shape", "How objects cast shadows: the exact shape of their image, or their rectangle (slightly faster)",
@@ -297,6 +325,8 @@ def action_menu():
         for e in entries:
             if e == "---":
                 out.append("---")
+            elif isinstance(e, str) and e.startswith("("):
+                out.append([ids[HEADER_ID_FN], e, True])          # greyed: a heading, cannot be chosen
             elif isinstance(e, tuple):
                 out.append([e[0]] + build(e[1]))
             else:
@@ -310,7 +340,8 @@ def menu_ids(menu_list):
     ids = []
     for e in menu_list:
         if isinstance(e, list) and e and isinstance(e[0], int):
-            ids.append(e[0])
+            if not (len(e) > 2 and e[2] is True):        # greyed headings are not actions
+                ids.append(e[0])
         elif isinstance(e, list) and e and isinstance(e[0], str):
             ids += menu_ids(e[1:])
     return ids
@@ -494,7 +525,7 @@ def ctor_inc():
           "          (int)edPtr->Props.GetPropertyNum(std::string_view(\"Ambient color\")),",
           "          (int)edPtr->Props.GetPropertyNum(std::string_view(\"Light color\")),",
           "          std::wstring(edPtr->Props.GetPropertyStr(std::string_view(\"Light fade from center\"))),",
-          "          edPtr->Props.GetPropertyNum(std::string_view(\"Edge lighting (px)\")),",
+          "          edPtr->Props.GetPropertyNum(std::string_view(\"Light depth into walls (px)\")),",
           "          edPtr->Props.IsPropChecked(std::string_view(\"Backdrops cast shadows\")),",
           "          std::wstring(edPtr->Props.GetPropertyStr(std::string_view(\"Shadow shape\"))),",
           "          edPtr->Props.GetPropertyNum(std::string_view(\"Lightmap pixel size\")),",
@@ -521,6 +552,9 @@ def docs_md():
     def walk(entries, path):
         for e in entries:
             if e == "---":
+                continue
+            if isinstance(e, str) and e.startswith("("):
+                out.append("- *%s*" % e.strip("()"))
                 continue
             if isinstance(e, tuple):
                 out.append("")

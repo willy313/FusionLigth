@@ -40,16 +40,35 @@ In the order of the action menu.
 - **Delete all lights**: Delete all lights
 
 #### Lights > Update light
+- *Shape and position*
+
+##### Lights > Update light > Set light shape and size
+- **Circle**: Set light <Light ID> to a circle of radius <Radius in pixels>
+  - Integer: Light ID
+  - Float: Radius in pixels
+- **Ellipse**: Set light <Light ID> to an ellipse of X radius <X radius in pixels>, Y radius <Y radius in pixels>
+  - Integer: Light ID
+  - Float: X radius in pixels
+  - Float: Y radius in pixels
+- **Rectangle**: Set light <Light ID> to a rectangle of X radius <X radius in pixels>, Y radius <Y radius in pixels> (half its width and height)
+  - Integer: Light ID
+  - Float: X radius in pixels (half the width)
+  - Float: Y radius in pixels (half the height)
+- **Cone**: Set light <Light ID> to a cone reaching <Reach in pixels> pixels, <Width in degrees> degrees wide
+  - Integer: Light ID
+  - Float: Reach in pixels
+  - Float: Width in degrees (1 to 360)
 - **Set light position**: Set position of light <Light ID> to X=<X position>, Y=<Y position>
   - Integer: Light ID
   - Float: X position
   - Float: Y position
+- **Set light rotation**: Set rotation of light <Light ID> to <Rotation in degrees> degrees (0 = right, counter-clockwise)
+  - Integer: Light ID
+  - Float: Rotation in degrees (0 = right, 90 = up)
+- *Brightness and color*
 - **Set light brightness**: Set brightness of light <Light ID> to <Brightness> (0 to 100)
   - Integer: Light ID
   - Float: Brightness (0 to 100)
-- **Set light radius**: Set radius of light <Light ID> to <Radius in pixels> pixels
-  - Integer: Light ID
-  - Float: Radius in pixels
 - **Set light color**: Set color of light <Light ID> to R=<Red>, G=<Green>, B=<Blue> (white = no tint)
   - Integer: Light ID
   - Integer: Red (0 to 255)
@@ -58,9 +77,19 @@ In the order of the action menu.
 - **Set light fade from center (falloff)**: Set fade from center of light <Light ID> to <Falloff> (1 = even, 2 = smooth, higher = tighter core)
   - Integer: Light ID
   - Float: Falloff (1 = even, 2 = smooth, higher = tighter core)
-- **Set light edge lighting**: Set edge lighting of light <Light ID> to <Edge lighting in pixels> pixels
+- **Set light softness**: Set softness of light <Light ID> to <Softness in pixels> pixels (fades its outline: cone sides, rectangle corners; 0 = hard)
   - Integer: Light ID
-  - Float: Edge lighting in pixels (0 = none)
+  - Float: Softness in pixels (0 = hard outline)
+- **Enable / disable light**: Turn light <Light ID> on or off: <On> (1 = on, 0 = off)
+  - Integer: Light ID
+  - Integer: On (1) or off (0)
+- *Walls and shadows*
+- **Set light depth into walls**: Set depth into walls of light <Light ID> to <How many pixels deep a light reaches into walls> pixels
+  - Integer: Light ID
+  - Float: How many pixels deep a light reaches into walls (0 = none)
+- **Set light Lumen layer**: Set Lumen layer of light <Light ID> to <Lumen layer>
+  - Integer: Light ID
+  - Integer: Lumen layer
 
 #### Lights > Light settings
 - **Set default light color**: Set default color of new lights to R=<Red>, G=<Green>, B=<Blue> (white = no tint)
@@ -69,14 +98,8 @@ In the order of the action menu.
   - Integer: Blue (0 to 255)
 - **Set default fade from center**: Set default fade from center of new lights to <Fade from center> (1 = even, 2 = smooth, higher = tighter core)
   - Float: Fade from center (1 = even, 2 = smooth, higher = tighter core)
-- **Set default edge lighting**: Set default edge lighting of new lights to <Edge lighting in pixels> pixels
-  - Float: Edge lighting in pixels (0 = none)
-- **Set light Lumen layer**: Set Lumen layer of light <Light ID> to <Lumen layer>
-  - Integer: Light ID
-  - Integer: Lumen layer
-- **Turn light on or off**: Turn light <Light ID> on or off: <On> (1 = on, 0 = off)
-  - Integer: Light ID
-  - Integer: On (1) or off (0)
+- **Set default depth into walls**: Set default depth into walls of new lights to <How many pixels deep a light reaches into walls> pixels
+  - Float: How many pixels deep a light reaches into walls (0 = none)
 - **Attach light to object**: Attach light <Light ID> to <Object to follow> (offset X=<Offset X>, Y=<Offset Y>)
   - Integer: Light ID
   - Object: Object to follow
@@ -190,6 +213,12 @@ In the order of the action menu.
 - **Light color (Fusion color value)**: `LightColor(Light ID)` returns Integer
 - **Render method**: `RenderMethod$()` returns Text
 - **Number of lights on screen**: `NumberOfLightsOnScreen()` returns Integer
+- **Light shape (circle, ellipse, rectangle, cone)**: `LightShape$(Light ID)` returns Text
+- **Light rotation (degrees)**: `LightRotation(Light ID)` returns Float
+- **Light X radius**: `LightRadiusX(Light ID)` returns Float
+- **Light Y radius**: `LightRadiusY(Light ID)` returns Float
+- **Light cone width (degrees)**: `LightConeWidth(Light ID)` returns Float
+- **Light softness (pixels)**: `LightSoftness(Light ID)` returns Float
 
 ## Editor properties
 
@@ -199,7 +228,7 @@ In the order of the action menu.
 - **Default light** (heading): What new lights start with. Each light can be changed afterwards (Lights > Update light)
   - **Light color** (colour): Colour new lights tint what they light. White = no tint (plain light) (default: 16777215)
   - **Light fade from center** (list: 1 (even), 1.5, 2 (smooth), 3 (tight), 4 (very tight)): How a light fades from its centre to its edge. 1 = evenly, like a wide flat light; 2 = smooth natural glow; higher = a bright core that drops off quickly, like a candle or a spotlight (default: 2 (smooth))
-  - **Edge lighting (px)** (slider 0 to 32): How many pixels deep a light reaches into the backdrops and objects that block it, so their side facing the light looks lit. 0 = the shadow starts right at their edge. Works in steps of the lightmap pixel size (2 px by default) (default: 2)
+  - **Light depth into walls (px)** (slider 0 to 32): How many pixels deep a light reaches into the walls (backdrops and objects) that block it, so their side facing the light looks lit. 0 = the shadow starts right at their edge. Works in steps of the lightmap pixel size (2 px by default) (default: 2)
 - **Shadows** (heading): What casts shadows
   - **Backdrops cast shadows** (checkbox): Backdrops whose obstacle type is Obstacle or Platform block light (default: True)
   - **Shadow shape** (list: Follow image transparency, Bounding box): How objects cast shadows: the exact shape of their image, or their rectangle (slightly faster) (default: Follow image transparency)

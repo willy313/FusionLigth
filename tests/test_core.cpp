@@ -644,7 +644,7 @@ static void test_gpu_tiles_edges() {
 	std::vector<float> hits(64, 1e9f);
 	for (int k = 0; k < 40; ++k) {
 		GpuLight L; L.id = k; L.x = -100.0f + (k * 37) % 400; L.y = -60.0f + (k * 53) % 250; L.radius = 10.0f + (k * 7) % 60;
-		L.rays = 0; f.lights.push_back(L);
+		L.rays = 0; L.sp = makeShapeParams(SHAPE_CIRCLE, L.radius, 0, 0, 0, 0, L.falloff); f.lights.push_back(L);
 	}
 	GpuTiles t; gpuBuildTiles(f, t);
 	int diff = 0;
@@ -719,6 +719,71 @@ static void test_gpu_rays() {
 	gpu.setGpuRays(false); gpu.render(V);
 	GpuFrame fg4; gpu.gpuFrame(fg4);
 	CHECK(!fg4.raysOnGpu && fg4.lights[0].hits != nullptr && gpu.stats().raysCast > 0);   // back to processor rays
+}
+
+// Light shapes: cone, ellipse, rectangle, rotation, outline softness, on the processor and in the shader's C++ copy.
+static void test_light_shapes() {
+	const View W{ 0, 0, 400, 400 };
+	auto lit = [&](Engine& e, float x, float y) { return e.darknessAtWorld(x, y) < 250; };
+	{   // cone facing right, 60 degrees wide
+		Engine e(400, 400, S(2)); Light L = mk(1, 200, 200, 150); e.setLight(L);
+		CHECK(e.setShape(1, SHAPE_CONE, 150, 60)); e.render(W);
+		CHECK(lit(e, 300, 200) && lit(e, 300, 225));             // ahead, and 14 degrees off
+		CHECK(!lit(e, 100, 200) && !lit(e, 200, 300) && !lit(e, 300, 270));   // behind, below, 35 degrees off
+		CHECK(e.setRotation(1, 90)); e.render(W);                 // facing up (screen y goes down)
+		CHECK(lit(e, 200, 100) && !lit(e, 300, 200) && !lit(e, 200, 300));
+		CHECK(e.find(1)->radius == 150 && e.find(1)->sx == 60 && e.find(1)->rotation == 90);
+		e.setRotation(1, -90); CHECK(e.find(1)->rotation == 270);
+	}
+	{   // ellipse 150 x 50, then turned 90 degrees
+		Engine e(400, 400, S(2)); e.setLight(mk(1, 200, 200, 10));
+		e.setShape(1, SHAPE_ELLIPSE, 150, 50); e.render(W);
+		CHECK(e.find(1)->radius == 150 && lit(e, 300, 200) && lit(e, 200, 232) && !lit(e, 200, 260) && !lit(e, 290, 240));
+		e.setRotation(1, 90); e.render(W);
+		CHECK(lit(e, 200, 300) && !lit(e, 300, 200));
+		e.setRadius(1, 75); CHECK(e.find(1)->sx == 75 && e.find(1)->sy == 25);   // keeps its proportions
+	}
+	{   // rectangle 100 x 40: its corners are lit, beyond its sides not
+		Engine e(400, 400, S(2)); e.setLight(mk(1, 200, 200, 10));
+		e.setShape(1, SHAPE_RECTANGLE, 100, 40); e.render(W);
+		CHECK(lit(e, 270, 225) && !lit(e, 200, 250) && !lit(e, 310, 200));
+		CHECK(std::fabs(e.find(1)->radius - std::sqrt(100.0f * 100 + 40 * 40)) < 0.01f);
+	}
+	{   // softness: the outline fades over that many pixels
+		Engine hard(400, 400, S(2)), soft(400, 400, S(2));
+		hard.setLight(mk(1, 200, 200, 150)); soft.setLight(mk(1, 200, 200, 150)); soft.setSoftness(1, 60);
+		hard.render(W); soft.render(W);
+		CHECK(soft.darknessAtWorld(320, 200) > hard.darknessAtWorld(320, 200));   // near the rim: dimmer
+		CHECK(soft.darknessAtWorld(210, 200) == hard.darknessAtWorld(210, 200));  // near the centre: the same
+		soft.setShape(1, SHAPE_CIRCLE, 150); CHECK(soft.find(1)->shape == SHAPE_CIRCLE && soft.find(1)->softness == 60);
+	}
+	{   // a cone casts only the rays inside it; the shader's C++ copy matches the processor for every shape
+		Engine cpu(400, 400, S(2)), gpu(400, 400, S(2));
+		auto build = [](Engine& e) {
+			e.addObstacle(0, { 260, 150, 270, 260 });
+			e.setLight(mk(1, 200, 200, 150)); e.setShape(1, SHAPE_CONE, 150, 70); e.setRotation(1, 10); e.setSoftness(1, 12);
+			e.setLight(mk(2, 120, 120, 10)); e.setShape(2, SHAPE_ELLIPSE, 90, 40); e.setRotation(2, 30);
+			e.setLight(mk(3, 300, 320, 10)); e.setShape(3, SHAPE_RECTANGLE, 70, 30); e.setSoftness(3, 8);
+		};
+		build(cpu); build(gpu);
+		gpu.setGpuMode(true);
+		cpu.render(W); gpu.render(W);
+		GpuFrame f; gpu.gpuFrame(f);
+		int skipped = 0; for (int k = 0; k < f.lights[0].rays; ++k) if (f.lights[0].hits[k] >= 1e29f && !rayInShape(f.lights[0].sp, std::cos(-3.14159265f + 6.2831853f * k / f.lights[0].rays), std::sin(-3.14159265f + 6.2831853f * k / f.lights[0].rays), f.lights[0].rays)) ++skipped;
+		CHECK(skipped > f.lights[0].rays / 2);                   // a 70 degree cone leaves most rays out
+		int worst = 0;
+		for (int j = 0; j < f.height; ++j)
+			for (int i = 0; i < f.width; ++i)
+				worst = std::max(worst, std::abs((int)(cpu.pixels()[(size_t)j * f.width + i] >> 24) - (int)(gpuReferencePixel(f, i, j) >> 24)));
+		CHECK(worst <= 4);
+		if (worst > 4) std::printf("shapes gpu vs cpu: worst %d\n", worst);
+		// with the card casting the rays, the ray copy skips the same rays
+		Engine g2(400, 400, S(2)); build(g2); g2.setGpuMode(true); g2.setGpuRays(true); g2.render(W);
+		GpuFrame fr; g2.gpuFrame(fr);
+		int differ = 0;
+		for (int k = 0; k < fr.lights[0].rays; ++k) if (std::fabs(gpuReferenceRay(fr, fr.lights[0], k) - f.lights[0].hits[k]) > 1e-3f * std::max(1.0f, f.lights[0].hits[k])) ++differ;
+		CHECK(differ == 0);
+	}
 }
 
 static void test_gpu_matches_cpu() {
@@ -958,7 +1023,7 @@ int main() {
 	test_light_inside_caster(); test_culling_and_cache(); test_selective_invalidation();
 	test_upsert_and_limits(); test_brightness_sum_clamps(); test_attachment(); test_dynamic_caster();
 	test_clear_obstacles_and_resize(); test_divisors(); test_set_divisor(); test_huge_radius(); test_shaped_casters(); test_resize_changes_cell();
-	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_backdrop_recheck(); test_align(); test_mask_decoders(); test_direct_writers(); test_gpu_matches_cpu(); test_uniform_scroll(); test_soft_compositor(); test_gpu_tiles_edges(); test_gpu_rays();
+	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_backdrop_recheck(); test_align(); test_mask_decoders(); test_direct_writers(); test_gpu_matches_cpu(); test_uniform_scroll(); test_soft_compositor(); test_gpu_tiles_edges(); test_gpu_rays(); test_light_shapes();
 	std::printf("%d checks, %d failed\n", g_checks, g_fail);
 	bench();
 	return g_fail ? 1 : 0;

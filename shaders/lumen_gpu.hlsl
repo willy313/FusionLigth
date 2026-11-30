@@ -18,9 +18,10 @@ cbuffer Frame : register(b0)
 
 struct LightData
 {
-	float4 a;   // x, y, radius, brightness
+	float4 a;   // x, y, radius (reach), brightness
 	float4 b;   // falloff, edge, rays, hits row
-	uint4 c;    // colour 0xRRGGBB, solid mask, -, -
+	uint4 c;    // colour 0xRRGGBB, solid mask, shape (LightShape), softness (asfloat)
+	float4 d;   // shape: ellipse / rectangle X and Y radius, or cone sin / cos of half its width; then cos / sin of the rotation
 };
 
 cbuffer Lights : register(b1)
@@ -44,6 +45,39 @@ cbuffer Rays : register(b2)
 	uint4 gRows[256];   // row numbers, 4 per entry (1024 at most)
 };
 
+// lightShapeFactor in core/lumen_gpu.hpp, line for line: the fade from the centre times the fade at the outline.
+float LightShape(LightData L, float2 dv, float dist)
+{
+	const float lx = dv.x * L.d.z - dv.y * L.d.w, ly = dv.x * L.d.w + dv.y * L.d.z;
+	const uint shape = L.c.z;
+	const float softness = asfloat(L.c.w);
+	float t, edge;
+	if (shape == 1)
+	{
+		const float ex = lx / L.d.x, ey = ly / L.d.y;
+		t = sqrt(ex * ex + ey * ey); edge = (1 - t) * min(L.d.x, L.d.y);
+	}
+	else if (shape == 2)
+	{
+		t = max(abs(lx) / L.d.x, abs(ly) / L.d.y); edge = min(L.d.x - abs(lx), L.d.y - abs(ly));
+	}
+	else
+	{
+		t = dist / L.a.z; edge = L.a.z - dist;
+		if (shape == 3 && L.d.y > -0.9999)
+		{
+			const float side = L.d.x * lx - L.d.y * abs(ly);
+			if (side < 0 && dist > 0.001) return 0;
+			edge = min(edge, side);
+		}
+	}
+	if (t >= 1) return 0;
+	const float u = 1 - t;
+	const float fade = (L.b.x == 1) ? u : (L.b.x == 2) ? u * u : pow(u, L.b.x);
+	const float soft = softness > 0 ? saturate(edge / softness) : 1.0;
+	return fade * soft;
+}
+
 // One triangle that covers the whole target.
 float4 VSMain(uint id : SV_VertexID) : SV_Position
 {
@@ -63,6 +97,8 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 		const float2 dv = w - L.a.xy;
 		const float dist = length(dv);
 		if (dist >= L.a.z) continue;
+		const float shapeV = LightShape(L, dv, dist);
+		if (shapeV <= 0) continue;
 		float vis = 1;
 		const int rays = (int)L.b.z;
 		if (rays > 0)
@@ -87,9 +123,7 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 				vis = v0 + (v1 - v0) * fr;
 			}
 		}
-		const float u = 1 - dist / L.a.z;
-		const float shape = (L.b.x == 1) ? u : (L.b.x == 2) ? u * u : pow(u, L.b.x);
-		const float v = saturate(L.a.w * shape * vis);
+		const float v = saturate(L.a.w * shapeV * vis);
 		lit += v;
 		if (gTint != 0 && (L.c.x & 0xFFFFFF) != 0xFFFFFF)
 		{
@@ -148,6 +182,12 @@ float RayPS(RayVSOut i) : SV_Target
 	const float C = gCell;
 	const float a = -PI + (2 * PI) * k / rays;
 	const float dx = cos(a), dy = sin(a);
+	if (L.c.z == 3 && L.d.y > -0.9999)               // rayInShape: a cone casts only the rays inside it (plus a margin)
+	{
+		const float lx = dx * L.d.z - dy * L.d.w, ly = dx * L.d.w + dy * L.d.z;
+		const float margin = sin(min(1.5, 4 * 6.2831853 / max(1, rays)));
+		if (L.d.x * lx - L.d.y * abs(ly) < -margin) return NOHIT;
+	}
 	const float maxDist = L.a.z + C + L.b.y;
 	int cx = (int)floor(L.a.x / C), cy = (int)floor(L.a.y / C);
 	const int sx = dx > 0 ? 1 : -1, sy = dy > 0 ? 1 : -1;

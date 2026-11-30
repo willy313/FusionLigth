@@ -26,7 +26,8 @@ need(tile and ("static const uint TILE = %s;" % tile.group(1)) in hlsl, "shader 
 maxl = re.search(r"constexpr int kGpuMaxLights = (\d+);", hpp)
 need(maxl and ("LightData gLights[%s];" % maxl.group(1)) in hlsl and ("uint4 gRows[%d];" % (int(maxl.group(1)) // 4)) in hlsl,
      "shader light table and ray rows must hold kGpuMaxLights")
-need(maxl and int(maxl.group(1)) * 48 <= 65536, "light table larger than a constant buffer (64 KB)")
+need(maxl and int(maxl.group(1)) * 64 <= 65536, "light table larger than a constant buffer (64 KB)")
+need("static_assert(sizeof(LightCB) == 64" in d3d and "float4 d;" in hlsl, "light record: 64 bytes on both sides")
 need("std::vector<std::uint16_t> indices;" in hpp and "sd.Format = DXGI_FORMAT_R16_UINT; sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER" in d3d,
      "tile light index buffer: 16-bit on both sides")
 need(maxl and int(maxl.group(1)) <= 65536, "light numbers must fit 16 bits")

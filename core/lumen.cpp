@@ -201,7 +201,8 @@ Engine::Engine(int frameW, int frameH, const Settings& s) : s_(s), grid_(frameW,
 
 bool Engine::sameShape(const Light& a, const Light& b) {
 	return a.x == b.x && a.y == b.y && a.radius == b.radius && a.brightness == b.brightness &&
-		a.falloff == b.falloff && a.layer == b.layer && a.enabled == b.enabled && a.color == b.color && a.edge == b.edge;
+		a.falloff == b.falloff && a.layer == b.layer && a.enabled == b.enabled && a.color == b.color && a.edge == b.edge &&
+		a.shape == b.shape && a.sx == b.sx && a.sy == b.sy && a.rotation == b.rotation && a.softness == b.softness;
 }
 
 bool Engine::setLight(const Light& l) {
@@ -233,7 +234,22 @@ const Light* Engine::find(int id) const { auto it = lights_.find(id); return it 
 	Light n = it->second; stmt; return setLight(n);
 
 bool Engine::setPosition(int id, float x, float y) { LUMEN_EDIT(id, n.x = x; n.y = y) }
-bool Engine::setRadius(int id, float r) { LUMEN_EDIT(id, n.radius = std::max(1.0f, r)) }
+bool Engine::setRadius(int id, float r) {
+	// the reach; an ellipse or rectangle keeps its proportions
+	LUMEN_EDIT(id, const float k = std::max(1.0f, r) / std::max(1.0f, n.radius); if (n.shape == SHAPE_ELLIPSE || n.shape == SHAPE_RECTANGLE) { n.sx *= k; n.sy *= k; } n.radius = std::max(1.0f, r))
+}
+bool Engine::setShape(int id, int shape, float a, float b) {
+	a = std::max(1.0f, a); b = std::max(1.0f, b);
+	if (shape == SHAPE_ELLIPSE) { LUMEN_EDIT(id, n.shape = SHAPE_ELLIPSE; n.sx = a; n.sy = b; n.radius = std::max(a, b)) }
+	if (shape == SHAPE_RECTANGLE) { LUMEN_EDIT(id, n.shape = SHAPE_RECTANGLE; n.sx = a; n.sy = b; n.radius = std::sqrt(a * a + b * b)) }
+	if (shape == SHAPE_CONE) { LUMEN_EDIT(id, n.shape = SHAPE_CONE; n.radius = a; n.sx = std::min(360.0f, b); n.sy = 0) }
+	LUMEN_EDIT(id, n.shape = SHAPE_CIRCLE; n.radius = a; n.sx = n.sy = 0)
+}
+bool Engine::setRotation(int id, float degrees) {
+	degrees = std::fmod(degrees, 360.0f); if (degrees < 0) degrees += 360.0f;
+	LUMEN_EDIT(id, n.rotation = degrees)
+}
+bool Engine::setSoftness(int id, float px) { LUMEN_EDIT(id, n.softness = std::max(0.0f, std::min(10000.0f, px))) }
 bool Engine::setBrightness(int id, float b) { LUMEN_EDIT(id, n.brightness = std::max(0.0f, b)) }
 bool Engine::setFalloff(int id, float f) { LUMEN_EDIT(id, n.falloff = std::max(0.1f, f)) }
 bool Engine::setEnabled(int id, bool on) { LUMEN_EDIT(id, n.enabled = on) }
@@ -306,6 +322,7 @@ void Engine::gpuFrame(GpuFrame& f) {
 		GpuLight g;
 		g.id = id; g.x = c.x; g.y = c.y; g.radius = c.radius; g.brightness = c.brightness; g.falloff = c.falloff; g.edge = c.edge;
 		g.color = L->color; g.solidMask = gpuSolidBits(c.layer, backdropAffects(c.layer));
+		g.sp = makeShapeParams(c.shape, c.radius, c.sx, c.sy, c.rotation, c.softness, c.falloff);
 		g.rays = std::min(c.rays, kGpuMaxRays); g.hits = c.hits.empty() ? nullptr : c.hits.data(); g.hitsVersion = c.hitsVersion;
 		if (!g.hits && !gpuRays_) g.rays = 0;
 		f.lights.push_back(g);
@@ -581,6 +598,8 @@ void Engine::computeLight(const Light& L, Cache& c, const IRect& region, bool pi
 	const int d = s_.divisor;
 	const float C = (float)grid_.cell();
 	c.x = L.x; c.y = L.y; c.radius = L.radius; c.brightness = L.brightness; c.falloff = L.falloff; c.edge = L.edge; c.layer = L.layer;
+	c.shape = L.shape; c.sx = L.sx; c.sy = L.sy; c.rotation = L.rotation; c.softness = L.softness;
+	const ShapeParams sp = makeShapeParams(L.shape, L.radius, L.sx, L.sy, L.rotation, L.softness, L.falloff);
 	// Only the cells of `region` (the light's box clipped to the view plus a margin) are computed, so a huge radius costs
 	// about as much as a window-sized one.
 	c.gx0 = region.l;
@@ -605,7 +624,8 @@ void Engine::computeLight(const Light& L, Cache& c, const IRect& region, bool pi
 		parallelFor(N, 64, [&](int k0, int k1) {
 			for (int k = k0; k < k1; ++k) {
 				const float a = -kPi + (2 * kPi) * k / N;
-				hit[k] = castRay(la, lb, L.x, L.y, std::cos(a), std::sin(a), L.radius + C + L.edge);
+				const float rdx = std::cos(a), rdy = std::sin(a);
+				hit[k] = rayInShape(sp, rdx, rdy, N) ? castRay(la, lb, L.x, L.y, rdx, rdy, L.radius + C + L.edge) : kInf;   // cones: only rays inside
 			}
 		});
 		stats_.raysCast += N;
@@ -640,6 +660,8 @@ void Engine::computeLight(const Light& L, Cache& c, const IRect& region, bool pi
 			const float wx = (c.gx0 + i + 0.5f) * d - L.x;
 			const float dist = std::sqrt(wx * wx + wy * wy);
 			if (dist >= r) continue;
+			const float shape = lightShapeFactor(sp, wx, wy, dist);
+			if (shape <= 0) continue;                                  // outside the light's shape
 			float vis = 1;
 			if (N) {
 				const float f = (fastAtan2(wy, wx) + kPi) * scale;    // 0..N
@@ -658,8 +680,6 @@ void Engine::computeLight(const Light& L, Cache& c, const IRect& region, bool pi
 					vis = v0 + (v1 - v0) * fr;
 				}
 			}
-			const float u = 1 - dist / r;
-			const float shape = L.falloff == 1 ? u : L.falloff == 2 ? u * u : std::pow(u, L.falloff);
 			const float v = L.brightness * shape * vis * 255.0f + 0.5f;
 			row[i] = (uint8_t)std::min(255.0f, std::max(0.0f, v));
 		}
@@ -718,8 +738,7 @@ bool Engine::render(const View& v) {
 		visible.push_back(&L);
 		Cache& c = caches_[L.id];
 		if (gpuMode_) {                                      // rays only; they do not depend on the view
-			if (!c.valid || c.x != L.x || c.y != L.y || c.radius != L.radius || c.brightness != L.brightness ||
-				c.falloff != L.falloff || c.edge != L.edge || c.layer != L.layer) {
+			if (!cacheMatches(c, L)) {
 				computeLight(L, c, IRect{}, false, !gpuRays_);
 				++stats_.lightsRecomputed;
 				dirty_ = true;
@@ -730,8 +749,7 @@ bool Engine::render(const View& v) {
 		// scroll past the margin) the region is recomputed around the current view.
 		const IRect need{ std::max(gx0, ox_), std::max(gy0, oy_), std::min(gx1 + 1, ox_ + gw_), std::min(gy1 + 1, oy_ + gh_) };
 		const bool covered = c.valid && c.gx0 <= need.l && c.gy0 <= need.t && c.gx0 + c.w >= need.r && c.gy0 + c.h >= need.b;
-		if (!covered || c.x != L.x || c.y != L.y || c.radius != L.radius || c.brightness != L.brightness ||
-			c.falloff != L.falloff || c.edge != L.edge || c.layer != L.layer) {
+		if (!covered || !cacheMatches(c, L)) {
 			const int m = (256 + d - 1) / d;               // margin: 256 pixels around the view
 			const IRect region{ std::max(gx0, ox_ - m), std::max(gy0, oy_ - m), std::min(gx1 + 1, ox_ + gw_ + m), std::min(gy1 + 1, oy_ + gh_ + m) };
 			computeLight(L, c, region);

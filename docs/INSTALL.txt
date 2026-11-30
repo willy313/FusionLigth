@@ -19,7 +19,7 @@ How it works in one minute
 * The Properties pane sets the starting values; the actions change them while the game runs. Everything is visible
   at once, under four headings:
     Ambient light:  Ambient brightness (%) 0-100, Ambient color (the colour of the darkness)
-    Default light:  Light color, Light fade from center, Edge lighting (px) - what new lights start with
+    Default light:  Light color, Light fade from center, Light depth into walls (px) - what new lights start with
     Shadows:        Backdrops cast shadows, Shadow shape
     Performance:    Lightmap pixel size (1-16), Colored lights, Light calculation frame skipping
   Lumen objects placed with an older build may show a property error once: delete the Lumen object and insert
@@ -197,3 +197,13 @@ What to report back
    method 4 first; if it is wrong try transparent 0 / copy-alpha 0, or smooth 0, and say which combination looks right.
    Send what DebugInfo$( says (method, flags, mask write time).
  * Frame rate with 1 light and with 50 lights.
+
+Light shapes
+------------
+Lights > Update light > Set light shape and size: Circle (radius), Ellipse (X and Y radius), Rectangle (X and Y radius,
+half its width and height), Cone (reach, width in degrees). "Set light rotation" turns ellipses, rectangles and cones
+(degrees, 0 = right, counter-clockwise, as Fusion's angles). "Set light softness" fades the outline over that many pixels
+(cone sides, rectangle corners; 0 = a hard outline). The shape is the area the light covers: shadows are still cast from
+the light's centre. A cone casts only the rays inside it, so it is cheaper than a full light. Expressions: LightShape$(,
+LightRadiusX(, LightRadiusY(, LightConeWidth(, LightRotation(, LightSoftness(. "Set light radius" is replaced by Circle
+(existing events keep working). "Edge lighting" is now called "depth into walls" (property and actions).

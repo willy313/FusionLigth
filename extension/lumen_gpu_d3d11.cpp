@@ -31,9 +31,11 @@ static_assert(sizeof(FrameCB) == 64, "matches cbuffer Frame");
 struct LightCB {
 	float x, y, radius, brightness;
 	float falloff, edge, rays, row;
-	UINT color, solidMask, pad0, pad1;
+	UINT color, solidMask, shape; float softness;
+	float p0, p1, cosR, sinR;
 };
-static_assert(sizeof(LightCB) == 48, "matches struct LightData");
+static_assert(sizeof(LightCB) == 64, "matches struct LightData");
+static_assert(sizeof(LightCB) * kGpuMaxLights <= 65536, "a constant buffer holds at most 64 KB");
 struct RayCB {
 	UINT texW, texH, pad0, pad1;
 	UINT rows[kGpuMaxLights];
@@ -189,6 +191,7 @@ public:
 			c.x = L.x; c.y = L.y; c.radius = L.radius; c.brightness = L.brightness;
 			c.falloff = L.falloff; c.edge = L.edge; c.rays = (float)((L.hits || f.raysOnGpu) ? L.rays : 0); c.row = (float)i;   // rays on the card: no processor hits, still rays
 			c.color = L.color; c.solidMask = L.solidMask;
+			c.shape = (UINT)L.sp.shape; c.softness = L.sp.softness; c.p0 = L.sp.p0; c.p1 = L.sp.p1; c.cosR = L.sp.cosR; c.sinR = L.sp.sinR;
 		}
 		{
 			D3D11_MAPPED_SUBRESOURCE ms = {};

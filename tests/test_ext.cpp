@@ -23,7 +23,7 @@ static const std::map<std::string, std::wstring> kDefaultProps = {
 	{ "Ambient brightness (%)", L"0" }, { "Ambient color", L"0" }, { "Backdrops cast shadows", L"1" },
 	{ "Shadow shape", L"Follow image transparency" }, { "Lightmap pixel size", L"2" },
 	{ "Colored lights", L"1" }, { "Light color", std::to_wstring(0xFFFFFF) }, { "Light fade from center", L"2 (smooth)" },
-	{ "Edge lighting (px)", L"2" }, { "Light calculation frame skipping", L"0" },
+	{ "Light depth into walls (px)", L"2" }, { "Light calculation frame skipping", L"0" },
 	{ "Fall back after a crash", L"1" }, { "Write log files", L"1" }, { "Shadow rays per light", L"1024" } };
 std::map<std::string, std::wstring> g_props = kDefaultProps;
 int g_unknownProps = 0;
@@ -651,6 +651,24 @@ int main() {
 		r.winX = 10000; x.LumenHandle();
 		CHECK(x.LightsOnScreen() > 0 && x.lx->engine.stats().lightsTotal == 3000);
 	}
+	// ---- light shapes through the actions and expressions
+	{
+		Frame fr; RunHeader r; r.rhFrame = &fr; EDITDATA eds; RunObject so;
+		Extension x(&r, &so, &eds);
+		x.CreateLight(1, 200, 200, 120, 100, 0);
+		CHECK(std::wcscmp(x.LightShape(1), L"circle") == 0 && x.LightRadiusX(1) == 120.0f && x.LightConeWidth(1) == 0.0f);
+		x.SetLightShapeCone(1, 180, 50); x.SetLightRotation(1, 450); x.SetLightSoftness(1, 10);
+		CHECK(std::wcscmp(x.LightShape(1), L"cone") == 0 && x.LightRadius(1) == 180.0f && x.LightConeWidth(1) == 50.0f);
+		CHECK(x.LightRotation(1) == 90.0f && x.LightSoftness(1) == 10.0f);
+		x.LumenHandle();
+		CHECK(x.lx->engine.darknessAtWorld(200, 120) < 250 && x.lx->engine.darknessAtWorld(200, 280) == 255);   // pointing up
+		x.SetLightShapeEllipse(1, 90, 30);
+		CHECK(std::wcscmp(x.LightShape(1), L"ellipse") == 0 && x.LightRadiusX(1) == 90.0f && x.LightRadiusY(1) == 30.0f && x.LightRadius(1) == 90.0f);
+		x.SetLightShapeRectangle(1, 40, 20); CHECK(std::wcscmp(x.LightShape(1), L"rectangle") == 0 && x.LightRadiusY(1) == 20.0f);
+		x.SetLightShapeCircle(1, 60); CHECK(std::wcscmp(x.LightShape(1), L"circle") == 0 && x.LightRadiusY(1) == 60.0f);
+		x.SetLightShapeCone(99, 10, 10); CHECK(std::wcsstr(x.LastError(), L"no such light") != nullptr);
+		CHECK(std::wcscmp(x.LightShape(99), L"") == 0);
+	}
 	// ---- hardware report and warnings
 	{
 		Frame fr; RunHeader r; r.rhFrame = &fr; EDITDATA edh; RunObject so;
@@ -687,7 +705,7 @@ int main() {
 		CHECK(x.lx->frameSkipMax == 0);
 		g_props["Colored lights"] = L"1";
 		CHECK(x.lx->defaultColor == 0xFFFFFF && x.lx->defaultFalloff == 2.0f && x.lx->defaultEdge == 2.0f);
-		g_props["Light color"] = std::to_wstring(0x00A0FF); g_props["Light fade from center"] = L"1.5"; g_props["Edge lighting (px)"] = L"6";
+		g_props["Light color"] = std::to_wstring(0x00A0FF); g_props["Light fade from center"] = L"1.5"; g_props["Light depth into walls (px)"] = L"6";
 		{
 			Extension x4(&r, &so, &edq);
 			CHECK(x4.lx->defaultColor == 0xFFA000 && x4.lx->defaultFalloff == 1.5f && x4.lx->defaultEdge == 6.0f);
@@ -697,7 +715,7 @@ int main() {
 			CHECK(std::fabs(x4.LightBrightness(1) - 50.0f) < 1e-4f);
 		}
 		g_props["Light color"] = std::to_wstring(0xFFFFFF); g_props["Light fade from center"] = L"2 (smooth)";
-		g_props["Edge lighting (px)"] = L"2";
+		g_props["Light depth into walls (px)"] = L"2";
 		g_props["Shadow shape"] = L"Follow image transparency"; g_props["Lightmap pixel size"] = L"3";
 		{ Extension x2(&r, &so, &edq); CHECK(x2.lx->shapeMode == 1 && x2.lx->engine.settings().divisor == 3); }   // any whole number
 		g_props["Lightmap pixel size"] = L"16";
