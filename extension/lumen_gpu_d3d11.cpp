@@ -36,9 +36,9 @@ struct LightCB {
 static_assert(sizeof(LightCB) == 48, "matches struct LightData");
 struct RayCB {
 	UINT texW, texH, pad0, pad1;
-	UINT rows[256];
+	UINT rows[kGpuMaxLights];
 };
-static_assert(sizeof(RayCB) == 16 + 1024, "matches cbuffer Rays");
+static_assert(sizeof(RayCB) == 16 + 4 * kGpuMaxLights, "matches cbuffer Rays");
 
 // The pipeline state this renderer changes, saved before drawing and put back afterwards.
 struct SavedState {
@@ -93,8 +93,12 @@ public:
 		bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
 		bd.ByteWidth = sizeof(FrameCB);
 		if (FAILED(dev_->CreateBuffer(&bd, nullptr, &cbFrame_))) { err = "constant buffer not created"; return false; }
-		bd.ByteWidth = sizeof(LightCB) * kGpuMaxLights;
-		if (FAILED(dev_->CreateBuffer(&bd, nullptr, &cbLights_))) { err = "light buffer not created"; return false; }
+		{   // written with Map (only the lights in use), not uploaded whole: 1024 lights would be 48 KB every pass
+			D3D11_BUFFER_DESC ld = {};
+			ld.Usage = D3D11_USAGE_DYNAMIC; ld.BindFlags = D3D11_BIND_CONSTANT_BUFFER; ld.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+			ld.ByteWidth = sizeof(LightCB) * kGpuMaxLights;
+			if (FAILED(dev_->CreateBuffer(&ld, nullptr, &cbLights_))) { err = "light buffer not created"; return false; }
+		}
 		bd.ByteWidth = sizeof(RayCB);
 		if (rayOk_ && FAILED(dev_->CreateBuffer(&bd, nullptr, &cbRays_))) rayOk_ = false;
 		D3D11_RASTERIZER_DESC rd = {};
@@ -118,7 +122,7 @@ public:
 	bool canCastRays() const override { return rayOk_; }
 	std::uint64_t memoryBytes() const override {
 		return (std::uint64_t)kGpuMaxRays * hitsRows_ * 4 + (std::uint64_t)maskW_ * maskH_ * 2 + (std::uint64_t)tilesW_ * tilesH_ * 8 +
-			(std::uint64_t)indexCap_ * 4 + sizeof(FrameCB) + sizeof(LightCB) * kGpuMaxLights;
+			(std::uint64_t)indexCap_ * 2 + sizeof(FrameCB) + sizeof(LightCB) * kGpuMaxLights;
 	}
 	std::string stats() const override {
 		return std::string(rayOk_ ? "ray pass ready" : "ray pass not available") + ", light rows recast on the card " + std::to_string(raysCast_) +
@@ -177,25 +181,31 @@ public:
 		fc.maskX = f.maskX; fc.maskY = f.maskY; fc.maskW = f.mask ? f.maskW : 0; fc.maskH = f.mask ? f.maskH : 0;
 		ctx_->UpdateSubresource(cbFrame_, 0, nullptr, &fc, 0, 0);
 		passBytes_ += sizeof fc;
-		lights_.assign(kGpuMaxLights, LightCB{});
+		lights_.resize((size_t)(std::max)(1, n));
 		for (int i = 0; i < n; ++i) {
 			const GpuLight& L = f.lights[i];
 			LightCB& c = lights_[i];
+			c = LightCB{};
 			c.x = L.x; c.y = L.y; c.radius = L.radius; c.brightness = L.brightness;
 			c.falloff = L.falloff; c.edge = L.edge; c.rays = (float)((L.hits || f.raysOnGpu) ? L.rays : 0); c.row = (float)i;   // rays on the card: no processor hits, still rays
 			c.color = L.color; c.solidMask = L.solidMask;
 		}
-		ctx_->UpdateSubresource(cbLights_, 0, nullptr, lights_.data(), 0, 0);
-		passBytes_ += sizeof(LightCB) * kGpuMaxLights;
+		{
+			D3D11_MAPPED_SUBRESOURCE ms = {};
+			if (FAILED(ctx_->Map(cbLights_, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) { err = "light buffer not writable"; return false; }
+			std::memcpy(ms.pData, lights_.data(), sizeof(LightCB) * (size_t)n);
+			ctx_->Unmap(cbLights_, 0);
+		}
+		passBytes_ += sizeof(LightCB) * (std::uint64_t)n;
 		// tile light lists (lights move every frame, so they are rebuilt with every pass; a few microseconds)
 		gpuBuildTiles(f, tiles_);
 		if (!ensureTiles(tiles_.tilesX, tiles_.tilesY, (int)tiles_.indices.size(), err)) return false;
 		ctx_->UpdateSubresource(tilesTex_, 0, nullptr, tiles_.ranges.data(), (UINT)(tiles_.tilesX * 2 * sizeof(std::uint32_t)), 0);
 		passBytes_ += tiles_.ranges.size() * sizeof(std::uint32_t);
 		if (!tiles_.indices.empty()) {
-			D3D11_BOX box = { 0, 0, 0, (UINT)(tiles_.indices.size() * sizeof(std::uint32_t)), 1, 1 };
+			D3D11_BOX box = { 0, 0, 0, (UINT)(tiles_.indices.size() * sizeof(std::uint16_t)), 1, 1 };
 			ctx_->UpdateSubresource(indexBuf_, 0, &box, tiles_.indices.data(), 0, 0);
-			passBytes_ += tiles_.indices.size() * sizeof(std::uint32_t);
+			passBytes_ += tiles_.indices.size() * sizeof(std::uint16_t);
 		}
 
 		SavedState st;
@@ -216,7 +226,7 @@ public:
 			// ray pass: the rows to recast, as instances, into the ray texture (not bound for reading while written)
 			RayCB rc = {};
 			rc.texW = (UINT)kGpuMaxRays; rc.texH = (UINT)hitsRows_;
-			for (size_t q = 0; q < castRows_.size() && q < 256; ++q) rc.rows[q] = castRows_[q];
+			for (size_t q = 0; q < castRows_.size() && q < (size_t)kGpuMaxLights; ++q) rc.rows[q] = castRows_[q];
 			ctx_->UpdateSubresource(cbRays_, 0, nullptr, &rc, 0, 0);
 			passBytes_ += sizeof rc;
 			ID3D11ShaderResourceView* none4[4] = { nullptr, nullptr, nullptr, nullptr };
@@ -231,7 +241,7 @@ public:
 			ctx_->PSSetConstantBuffers(0, 2, pcb);
 			ID3D11ShaderResourceView* maskOnly[2] = { nullptr, maskSrv_ };
 			ctx_->PSSetShaderResources(0, 2, maskOnly);
-			ctx_->DrawInstanced(6, (UINT)(std::min)(castRows_.size(), (size_t)256), 0, 0);
+			ctx_->DrawInstanced(6, (UINT)(std::min)(castRows_.size(), (size_t)kGpuMaxLights), 0, 0);
 			ID3D11RenderTargetView* noRt = nullptr;
 			ctx_->OMSetRenderTargets(1, &noRt, nullptr);       // the ray texture is read by the shading pass next
 		}
@@ -307,9 +317,9 @@ private:
 			while (cap < indexCount) cap *= 2;
 			release(indexSrv_); release(indexBuf_);
 			D3D11_BUFFER_DESC bd = {};
-			bd.ByteWidth = (UINT)(cap * sizeof(std::uint32_t)); bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+			bd.ByteWidth = (UINT)(cap * sizeof(std::uint16_t)); bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 			D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
-			sd.Format = DXGI_FORMAT_R32_UINT; sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER; sd.Buffer.FirstElement = 0; sd.Buffer.NumElements = (UINT)cap;
+			sd.Format = DXGI_FORMAT_R16_UINT; sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER; sd.Buffer.FirstElement = 0; sd.Buffer.NumElements = (UINT)cap;
 			if (FAILED(dev_->CreateBuffer(&bd, nullptr, &indexBuf_)) || FAILED(dev_->CreateShaderResourceView(indexBuf_, &sd, &indexSrv_))) {
 				err = "light index buffer not created"; return false;
 			}

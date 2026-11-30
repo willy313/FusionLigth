@@ -1043,6 +1043,10 @@ static void hardwareFrame(LumenState& S) {
 			w += t;
 		}
 	}
+	if (S.engine.gpuMode() && S.engine.stats().lightsVisible > lumen::kGpuMaxLights) {
+		std::snprintf(t, sizeof t, "WARNING lights: %d lights are on screen, the graphics card draws the first %d. ", S.engine.stats().lightsVisible, lumen::kGpuMaxLights);
+		w += t;
+	}
 	if (!w.empty() && w != H.warnings) S.lastError = w;
 	H.warnings = w;
 }

@@ -25,14 +25,14 @@ struct LightData
 
 cbuffer Lights : register(b1)
 {
-	LightData gLights[256];
+	LightData gLights[1024];
 };
 
 Texture2D<float> gHits : register(t0);    // one row per light: distance to the first blocking cell, per ray
 Texture2D<uint> gMaskTex : register(t1);  // 16 bits per cell: bit k = Lumen layer k (above 14 share 14), bit 15 = backdrops
-Texture2D<uint2> gTiles : register(t2);   // per 16 x 16 pixel tile: first entry in gIndex, number of lights
-Buffer<uint> gIndex : register(t3);       // light numbers, tile after tile (see gpuBuildTiles in core/lumen_gpu.hpp)
-static const uint TILE = 16;
+Texture2D<uint2> gTiles : register(t2);   // per 32 x 32 pixel tile: first entry in gIndex, number of lights
+Buffer<uint> gIndex : register(t3);       // light numbers (16-bit), tile after tile (see gpuBuildTiles in core/lumen_gpu.hpp)
+static const uint TILE = 32;              // kGpuTile in core/lumen_gpu.hpp
 
 static const float PI = 3.14159265358979;
 static const float NOHIT = 1e30;
@@ -41,7 +41,7 @@ static const float NOHIT = 1e30;
 cbuffer Rays : register(b2)
 {
 	uint4 gRayInfo;     // x, y: ray texture width, height
-	uint4 gRows[64];    // row numbers, 4 per entry (256 at most)
+	uint4 gRows[256];   // row numbers, 4 per entry (1024 at most)
 };
 
 // One triangle that covers the whole target.

@@ -21,6 +21,15 @@ if mask_type:
 need("Texture2D<uint> gMaskTex" in hlsl, "shader obstacle map declaration")
 need("DXGI_FORMAT_R32_FLOAT" in d3d and "Texture2D<float> gHits" in hlsl, "ray texture format (R32_FLOAT)")
 need(re.search(r"c\.rays = \(float\)\(\(L\.hits \|\| f\.raysOnGpu\)", d3d), "lights must keep their ray count when the card casts the rays")
+tile = re.search(r"constexpr int kGpuTile = (\d+);", hpp)
+need(tile and ("static const uint TILE = %s;" % tile.group(1)) in hlsl, "shader TILE must equal kGpuTile")
+maxl = re.search(r"constexpr int kGpuMaxLights = (\d+);", hpp)
+need(maxl and ("LightData gLights[%s];" % maxl.group(1)) in hlsl and ("uint4 gRows[%d];" % (int(maxl.group(1)) // 4)) in hlsl,
+     "shader light table and ray rows must hold kGpuMaxLights")
+need(maxl and int(maxl.group(1)) * 48 <= 65536, "light table larger than a constant buffer (64 KB)")
+need("std::vector<std::uint16_t> indices;" in hpp and "sd.Format = DXGI_FORMAT_R16_UINT; sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER" in d3d,
+     "tile light index buffer: 16-bit on both sides")
+need(maxl and int(maxl.group(1)) <= 65536, "light numbers must fit 16 bits")
 need("0x8000u" in hpp and "1u << (std::min)(14" in hpp, "layer bits: 15 Lumen layers + backdrops in 16 bits")
 if errs:
     print("gpu interface FAILED:"); [print(" -", e) for e in errs]; sys.exit(1)

@@ -649,7 +649,7 @@ static void test_gpu_tiles_edges() {
 	GpuTiles t; gpuBuildTiles(f, t);
 	int diff = 0;
 	for (int j = 0; j < f.height; ++j) for (int i = 0; i < f.width; ++i) if (gpuReferencePixel(f, i, j, &t) != gpuReferencePixel(f, i, j)) ++diff;
-	CHECK(diff == 0 && t.tilesX == 5 && t.tilesY == 3);
+	CHECK(diff == 0 && t.tilesX == (77 + kGpuTile - 1) / kGpuTile && t.tilesY == (41 + kGpuTile - 1) / kGpuTile);
 }
 
 // Rays cast on the graphics card: the C++ copy of the ray pass gives the processor's rays, over a whole-frame map.
