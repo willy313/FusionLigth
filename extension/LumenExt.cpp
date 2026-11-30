@@ -261,15 +261,16 @@ LumenState::~LumenState() {
 // 4 million cells (a 4000 x 4000 frame still gets 2 px).
 // The obstacle cell size ("Shadow precision"): the size asked for, or the next larger one if the wall grids would go over
 // the memory budget. A wall grid holds 1 byte per cell for each Lumen layer with walls (at least two counted: one layer
-// and backdrops), plus the graphics card's copy of the obstacle map at 2 bytes per cell (one bit per Lumen layer).
-// LIMITATION: the budget is fixed (no property, by choice); 1 px on a very large frame (10,240 x 6,000 needs about 245 MB)
+// and backdrops). The graphics card's obstacle map (2 bytes per cell) is filled from these grids as it is sent and lives
+// only on the card, so it is not counted here.
+// LIMITATION: the budget is fixed (no property, by choice); 1 px on a very large frame (10,240 x 6,000 needs about 117 MB)
 // is refused and the next size that fits is used, which DebugInfo and LastError report. The layer count is taken when the
 // size is chosen (start, frame resize, Set shadow precision); layers that get walls later are not counted, so a scene
 // with many walled Lumen layers can go somewhat over the budget.
 constexpr double kWallMemoryBudget = 64.0 * 1024 * 1024;
 static std::size_t wallBytes(int frameW, int frameH, int cell, int layers) {
 	const double cells = std::ceil((double)(std::max)(1, frameW) / cell) * std::ceil((double)(std::max)(1, frameH) / cell);
-	return (std::size_t)(cells * (1.0 * (std::max)(2, layers) + 2.0));
+	return (std::size_t)(cells * (double)(std::max)(2, layers));
 }
 static int cellFor(int frameW, int frameH, int requested = 2, int layers = 2, std::string* note = nullptr) {
 	requested = (std::max)(1, (std::min)(16, requested));
@@ -1042,8 +1043,16 @@ static void updateExtCasters(Extension& e, LumenState& S) {
 	}
 #endif
 	const auto t0 = std::chrono::steady_clock::now();
+	const double dt = S.extLastRecheck.time_since_epoch().count() ? (std::min)(0.25, std::chrono::duration<double>(t0 - S.extLastRecheck).count()) : 0;
+	S.extLastRecheck = t0;
 	const int C = S.engine.grid().cell();
 	std::vector<std::pair<int, int>> oldCells, newCells;
+	// Light reach (frame pixels), for the re-check: walls no light reaches cast no shadow anyone sees.
+	std::vector<lumen::IRect> reach;
+	S.engine.forEachEnabledLight([&](const lumen::Light& L) {
+		reach.push_back(lumen::IRect{ (int)std::floor(L.x - L.radius), (int)std::floor(L.y - L.radius), (int)std::ceil(L.x + L.radius), (int)std::ceil(L.y + L.radius) });
+	});
+	std::vector<std::uint8_t> nearTile;
 	for (auto it = S.extCasters.begin(); it != S.extCasters.end();) {
 		auto& X = it->second;
 		RunObject* ro = e.Runtime.RunObjPtrFromFixed((int)it->first);
@@ -1080,11 +1089,30 @@ static void updateExtCasters(Extension& e, LumenState& S) {
 			X.note = "mask " + std::to_string(X.w) + "x" + std::to_string(X.h) + " from the extension";
 			if (S.extGuard == 1) { S.extGuard = 2; markGuard("ext", "ok"); }
 		} else {
-			// re-check: tiles in turn, within the time budget shared by all such objects
-			const int total = X.tilesX * X.tilesY;
-			for (int n = 0; n < total; ++n) {
+			// re-check: the tiles within some light's reach, in turn, paced to go round them once per recheckSweepSec, within
+			// the time budget shared by all such objects
+			const int total = X.tilesX * X.tilesY, span = kExtTile * C;
+			nearTile.assign((size_t)total, 0);
+			int nearCount = 0;
+			for (const lumen::IRect& q : reach) {
+				const int tx0 = (std::max)(0, (int)std::floor((double)(q.l - X.gx0 * C) / span)), tx1 = (std::min)(X.tilesX, (int)std::ceil((double)(q.r - X.gx0 * C) / span));
+				const int ty0 = (std::max)(0, (int)std::floor((double)(q.t - X.gy0 * C) / span)), ty1 = (std::min)(X.tilesY, (int)std::ceil((double)(q.b - X.gy0 * C) / span));
+				for (int ty = ty0; ty < ty1; ++ty)
+					for (int tx = tx0; tx < tx1; ++tx) {
+						std::uint8_t& n = nearTile[(size_t)ty * X.tilesX + tx];
+						if (!n) { n = 1; ++nearCount; }
+					}
+			}
+			X.nearTiles = nearCount;
+			if (nearCount > 0) {
+				const double per = S.recheckSweepSec > 0 && dt > 0 ? (std::min)(1.0, dt / S.recheckSweepSec) : 1.0;
+				X.quota = (std::min)((double)nearCount, X.quota + nearCount * per);
+			}
+			for (int n = 0; n < total && X.quota >= 1; ++n) {
 				if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() >= S.extRecheckMs) break;
 				const int t = X.cursor; X.cursor = (X.cursor + 1) % total;
+				if (!nearTile[(size_t)t]) continue;
+				X.quota -= 1;
 				const int tx = t % X.tilesX, ty = t / X.tilesX;
 				const auto bits = extTileBits(S, X, m, stride, tx, ty);
 				auto& old = X.tiles[(size_t)t];
@@ -1333,7 +1361,10 @@ static void scanBackdrops(Extension& e, LumenState& S, const lumen::View& v) {
 		// Everything in reach has been read: look again, a little per frame within a time budget, so backdrops added or
 		// removed while the frame runs show in the shadows by themselves (Fusion does not tell extensions about them).
 		if (S.backdropRecheckMs > 0 && !reach.empty()) {
-			const auto rc = S.scanner.recheck(S.engine, hitTest, reach, S.backdropRecheckMs);
+			const auto now = std::chrono::steady_clock::now();
+			const double dt = S.bdLastRecheck.time_since_epoch().count() ? std::chrono::duration<double>(now - S.bdLastRecheck).count() : 0;
+			S.bdLastRecheck = now;
+			const auto rc = S.scanner.recheck(S.engine, hitTest, reach, S.backdropRecheckMs, dt, S.recheckSweepSec);
 			S.bdRecheckMs = rc.ms;
 			if (rc.tests > 0) S.bdTestUs = S.bdTestUs > 0 ? S.bdTestUs * 0.8 + rc.ms * 1000.0 / rc.tests * 0.2 : rc.ms * 1000.0 / rc.tests;
 		} else S.bdRecheckMs = 0;
@@ -2161,14 +2192,14 @@ const TCHAR* Extension::MemoryUsage() {
 		if (G->gpu) gpu += (std::size_t)G->gpu->memoryBytes() + (std::size_t)G->gpuW * G->gpuH * 4;
 #endif
 	}
-	const std::size_t cpu = m.wallGrids + m.lightCaches + m.lightmap + m.gpuObstacleMap + images + ext + cpuTex;
+	const std::size_t cpu = m.wallGrids + m.lightCaches + m.lightmap + images + ext + cpuTex;
 	char b[640];
 	std::snprintf(b, sizeof b,
 		"Lumen memory: %.1f MB in total. Processor: wall grids %.1f MB (%d layers, %d px cells; %s), light data %.1f MB, "
-		"lightmap %.1f MB, obstacle map for the graphics card %.1f MB, light images %.1f MB (%d pictures), extension masks %.1f MB, "
+		"lightmap %.1f MB, light images %.1f MB (%d pictures), extension masks %.1f MB, "
 		"textures %.1f MB. Graphics card: %.1f MB.",
 		(cpu + gpu) / MB, m.wallGrids / MB, m.wallLayers, S.engine.grid().cell(), S.precisionNote.c_str(), m.lightCaches / MB,
-		m.lightmap / MB, m.gpuObstacleMap / MB, images / MB, (int)S.imageCache.size(), ext / MB, cpuTex / MB, gpu / MB);
+		m.lightmap / MB, images / MB, (int)S.imageCache.size(), ext / MB, cpuTex / MB, gpu / MB);
 	return text(S, b);
 }
 
@@ -2181,7 +2212,7 @@ const TCHAR* Extension::DebugInfo() {
 	std::string gpuText = (G && G->gpuNote == "not used" && !g_gpuHistory.empty()) ? g_gpuHistory : G ? G->gpuNote : "-";
 	std::string extText = S.extCasters.empty() ? std::string("none") : std::to_string(S.extCasters.size()) + " objects";
 	extText += " [last request: " + S.extLastNote + "; " + S.kpjNote + "]";
-	for (const auto& kv : S.extCasters) { extText += "; " + kv.second.note + ", solid cells " + std::to_string(kv.second.solidCells) + " on Lumen layer " + std::to_string(kv.second.layer); break; }
+	for (const auto& kv : S.extCasters) { extText += "; " + kv.second.note + ", solid cells " + std::to_string(kv.second.solidCells) + " on Lumen layer " + std::to_string(kv.second.layer) + ", " + std::to_string(kv.second.nearTiles) + " tiles in light reach"; break; }
 #if defined(_WIN32) && defined(FUSION_INTERNAL_ACCESS)
 	if (G && G->gpu) {
 		char t[160];
@@ -2191,14 +2222,14 @@ const TCHAR* Extension::DebugInfo() {
 		if (!st.empty()) gpuText += ", " + st;
 	}
 #endif
-	char b[2600];
+	char b[3200];
 	std::snprintf(b, sizeof b,
 		"lights %d (visible %d, rebuilt %d), rays %ld on the processor, %ld on the graphics card, composes %d, lightmap %dx%d at pixel size %d, "
 		"window %dx%d, handle %.2f ms, mask write %.2f ms, method %s%s (blits %d, levels %d), transparent %d, copyalpha %d, smooth %d, "
 		"shadow shape mode %d state %d masks %d (copy alpha %d, copy mask %d, bank mask %d, box %d), last [%s], mask layout %s, "
 		"gpu: %s, direct: %s, color %s, last update %d uploads, write %.2f upload %.2f ms, "
 		"uploads %ld skipped %ld deferred %ld, frame skipping up to %d (skipped %ld, calculation %.2f ms on %d threads, upload cost %.1f ms), "
-		"backdrops %s (%s, %s): tiles %d queued %d, cells %ld, tests %ld, re-check %.3f ms per frame (%ld tiles checked, %ld changed, %.2f us per Fusion test), "
+		"backdrops %s (%s, %s): tiles %d queued %d, cells %ld, tests %ld, re-check %.3f ms per frame (%d tiles in reach, round every %.1f s; %ld tiles checked, %ld changed, %.2f us per Fusion test), "
 		"extension masks: %s (%.3f ms per frame), light images: %s (%d playing, %d cached), files: crash fallback %s, log %s (%s), handles %ld draws %ld (last frame %d) frame surface changes %d, display %s (full redraws %ld%s, zone draws %ld, clip at full redraw %s, at zone draw %s, draw %.2f ms, frames [%s]), standard drawing %s (%s, %ld draws, last frame: %ld pixels redrawn by Fusion, %ld of them back to the scene, %d screen zones, %ld pixels), ambient-only scrolls %ld",
 		st.lightsTotal, st.lightsVisible, st.lightsRecomputed, st.raysCast, st.raysGpu, st.composes,
 		S.engine.mapWidth(), S.engine.mapHeight(), S.engine.settings().divisor,
@@ -2210,7 +2241,7 @@ const TCHAR* Extension::DebugInfo() {
 		S.lastUploads, S.encodeMs + S.writeMs, S.loadMs,
 		S.uploads, S.uploadsSkipped, S.uploadsDeferred, S.frameSkipMax, S.framesSkipped, S.lastCalcMs, S.engine.threads() + 1, S.avgFullMs,
 		S.backdropObstacles ? "on" : "off", S.backdropStatus.c_str(), S.bdMeaningNote.c_str(), S.scanner.tilesDone(), S.scanner.tilesQueued(),
-		S.scanner.cellsFound(), S.scanner.tests(), S.bdRecheckMs, S.scanner.tilesRechecked(), S.scanner.tilesChanged(), S.bdTestUs, extText.c_str(), S.lastExtMs, S.imageNote.c_str(), (int)S.imagePlayers.size(), (int)S.imageCache.size(), g_crashMemory ? "on" : "off", g_logFiles ? "on" : "off", ("Lumen-*" + g_fileTag).c_str(), S.handles, S.draws, S.drawsLastFrame, S.frameSurfaceChanges,
+		S.scanner.cellsFound(), S.scanner.tests(), S.bdRecheckMs, S.scanner.sweepTiles(), S.recheckSweepSec, S.scanner.tilesRechecked(), S.scanner.tilesChanged(), S.bdTestUs, extText.c_str(), S.lastExtMs, S.imageNote.c_str(), (int)S.imagePlayers.size(), (int)S.imageCache.size(), g_crashMemory ? "on" : "off", g_logFiles ? "on" : "off", ("Lumen-*" + g_fileTag).c_str(), S.handles, S.draws, S.drawsLastFrame, S.frameSurfaceChanges,
 		S.softwareDisplay ? "standard" : "direct3d", S.redisplays, S.alwaysRedisplay ? ", every frame" : ", only on changes", S.zoneDraws, S.clipFull.c_str(), S.clipZone.c_str(), S.drawMs, S.frameTrace.c_str(),
 		!S.softDrawing ? "fusion" : S.softActive ? "lumen (experimental)" : "fusion", G ? G->softNote.c_str() : "-", S.softDraws, G ? G->soft.changedPixels() : 0L, G ? G->soft.restoredPixels() : 0L, S.softZones, S.softZonePixels, S.uniformMoves);
 	// What Lumen costs the machine (last full second), first, after any warning.

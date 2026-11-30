@@ -10,14 +10,16 @@ errs = []
 def need(c, m):
     if not c: errs.append(m)
 
-mask_type = re.search(r"const std::(uint\d+)_t\* mask = nullptr;", hpp)
-need(mask_type, "GpuFrame::mask type not found")
+mask_type = re.search(r"std::function<void\(int x, int y, int w, int h, std::(uint\d+)_t\* out\)> fillMask;", hpp)
+need(mask_type, "GpuFrame::fillMask type not found")
 if mask_type:
     bits = int(mask_type.group(1)[4:])
     body = d3d[d3d.find("bool ensureMask("):]
     body = body[:body.find("maskFilled_ = false")]
     need("DXGI_FORMAT_R%d_UINT" % bits in body, "obstacle map is %d bits per cell, but its texture (ensureMask) is not DXGI_FORMAT_R%d_UINT" % (bits, bits))
-    need("(UINT)(f.maskW * %d)" % (bits // 8) in d3d, "obstacle map uploads must use a row pitch of maskW * %d bytes" % (bits // 8))
+    need("(UINT)(f.maskW * %d)" % (bits // 8) in d3d and "(UINT)(b.w * %d)" % (bits // 8) in d3d,
+         "obstacle map uploads must use a row pitch of (width) * %d bytes" % (bits // 8))
+    need("std::vector<std::%s_t> maskStage_" % mask_type.group(1) in d3d, "obstacle map staging buffer must hold %s cells" % mask_type.group(1))
 need("Texture2D<uint> gMaskTex" in hlsl, "shader obstacle map declaration")
 need("DXGI_FORMAT_R32_FLOAT" in d3d and "Texture2D<float> gHits" in hlsl, "ray texture format (R32_FLOAT)")
 need(re.search(r"c\.rays = \(float\)\(\(L\.hits \|\| f\.raysOnGpu\)", d3d), "lights must keep their ray count when the card casts the rays")

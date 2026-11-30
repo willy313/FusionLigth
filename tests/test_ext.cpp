@@ -510,12 +510,14 @@ int main() {
 		CHECK(!g.hasLayer(Bd) && std::wcsstr(x.DebugInfo(), L"backdrops off") != nullptr);
 		x.SetBackdropShadows(1, 0, -1, 1); x.LumenHandle();
 		CHECK(x.lx->engine.darknessAtWorld(400, 230) == 255);
+		x.lx->recheckSweepSec = 0;                                     // frames here are microseconds apart: no pacing
 		g_backdrops.push_back({ 400, 380, 440, 420, 0, 0 });            // a backdrop added at run time...
 		for (int i = 0; i < 200 && !g.solid(Bd, 420 / CELL, 400 / CELL); ++i) x.LumenHandle();
 		CHECK(g.solid(Bd, 420 / CELL, 400 / CELL) && x.lx->scanner.tilesChanged() > 0);   // ...is found by itself
 		g_backdrops.pop_back();                                         // and when it goes away again, so do its cells
 		for (int i = 0; i < 200 && g.solid(Bd, 420 / CELL, 400 / CELL); ++i) x.LumenHandle();
 		CHECK(!g.solid(Bd, 420 / CELL, 400 / CELL));
+		x.lx->recheckSweepSec = 0.5;
 		g_backdrops.push_back({ 400, 380, 440, 420, 0, 0 });
 		x.RescanBackdrops(); x.LumenHandle();                         // "Update shadows on backdrops" still reads everything at once
 		CHECK(g.solid(Bd, 420 / CELL, 400 / CELL));
@@ -748,8 +750,18 @@ int main() {
 		setMask(300, 150, 320, 250); { sMask* m = reinterpret_cast<sMask*>(map.extMask.data()); std::uint8_t* bits = reinterpret_cast<std::uint8_t*>(m) + sizeof(sMask);
 			for (int y = 0; y < MH; ++y) for (int xx = 0; xx < MW; ++xx) bits[(size_t)y * WB + (xx >> 3)] &= (std::uint8_t)~(1u << (xx & 7));
 			for (int y = 50; y < 150; ++y) for (int xx = 140; xx < 160; ++xx) bits[(size_t)y * WB + (xx >> 3)] |= (std::uint8_t)(1u << (xx & 7)); }   // the wall moved to x 240..260
+		x.lx->recheckSweepSec = 0;                                     // frames here are microseconds apart: no pacing
 		for (int i = 0; i < 400 && g.solid(0, 310 / CELL, 200 / CELL); ++i) x.LumenHandle();   // the re-check finds it
 		CHECK(!g.solid(0, 310 / CELL, 200 / CELL) && g.solid(0, 250 / CELL, 200 / CELL));
+		{   // only tiles some light reaches are re-checked
+			auto& X = x.lx->extCasters.begin()->second;
+			CHECK(X.nearTiles > 0);
+			x.SetLightEnabled(1, 0); x.LumenHandle();
+			const int cur = X.cursor; x.LumenHandle();
+			CHECK(X.nearTiles == 0 && X.cursor == cur);
+			x.SetLightEnabled(1, 1);
+		}
+		x.lx->recheckSweepSec = 0.5;
 		map.ho.x = 150; x.LumenHandle();                                // the object moves: read again at its new place
 		CHECK(g.solid(0, 300 / CELL, 200 / CELL) && !g.solid(0, 250 / CELL, 200 / CELL));
 		x.SetObjectShadowLayer(&map, 2); x.LumenHandle();
@@ -943,7 +955,7 @@ int main() {
 		Frame huge; huge.hdr.Width = 20000; huge.hdr.Height = 20000;
 		RunHeader rs, rh2; rs.rhFrame = &small; rh2.rhFrame = &huge; EDITDATA es, eh; RunObject os, oh;
 		Extension xs(&rs, &os, &es), xh(&rh2, &oh, &eh);
-		auto wallMB = [](int w, int h, int c) { return std::ceil((double)w / c) * std::ceil((double)h / c) * (1.0 * 2 + 2.0) / 1048576.0; };   // 1 byte per layer grid, 2 for the GPU copy
+		auto wallMB = [](int w, int h, int c) { return std::ceil((double)w / c) * std::ceil((double)h / c) * 2.0 / 1048576.0; };   // 1 byte per cell for each of two layer grids (the GPU map lives only on the card)
 		CHECK(xs.lx->engine.grid().cell() == 2 && std::wcsstr(xs.MemoryUsage(), L"2 px cells") != nullptr);
 		const int ch = xh.lx->engine.grid().cell();
 		CHECK(ch > 2 && wallMB(20000, 20000, ch) <= 64.0 && wallMB(20000, 20000, ch - 1) > 64.0);   // the finest that fits

@@ -331,7 +331,7 @@ void Engine::gpuFrame(GpuFrame& f) {
 		if (!g.hits && !gpuRays_) g.rays = 0;
 		f.lights.push_back(g);
 	}
-	// Obstacle mask over the cells the output covers: bit k = layer k (layers above 6 share bit 6), bit 7 = backdrops. Built
+	// Obstacle mask over the cells the output covers: bit k = layer k (layers above 14 share bit 14), bit 15 = backdrops. Built
 	// with a margin of 64 cells, so scrolling rebuilds and uploads it only every 64 cells, and only when some light casts
 	// rays (the shader reads it for nothing else).
 	const IRect r{ std::max(0, floorDiv(ox_ * d, C)), std::max(0, floorDiv(oy_ * d, C)),
@@ -341,23 +341,6 @@ void Engine::gpuFrame(GpuFrame& f) {
 	const IRect& m = gpuMaskRect_;
 	const bool inside = gpuRays_ ? (m.l == 0 && m.t == 0 && m.r == grid_.cellsWide() && m.b == grid_.cellsHigh())
 	                             : (r.l >= m.l && r.t >= m.t && r.r <= m.r && r.b <= m.b);
-	const int cw = grid_.cellsWide();
-	// cells (x0..x1, y0..y1) of the mask from the grid, every layer OR'ed (m is gpuMaskRect_, read at each call)
-	auto fill = [&](int x0, int y0, int x1, int y1) {
-		const int mw = std::max(0, m.r - m.l);
-		std::uint16_t* base = gpuMask_.data();
-		for (int y = y0; y < y1; ++y) std::fill(base + (std::ptrdiff_t)(y - m.t) * mw + (x0 - m.l), base + (std::ptrdiff_t)(y - m.t) * mw + (x1 - m.l), (std::uint16_t)0);
-		for (int id : grid_.layerIds()) {
-			const ObstacleGrid::Count* src = grid_.layerData(id);
-			if (!src) continue;
-			const std::uint16_t bit = id == kBackdropLayer ? 0x8000 : (std::uint16_t)(1u << std::min(14, std::max(0, id)));
-			for (int y = y0; y < y1; ++y) {
-				const ObstacleGrid::Count* row = src + (size_t)y * cw;
-				std::uint16_t* out = base + (std::ptrdiff_t)(y - m.t) * mw - m.l;   // indexed with grid columns
-				for (int x = x0; x < x1; ++x) if (row[x]) out[x] |= bit;
-			}
-		}
-	};
 	f.maskFull = false; f.maskUpdates.clear();
 	if (!anyRays) {
 		if (!gpuDirty_.empty()) { gpuMaskStale_ = true; gpuDirty_.clear(); }   // nobody reads it now: rebuilt when needed
@@ -367,9 +350,7 @@ void Engine::gpuFrame(GpuFrame& f) {
 		const int M = 64;
 		gpuMaskRect_ = gpuRays_ ? IRect{ 0, 0, grid_.cellsWide(), grid_.cellsHigh() }
 		                        : IRect{ std::max(0, r.l - M), std::max(0, r.t - M), std::min(grid_.cellsWide(), r.r + M), std::min(grid_.cellsHigh(), r.b + M) };
-		gpuMask_.assign((size_t)std::max(0, gpuMaskRect_.r - gpuMaskRect_.l) * std::max(0, gpuMaskRect_.b - gpuMaskRect_.t), 0);
 		gpuDirty_.clear();
-		fill(m.l, m.t, m.r, m.b);
 		gpuMaskStale_ = false; ++gpuMaskVersion_; f.maskFull = true;
 	} else if (!gpuDirty_.empty()) {
 		// Only what changed: a moving shadow caster or newly read backdrops touch a few cells, not the whole mask.
@@ -378,7 +359,6 @@ void Engine::gpuFrame(GpuFrame& f) {
 			const int x0 = std::max(m.l, floorDiv(d.l, C)), x1 = std::min(m.r, ceilDiv(d.r, C));
 			const int y0 = std::max(m.t, floorDiv(d.t, C)), y1 = std::min(m.b, ceilDiv(d.b, C));
 			if (x1 <= x0 || y1 <= y0) continue;
-			fill(x0, y0, x1, y1);
 			f.maskUpdates.push_back({ x0 - m.l, y0 - m.t, x1 - x0, y1 - y0 });
 			area += (long)(x1 - x0) * (y1 - y0);
 		}
@@ -397,8 +377,30 @@ void Engine::gpuFrame(GpuFrame& f) {
 	}
 	f.maskX = gpuMaskRect_.l; f.maskY = gpuMaskRect_.t;
 	f.maskW = std::max(0, gpuMaskRect_.r - gpuMaskRect_.l); f.maskH = std::max(0, gpuMaskRect_.b - gpuMaskRect_.t);
-	f.mask = gpuMask_.empty() ? nullptr : gpuMask_.data();
+	// The mask's cells are filled straight from the wall grids when the renderer sends them (no copy kept: on a large frame
+	// it was as big as the wall grids themselves).
+	const IRect mr = gpuMaskRect_;
+	if (f.maskW > 0 && f.maskH > 0)
+		f.fillMask = [this, mr](int x, int y, int w, int h, std::uint16_t* out) { fillGpuMask(mr.l + x, mr.t + y, w, h, out); };
+	else f.fillMask = nullptr;
 	f.maskVersion = gpuMaskVersion_;
+}
+
+void Engine::fillGpuMask(int cx, int cy, int w, int h, std::uint16_t* out) const {
+	std::fill(out, out + (size_t)w * h, (std::uint16_t)0);
+	const int cw = grid_.cellsWide(), ch = grid_.cellsHigh();
+	const int x0 = std::max(0, cx), x1 = std::min(cw, cx + w), y0 = std::max(0, cy), y1 = std::min(ch, cy + h);
+	if (x1 <= x0 || y1 <= y0) return;
+	for (int id : grid_.layerIds()) {
+		const ObstacleGrid::Count* src = grid_.layerData(id);
+		if (!src) continue;
+		const std::uint16_t bit = id == kBackdropLayer ? 0x8000 : (std::uint16_t)(1u << std::min(14, std::max(0, id)));
+		for (int y = y0; y < y1; ++y) {
+			const ObstacleGrid::Count* row = src + (size_t)y * cw;
+			std::uint16_t* o = out + (size_t)(y - cy) * w;
+			for (int x = x0; x < x1; ++x) if (row[x]) o[x - cx] |= bit;
+		}
+	}
 }
 
 Engine::Memory Engine::memory() const {
@@ -409,7 +411,6 @@ Engine::Memory Engine::memory() const {
 		m.lightCaches += c.data.capacity() + c.hits.capacity() * sizeof(float) + c.rgb.capacity() * sizeof(std::uint32_t);
 	}
 	m.lightmap = (out_.capacity() + accum_.capacity() + tint_.capacity()) * sizeof(std::uint32_t);
-	m.gpuObstacleMap = gpuMask_.capacity() * sizeof(std::uint16_t);
 	return m;
 }
 
@@ -882,6 +883,7 @@ void BackdropScanner::reset(int frameW, int frameH, int cell) {
 	state_.assign((size_t)tw_ * th_, 0);
 	queue_.clear();
 	tests_ = cells_ = 0; done_ = 0;
+	cursor_ = 0; sweepTiles_ = -1; sweepCount_ = 0; quota_ = 0; sweepStarted_ = false;
 }
 
 void BackdropScanner::request(const IRect& region) {
@@ -945,9 +947,16 @@ long BackdropScanner::step(Engine& e, const HitTest& test, long budget) {
 	return used;
 }
 
-BackdropScanner::Recheck BackdropScanner::recheck(Engine& e, const HitTest& test, const std::vector<IRect>& regions, double budgetMs) {
+BackdropScanner::Recheck BackdropScanner::recheck(Engine& e, const HitTest& test, const std::vector<IRect>& regions, double budgetMs, double dtSec, double sweepSec) {
 	Recheck r;
 	if (state_.empty() || regions.empty()) return r;
+	if (cursor_ == 0 && sweepStarted_) { sweepTiles_ = sweepCount_; sweepCount_ = 0; sweepStarted_ = false; }   // ended last call
+	const bool paced = dtSec > 0 && sweepTiles_ >= 0;   // until one sweep has finished its size is unknown: budget only
+	if (paced) {
+		const double per = sweepSec > 0 ? std::min(1.0, std::min(dtSec, 0.25) / sweepSec) : 1.0;
+		quota_ = std::min((double)std::max(1, sweepTiles_), quota_ + std::max(1, sweepTiles_) * per);
+		if (quota_ < 1) return r;
+	}
 	const auto t0 = std::chrono::steady_clock::now();
 	const int cpt = tile_ / cell_, total = tw_ * th_;
 	const ObstacleGrid& g = e.grid();
@@ -955,6 +964,10 @@ BackdropScanner::Recheck BackdropScanner::recheck(Engine& e, const HitTest& test
 	// At most one sweep over all tiles per call (most are skipped quickly: not scanned, or no light reaches them).
 	for (int n = 0; n < total; ++n) {
 		const int t = cursor_;
+		if (t == 0) {                                // a sweep starts; the one that just finished paces the next
+			if (sweepStarted_) sweepTiles_ = sweepCount_;
+			sweepCount_ = 0; sweepStarted_ = true;
+		}
 		cursor_ = (cursor_ + 1) % total;
 		if (state_[(size_t)t] != 2) continue;
 		const int tx = t % tw_, ty = t / tw_;
@@ -962,6 +975,7 @@ BackdropScanner::Recheck BackdropScanner::recheck(Engine& e, const HitTest& test
 		bool inside = false;
 		for (const IRect& q : regions) if (px.l >= q.l && px.t >= q.t && px.r <= q.r && px.b <= q.b) { inside = true; break; }
 		if (!inside) continue;
+		++sweepCount_;
 		fresh.clear(); old.clear();
 		long used = 0;
 		scan(tx * cpt, ty * cpt, (tx + 1) * cpt, (ty + 1) * cpt, test, fresh, used);
@@ -977,6 +991,7 @@ BackdropScanner::Recheck BackdropScanner::recheck(Engine& e, const HitTest& test
 			cells_ += (long)fresh.size() - (long)old.size();
 			++r.tilesChanged;
 		}
+		if (paced && (quota_ -= 1) < 1) break;
 		if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() >= budgetMs) break;
 	}
 	r.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();

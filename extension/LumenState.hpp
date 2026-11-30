@@ -21,6 +21,10 @@ struct LumenState {
 	bool backdropPlatforms = true;   // platform backdrops cast shadows too
 	long backdropBudget = 20000;     // collision tests per tick at most
 	double backdropRecheckMs = 0.25; // time per frame for looking at read backdrops again (0 = never)
+	// Re-checks (backdrops, extension masks) go over the tiles in light reach once per recheckSweepSec, within the time
+	// caps; a calm scene then costs a few tiles a frame instead of the whole cap.
+	double recheckSweepSec = 0.5;
+	std::chrono::steady_clock::time_point bdLastRecheck{}, extLastRecheck{};
 	double bdRecheckMs = 0, bdTestUs = 0;   // last re-check's time; measured cost of one Fusion collision test
 	std::string backdropStatus = "waiting";
 	int backdropMeaning = 0;         // what TRUE from Fusion's mask test means: 0 = detect, 1 = obstacle, 2 = free
@@ -127,6 +131,8 @@ struct LumenState {
 		int gx0 = 0, gy0 = 0, tilesX = 0, tilesY = 0;
 		std::vector<std::array<std::uint64_t, 4>> tiles;   // solid cells per tile
 		int cursor = 0;                          // re-check: next tile
+		double quota = 0;                        // re-check pacing: tiles that may still be checked (carried over)
+		int nearTiles = 0;                       // tiles within some light's reach, last frame
 		bool read = false;                       // read completely once
 		std::string note = "not read yet";
 		long solidCells = 0;

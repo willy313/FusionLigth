@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -145,9 +146,15 @@ struct GpuFrame {
 	bool premultiply = false;            // output colour multiplied by coverage (Direct3D 11 surfaces may expect it)
 	// obstacle mask: 16 bits per grid cell, bit k = Lumen layer k (layers above 14 share bit 14), bit 15 = backdrops
 	int maskX = 0, maskY = 0, maskW = 0, maskH = 0;   // in cells
-	const std::uint16_t* mask = nullptr;
+	// Fills w x h cells from (x, y), relative to maskX / maskY, into out (row-major, w per row). Set by the engine, valid
+	// for this frame; the mask is not kept as a copy (on a large frame it would be as big as the wall grids).
+	std::function<void(int x, int y, int w, int h, std::uint16_t* out)> fillMask;
+	std::uint16_t maskAt(int x, int y) const {
+		if (!fillMask || x < 0 || y < 0 || x >= maskW || y >= maskH) return 0;
+		std::uint16_t v = 0; fillMask(x, y, 1, 1, &v); return v;
+	}
 	// Rays cast on the graphics card (GpuLight::hits is then null): the renderer recasts the rows of lights whose
-	// hitsVersion changed, walking `mask`, which then covers the whole frame.
+	// hitsVersion changed, walking the obstacle mask, which then covers the whole frame.
 	bool raysOnGpu = false;
 	std::uint64_t maskVersion = 0;
 	// What changed since the previous version (maskVersion - 1): either everything (maskFull) or these boxes, in cells
@@ -242,9 +249,7 @@ inline float gpuReferenceRay(const GpuFrame& f, const GpuLight& L, int k) {
 	if (!rayInShape(L.sp, dx, dy, L.rays)) return kGpuNoHit;   // outside a cone: not cast
 	const float maxDist = L.radius + C + L.edge;
 	auto solidAt = [&](int x, int y) {
-		const int mx = x - f.maskX, my = y - f.maskY;
-		if (!f.mask || mx < 0 || my < 0 || mx >= f.maskW || my >= f.maskH) return false;
-		return (f.mask[(size_t)my * f.maskW + mx] & L.solidMask) != 0;
+		return (f.maskAt(x - f.maskX, y - f.maskY) & L.solidMask) != 0;
 	};
 	int cx = (int)std::floor(L.x / C), cy = (int)std::floor(L.y / C);
 	const int sx = dx > 0 ? 1 : -1, sy = dy > 0 ? 1 : -1;
@@ -293,7 +298,7 @@ inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const Gp
 			else {
 				bool solid = false;
 				const int cx = (int)std::floor(wx / f.cell) - f.maskX, cy = (int)std::floor(wy / f.cell) - f.maskY;
-				if (f.mask && cx >= 0 && cy >= 0 && cx < f.maskW && cy < f.maskH) solid = (f.mask[(size_t)cy * f.maskW + cx] & L.solidMask) != 0;
+				solid = (f.maskAt(cx, cy) & L.solidMask) != 0;
 				const float tol = solid ? tolSolid : tolEmpty;
 				const float v0 = (std::min)(1.0f, (std::max)(0.0f, (h0 + tol - dist) / f.soft));
 				const float v1 = (std::min)(1.0f, (std::max)(0.0f, (h1 + tol - dist) / f.soft));

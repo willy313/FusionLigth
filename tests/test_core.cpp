@@ -583,6 +583,21 @@ static void test_backdrop_recheck() {
 	CHECK(r2.tilesChecked == 1);
 	auto r3 = sc.recheck(e, test, all, 0.0);
 	CHECK(r3.tilesChecked == 1);
+	// paced: tiles in reach go round once per half second, however much time the budget would allow
+	BackdropScanner sp; sp.reset(1000, 1000, 8); sp.request(IRect{ 0, 0, 1000, 1000 }); sp.step(e, test, 100000000);
+	CHECK(sp.sweepTiles() == -1);
+	auto q0 = sp.recheck(e, test, all, 1e9, 1.0 / 60);       // no sweep finished yet: the budget alone
+	CHECK(q0.tilesChecked == 64);
+	auto q1 = sp.recheck(e, test, all, 1e9, 1.0 / 60);       // the first sweep counted 64 tiles: 64 / 30 per 60 Hz frame
+	CHECK(sp.sweepTiles() == 64 && q1.tilesChecked == 2);
+	int sum = q1.tilesChecked;
+	for (int i = 1; i < 30; ++i) sum += sp.recheck(e, test, all, 1e9, 1.0 / 60).tilesChecked;
+	CHECK(sum >= 63 && sum <= 65);                              // half a second: one sweep (fractions carried)
+	auto q2 = sp.recheck(e, test, all, 1e9, 5.0);              // a long pause does not make one frame do more than a sweep
+	CHECK(q2.tilesChecked <= 64);
+	auto q3 = sp.recheck(e, test, { IRect{ 0, 0, 128, 128 } }, 1e9, 1.0 / 60);   // the sweep shrinks with the reach
+	for (int i = 0; i < 70; ++i) sp.recheck(e, test, { IRect{ 0, 0, 128, 128 } }, 1e9, 1.0 / 60);
+	CHECK(q3.tilesChecked <= 2 && sp.sweepTiles() == 1);
 }
 
 static void test_backdrop_layer_blocks_lights() {
@@ -728,7 +743,7 @@ static void test_gpu_rays() {
 	gpu.addObstacle(0, { 500, 500, 520, 520 }); gpu.render(V);
 	GpuFrame fg3; gpu.gpuFrame(fg3);
 	CHECK(!fg3.maskFull && fg3.maskUpdates.size() == 1 && fg3.maskUpdates[0].x == 500 / 8 && fg3.maskW == 1000 / 8);
-	CHECK((fg3.mask[(size_t)(510 / 8) * fg3.maskW + 510 / 8] & 1) != 0);
+	CHECK((fg3.maskAt(510 / 8, 510 / 8) & 1) != 0);
 	gpu.setGpuRays(false); gpu.render(V);
 	GpuFrame fg4; gpu.gpuFrame(fg4);
 	CHECK(!fg4.raysOnGpu && fg4.lights[0].hits != nullptr && gpu.stats().raysCast > 0);   // back to processor rays
@@ -869,7 +884,7 @@ static void test_gpu_matches_cpu() {
 		cpu.render(V);
 		CHECK(gpu.render(V) && gpu.pixels().empty());
 		GpuFrame f; gpu.gpuFrame(f);
-		CHECK(f.width == cpu.mapWidth() && f.height == cpu.mapHeight() && f.lights.size() == 3 && f.mask && f.maskW > 0);
+		CHECK(f.width == cpu.mapWidth() && f.height == cpu.mapHeight() && f.lights.size() == 3 && f.fillMask && f.maskW > 0);
 		CHECK(f.lights[0].rays > 0 && f.lights[0].solidMask == 0x8001 && f.lights[1].solidMask == 0x8002);
 		int worstA = 0, worstC = 0;
 		for (int j = 0; j < f.height; ++j)
@@ -923,13 +938,22 @@ static void test_gpu_matches_cpu() {
 		CHECK(!p1.maskFull && p1.maskUpdates.size() == 1 && p1.maskVersion == f5.maskVersion + 1);
 		const GpuFrame::Box b = p1.maskUpdates[0];
 		CHECK(b.w == 3 && b.h == 3 && b.x == 96 / 8 - p1.maskX && b.y == 296 / 8 - p1.maskY);   // 8 px cells: 96..120 x 296..320
-		std::vector<std::uint8_t> patched(p1.mask, p1.mask + (size_t)p1.maskW * p1.maskH);
+		// the box's cells, filled straight from the grids, hold the new wall; a block fill equals cell-by-cell reads
+		std::vector<std::uint16_t> box((size_t)b.w * b.h);
+		p1.fillMask(b.x, b.y, b.w, b.h, box.data());
+		CHECK(box[(size_t)1 * b.w + 1] & 1);
+		bool same = true;
+		for (int y = 0; y < b.h; ++y) for (int x = 0; x < b.w; ++x) same &= box[(size_t)y * b.w + x] == p1.maskAt(b.x + x, b.y + y);
+		CHECK(same);
+		std::vector<std::uint16_t> edge(16, 7);              // a block running off the map is zero outside it
+		p1.fillMask(p1.maskW - 2, 0, 4, 4, edge.data());
+		CHECK(edge[2] == 0 && edge[3] == 0 && edge[15] == 0);
 		e.setGpuMode(false); e.setGpuMode(true); e.render(V);   // forces a full rebuild
 		GpuFrame p2; e.gpuFrame(p2);
-		CHECK(p2.maskFull && p2.maskW == p1.maskW && std::equal(patched.begin(), patched.end(), p2.mask));
+		CHECK(p2.maskFull && p2.maskW == p1.maskW && p2.maskAt(b.x + 1, b.y + 1) == box[(size_t)1 * b.w + 1]);
 		e.removeObstacle(0, { 100, 300, 120, 320 }); e.render(V);
 		GpuFrame p3; e.gpuFrame(p3);
-		CHECK(!p3.maskFull && p3.maskUpdates.size() == 1 && p3.mask[(size_t)(310 / 8 - p3.maskY) * p3.maskW + (110 / 8 - p3.maskX)] == 0);
+		CHECK(!p3.maskFull && p3.maskUpdates.size() == 1 && p3.maskAt(110 / 8 - p3.maskX, 310 / 8 - p3.maskY) == 0);
 		GpuFrame p4; e.gpuFrame(p4);
 		CHECK(p4.maskVersion == p3.maskVersion && p4.maskUpdates.empty());   // nothing new: same version
 	}

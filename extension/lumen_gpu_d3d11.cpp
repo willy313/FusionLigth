@@ -172,16 +172,31 @@ public:
 		if (!ensureMask(mw, mh, err)) return false;
 		if (f.maskVersion != maskVersion_ || !maskFilled_) {
 			// Only the changed boxes when this is the very next version of a mask we hold; otherwise all of it.
-			const bool partial = maskFilled_ && !f.maskFull && f.maskVersion == maskVersion_ + 1 && f.mask && f.maskW > 0;
+			// The cells are filled from the wall grids as they are sent (the engine keeps no copy of the map); a whole map goes
+			// in bands of rows, so only a few MB are ever held for it.
+			const bool partial = maskFilled_ && !f.maskFull && f.maskVersion == maskVersion_ + 1 && f.fillMask && f.maskW > 0;
 			if (partial) {
 				for (const GpuFrame::Box& b : f.maskUpdates) {
+					maskStage_.resize((size_t)b.w * b.h);
+					f.fillMask(b.x, b.y, b.w, b.h, maskStage_.data());
 					D3D11_BOX box = { (UINT)b.x, (UINT)b.y, 0, (UINT)(b.x + b.w), (UINT)(b.y + b.h), 1 };
-					ctx_->UpdateSubresource(maskTex_, 0, &box, f.mask + (size_t)b.y * f.maskW + b.x, (UINT)(f.maskW * 2), 0);
+					ctx_->UpdateSubresource(maskTex_, 0, &box, maskStage_.data(), (UINT)(b.w * 2), 0);
 					passBytes_ += (std::uint64_t)b.w * b.h * 2;
 				}
 				maskPartial_ += (long)f.maskUpdates.size();
-			} else if (f.mask && f.maskW > 0 && f.maskH > 0) { ctx_->UpdateSubresource(maskTex_, 0, nullptr, f.mask, (UINT)(f.maskW * 2), 0); ++maskFullUploads_; passBytes_ += (std::uint64_t)f.maskW * f.maskH * 2; }
+			} else if (f.fillMask && f.maskW > 0 && f.maskH > 0) {
+				const int band = (std::max)(1, (std::min)(f.maskH, (int)((4u << 20) / ((unsigned)f.maskW * 2))));   // about 4 MB
+				maskStage_.resize((size_t)f.maskW * band);
+				for (int y = 0; y < f.maskH; y += band) {
+					const int h = (std::min)(band, f.maskH - y);
+					f.fillMask(0, y, f.maskW, h, maskStage_.data());
+					D3D11_BOX box = { 0, (UINT)y, 0, (UINT)f.maskW, (UINT)(y + h), 1 };
+					ctx_->UpdateSubresource(maskTex_, 0, &box, maskStage_.data(), (UINT)(f.maskW * 2), 0);
+				}
+				++maskFullUploads_; passBytes_ += (std::uint64_t)f.maskW * f.maskH * 2;
+			}
 			else { const UINT16 zero = 0; D3D11_BOX b = { 0, 0, 0, 1, 1, 1 }; ctx_->UpdateSubresource(maskTex_, 0, &b, &zero, 2, 0); }
+			if (maskStage_.capacity() > ((size_t)1 << 20)) std::vector<std::uint16_t>().swap(maskStage_);   // not kept between sends
 			maskVersion_ = f.maskVersion; maskFilled_ = true;
 		}
 		FrameCB fc = {};
@@ -189,7 +204,7 @@ public:
 		fc.ambient = f.ambient; fc.soft = f.soft; fc.lightCount = (UINT)n; fc.tint = f.tint ? 1u : 0u;
 		fc.ambR = ((f.ambientColor >> 16) & 0xFF) / 255.0f; fc.ambG = ((f.ambientColor >> 8) & 0xFF) / 255.0f; fc.ambB = (f.ambientColor & 0xFF) / 255.0f;
 		fc.premultiply = f.premultiply ? 1.0f : 0.0f;
-		fc.maskX = f.maskX; fc.maskY = f.maskY; fc.maskW = f.mask ? f.maskW : 0; fc.maskH = f.mask ? f.maskH : 0;
+		fc.maskX = f.maskX; fc.maskY = f.maskY; fc.maskW = f.fillMask ? f.maskW : 0; fc.maskH = f.fillMask ? f.maskH : 0;
 		ctx_->UpdateSubresource(cbFrame_, 0, nullptr, &fc, 0, 0);
 		passBytes_ += sizeof fc;
 		++passNo_;
@@ -384,6 +399,7 @@ private:
 	ID3D11Texture2D* maskTex_ = nullptr; ID3D11ShaderResourceView* maskSrv_ = nullptr; int maskW_ = 0, maskH_ = 0;
 	std::uint64_t maskVersion_ = ~0ull; bool maskFilled_ = false;
 	long maskFullUploads_ = 0, maskPartial_ = 0;
+	std::vector<std::uint16_t> maskStage_;      // cells being sent; freed after a large send
 	std::vector<int> rowIds_; std::vector<std::uint64_t> rowVersions_;
 	std::vector<LightCB> lights_;
 	GpuTiles tiles_;

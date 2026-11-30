@@ -133,6 +133,9 @@ public:
 	void setGpuRays(bool on);
 	bool gpuRays() const { return gpuMode_ && gpuRays_; }
 	void gpuFrame(GpuFrame& f);
+	// w x h cells of the graphics card's obstacle mask from (cx, cy) (grid cells) into out, row-major: bit k = Lumen layer k
+	// (above 14 share 14), bit 15 = backdrops.
+	void fillGpuMask(int cx, int cy, int w, int h, std::uint16_t* out) const;
 	Engine(int frameW, int frameH) : Engine(frameW, frameH, Settings()) {}
 
 	// --- lights ---
@@ -220,7 +223,7 @@ public:
 	// recompose it: render() returns false and the old picture may be drawn at any position that covers the window.
 	bool uniformOutput() const { return uniform_; }
 	// Memory the engine holds, by part (bytes)
-	struct Memory { std::size_t wallGrids = 0, lightCaches = 0, lightmap = 0, gpuObstacleMap = 0; int wallLayers = 0; };
+	struct Memory { std::size_t wallGrids = 0, lightCaches = 0, lightmap = 0; int wallLayers = 0; };
 	Memory memory() const;
 	// Calls f(light) for every enabled light.
 	template <class F> void forEachEnabledLight(F f) const { for (const auto& kv : lights_) if (kv.second.enabled) f(kv.second); }
@@ -282,11 +285,10 @@ private:
 	std::unique_ptr<WorkerPool> pool_;
 	bool gpuMode_ = false;
 	std::vector<int> visibleIds_;
-	std::vector<std::uint16_t> gpuMask_;
 	bool gpuRays_ = false;                 // GPU mode: the graphics card casts the rays (see setGpuRays)
 	IRect gpuMaskRect_{ 0, 0, 0, 0 };
 	bool gpuMaskStale_ = true;
-	std::vector<IRect> gpuDirty_;          // obstacle changes (world pixels) not yet in gpuMask_
+	std::vector<IRect> gpuDirty_;          // obstacle changes (world pixels) not yet sent to the graphics card
 	std::uint64_t gpuMaskVersion_ = 0, hitsCounter_ = 0;
 };
 
@@ -304,8 +306,12 @@ public:
 	// Reads tiles already scanned again, in turn, and patches the ones whose backdrops changed (backdrops added or removed
 	// while the frame runs: Fusion does not tell extensions). Only tiles completely inside one of `regions` (frame pixels)
 	// are checked. Stops after budgetMs milliseconds; the next call goes on where this one stopped.
+	// Paced: with dtSec > 0 (seconds since the last call) it checks only as many tiles as it takes to go over the tiles in
+	// reach once every sweepSec seconds (fractions carried over), so a calm scene costs a few tiles per frame instead of
+	// the whole budget every frame. dtSec <= 0: no pacing, only the time budget.
 	struct Recheck { long tests = 0; int tilesChecked = 0, tilesChanged = 0; double ms = 0; };
-	Recheck recheck(Engine& e, const HitTest& test, const std::vector<IRect>& regions, double budgetMs);
+	Recheck recheck(Engine& e, const HitTest& test, const std::vector<IRect>& regions, double budgetMs, double dtSec = 0, double sweepSec = 0.5);
+	int sweepTiles() const { return sweepTiles_; }   // tiles in reach in the last full sweep (-1: no sweep finished yet)
 	long tilesRechecked() const { return rechecked_; }
 	long tilesChanged() const { return changed_; }
 	bool idle() const { return queue_.empty(); }
@@ -323,6 +329,9 @@ private:
 	int done_ = 0;
 	int cursor_ = 0;                                 // recheck: the next tile to look at
 	long rechecked_ = 0, changed_ = 0;
+	int sweepTiles_ = -1, sweepCount_ = 0;           // recheck pacing: tiles in reach in the last sweep, and in this one
+	double quota_ = 0;                               // recheck pacing: tiles that may still be checked (carried over)
+	bool sweepStarted_ = false;
 };
 
 } // namespace lumen

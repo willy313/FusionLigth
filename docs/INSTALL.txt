@@ -138,7 +138,8 @@ Speed
   * In Direct3D 11 the graphics card casts the shadow rays too (DebugInfo$( "rays ... on the graphics card", and
     "light rows recast on the card"). "Debug: GPU ray casting" 0 hands them back to the processor, for comparing.
   * Backdrops added or removed while the frame runs are found by themselves: Lumen looks at the backdrops it has read
-    again, a little each frame (at most 0.25 ms), and patches what changed. DebugInfo$( shows the re-check's time per
+    again, the parts some light reaches, going round them about twice a second (at most 0.25 ms per frame; a calm scene
+    costs a few tiles a frame), and patches what changed. DebugInfo$( shows the re-check's time per
     frame and the measured cost of one Fusion collision test. "Update shadows on backdrops" still reads everything at once.
   * DebugInfo$( starts with "hardware: ...": processor time per frame, data sent to the graphics card per second, its
     memory used by Lumen, and bytes written to disk. When Lumen does more to the machine than it should, a WARNING comes
@@ -228,8 +229,8 @@ Other extensions' objects as shadow casters
 -------------------------------------------
 "Make X cast shadows on Lumen layer N" also takes objects of other extensions (a Tiled map, for example). Lumen asks the
 object for its collision mask, the one Fusion uses for "Collision between ... and ...", and its solid pixels become walls
-on that Lumen layer. A big mask is read once (in tiles), and a re-check (at most 0.25 ms per frame) patches the tiles that
-change; a moved object is read again. If the extension gives no mask, its rectangle casts the shadow and LastError$( says
+on that Lumen layer. A big mask is read once (in tiles), and a re-check of the tiles some light reaches (about twice a
+second, at most 0.25 ms per frame) patches the tiles that change; a moved object is read again. If the extension gives no mask, its rectangle casts the shadow and LastError$( says
 why. DebugInfo$( shows "extension masks: ...". Lumen finds the mask function in Fusion's table of extension entry points,
 after checking that table against its own entry; if the check fails, it uses rectangles and says so.
 
@@ -239,4 +240,5 @@ Shadow precision and memory
 1 follows walls pixel by pixel. Slopes show steps of this size. Large frames need more memory at fine settings: if the
 wall grids would go over about 64 MB, Lumen uses the next larger size, and DebugInfo$( and LastError$( say so. Changing it
 at run time ("Set shadow precision") reads all walls again. MemoryUsage$( (Performance) lists what Lumen holds: wall grids,
-light data, lightmap, obstacle map, light images, extension masks, textures, and graphics card memory.
+light data, lightmap, light images, extension masks, textures, and graphics card memory. The graphics card's obstacle map
+is filled from the wall grids as it is sent, so the processor holds it only once.
