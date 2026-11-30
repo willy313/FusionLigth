@@ -1311,8 +1311,46 @@ static bool objCaster(Extension& e, LumenState& S, long fixed, lumen::CasterInfo
 // layer (-1 = all layers) in the obstacle (0) or platform (1) plane. BackdropScanner turns those answers into grid cells.
 // Unless the frame has "Total collision mask" set, Fusion keeps the mask only around the window, so only tiles completely
 // inside the window are read; scrolling reveals and reads more. Backdrops that appear later need RescanBackdrops.
+#ifdef FUSION_INTERNAL_ACCESS
+// The Fusion layers whose backdrops cast shadows. "All layers" leaves out layers that do not scroll with the frame (a
+// scroll coefficient other than 1, as parallax backgrounds have): their backdrops are not where the frame's walls are,
+// and as the window scrolls they slide past the walls, so the re-check kept finding them moved (many tiles "changed"
+// every second, each recasting the lights near it). A layer picked by number is always read.
+static std::vector<int> backdropLayers(Extension& e, const LumenState& S, std::string& note) {
+	if (S.backdropFusionLayer >= 0) {
+		note = "Fusion layer " + std::to_string(S.backdropFusionLayer + 1);
+		const auto* fr = e.rhPtr->rhFrame;
+		if (fr && fr->LayerAccess && S.backdropFusionLayer < fr->NumberOfLayers) {
+			const auto& L = fr->LayerAccess[S.backdropFusionLayer];
+			if (std::fabs(L.xCoef - 1.0f) > 1e-4f || std::fabs(L.yCoef - 1.0f) > 1e-4f) note += " (a parallax layer: its shadows slide as the window scrolls)";
+		}
+		return { S.backdropFusionLayer };
+	}
+	const auto* fr = e.rhPtr->rhFrame;
+	if (!fr || !fr->LayerAccess || fr->NumberOfLayers <= 0) { note = "all layers"; return { -1 }; }
+	std::vector<int> out;
+	std::string skipped;
+	for (int i = 0; i < fr->NumberOfLayers; ++i) {
+		const auto& L = fr->LayerAccess[i];
+		if (std::fabs(L.xCoef - 1.0f) <= 1e-4f && std::fabs(L.yCoef - 1.0f) <= 1e-4f) out.push_back(i);
+		else skipped += (skipped.empty() ? "" : ", ") + std::to_string(i + 1);
+	}
+	if (skipped.empty()) { note = "all layers"; return { -1 }; }   // one test covers them all
+	note = "all layers but parallax layer" + std::string(skipped.find(',') != std::string::npos ? "s " : " ") + skipped;
+	return out;
+}
+#endif
+
 static void scanBackdrops(Extension& e, LumenState& S, const lumen::View& v) {
 	if (!S.backdropObstacles) return;
+#ifdef FUSION_INTERNAL_ACCESS
+	{   // which layers: checked every frame (cheap); a change reads the backdrops again
+		std::string note;
+		std::vector<int> layers = backdropLayers(e, S, note);
+		if (layers != S.bdLayers) { if (!S.bdLayers.empty()) S.backdropReset = true; S.bdLayers = std::move(layers); }
+		S.bdLayerNote = note;
+	}
+#endif
 	if (S.backdropReset) {
 		S.engine.clearBackdrops();
 		S.scanner.reset(S.frameW, S.frameH, S.engine.grid().cell());
@@ -1323,7 +1361,9 @@ static void scanBackdrops(Extension& e, LumenState& S, const lumen::View& v) {
 	auto test = e.rhPtr->rh4.rh4ColMaskTestRect;
 	if (!test) { S.backdropStatus = "no mask test routine"; return; }
 	HeaderObject* ho = e.rdPtr->get_rHo();
-	const int layer = S.backdropFusionLayer;
+	if (S.bdLayers.empty()) { S.backdropStatus = "no layer scrolls with the frame"; return; }
+	const int layer = S.bdLayers[0];                 // for working out what TRUE means
+	const std::vector<int>& layers = S.bdLayers;
 	const bool total = (e.rhPtr->rhFrame->hdr.Flags & LEF_TOTALCOLMASK) != 0;
 	const lumen::IRect win{ (std::max)(0, v.camX), (std::max)(0, v.camY), (std::min)(S.frameW, v.camX + v.width), (std::min)(S.frameH, v.camY + v.height) };
 	if ((S.bdTrueMeans == 0 || S.bdTrueMeans == -2) && S.backdropMeaning == 0 && !win.empty() && S.scanner.tilesDone() == 0) {
@@ -1359,7 +1399,10 @@ static void scanBackdrops(Extension& e, LumenState& S, const lumen::View& v) {
 	const bool trueIsObstacle0 = S.bdTrueMeans > 0;
 	const bool platforms0 = S.backdropPlatforms;
 	auto hitTest = [&](int x, int y, int w, int h) {
-		auto obstacle = [&](int plane) { return (test(ho, x, y, w, h, layer, plane) != FALSE) == trueIsObstacle0; };
+		auto obstacle = [&](int plane) {
+			for (int l : layers) if ((test(ho, x, y, w, h, l, plane) != FALSE) == trueIsObstacle0) return true;
+			return false;
+		};
 		return obstacle(0) || (platforms0 && obstacle(1));
 	};
 	if (S.scanner.idle()) {
@@ -1380,7 +1423,10 @@ static void scanBackdrops(Extension& e, LumenState& S, const lumen::View& v) {
 	const bool trueIsObstacle = S.bdTrueMeans > 0;
 	const bool platforms = S.backdropPlatforms;
 	S.scanner.step(S.engine, [&](int x, int y, int w, int h) {
-		auto obstacle = [&](int plane) { return (test(ho, x, y, w, h, layer, plane) != FALSE) == trueIsObstacle; };
+		auto obstacle = [&](int plane) {
+			for (int l : layers) if ((test(ho, x, y, w, h, l, plane) != FALSE) == trueIsObstacle) return true;
+			return false;
+		};
 		return obstacle(0) || (platforms && obstacle(1));
 	}, S.backdropBudget);
 	S.backdropStatus = S.scanner.idle() ? "ok" : "scanning";
@@ -2234,7 +2280,7 @@ const TCHAR* Extension::DebugInfo() {
 		"shadow shape mode %d state %d masks %d (copy alpha %d, copy mask %d, bank mask %d, box %d), last [%s], mask layout %s, "
 		"gpu: %s, direct: %s, color %s, last update %d uploads, write %.2f upload %.2f ms, "
 		"uploads %ld skipped %ld deferred %ld, frame skipping up to %d (skipped %ld, calculation %.2f ms on %d threads, upload cost %.1f ms), "
-		"backdrops %s (%s, %s): tiles %d queued %d, cells %ld, tests %ld, re-check %.3f ms per frame (%d tiles in reach, round every %.1f s; %ld tiles checked, %ld changed, %.2f us per Fusion test), "
+		"backdrops %s (%s, %s, %s): tiles %d queued %d, cells %ld, tests %ld, re-check %.3f ms per frame (%d tiles in reach, round every %.1f s; %ld tiles checked, %ld changed, %.2f us per Fusion test), "
 		"extension masks: %s (%.3f ms per frame), light images: %s (%d playing, %d cached), files: crash fallback %s, log %s (%s), handles %ld draws %ld (last frame %d) frame surface changes %d, display %s (full redraws %ld%s, zone draws %ld, clip at full redraw %s, at zone draw %s, draw %.2f ms, frames [%s]), standard drawing %s (%s, %ld draws, last frame: %ld pixels redrawn by Fusion, %ld of them back to the scene, %d screen zones, %ld pixels), ambient-only scrolls %ld",
 		st.lightsTotal, st.lightsVisible, st.lightsRecomputed, st.raysCast, st.raysGpu, st.composes,
 		S.engine.mapWidth(), S.engine.mapHeight(), S.engine.settings().divisor,
@@ -2245,7 +2291,7 @@ const TCHAR* Extension::DebugInfo() {
 		(G && G->directNote == "not used" && !g_directHistory.empty()) ? g_directHistory.c_str() : G ? G->directNote.c_str() : "-", S.engine.colorInUse() ? (S.engine.tintEnabled() ? "on" : "on (ambient only, colored lights off)") : (S.engine.tintEnabled() ? "off" : "off (colored lights off)"),
 		S.lastUploads, S.encodeMs + S.writeMs, S.loadMs,
 		S.uploads, S.uploadsSkipped, S.uploadsDeferred, S.frameSkipMax, S.framesSkipped, S.lastCalcMs, S.engine.threads() + 1, S.avgFullMs,
-		S.backdropObstacles ? "on" : "off", S.backdropStatus.c_str(), S.bdMeaningNote.c_str(), S.scanner.tilesDone(), S.scanner.tilesQueued(),
+		S.backdropObstacles ? "on" : "off", S.backdropStatus.c_str(), S.bdMeaningNote.c_str(), S.bdLayerNote.c_str(), S.scanner.tilesDone(), S.scanner.tilesQueued(),
 		S.scanner.cellsFound(), S.scanner.tests(), S.bdRecheckMs, S.scanner.sweepTiles(), S.recheckSweepSec, S.scanner.tilesRechecked(), S.scanner.tilesChanged(), S.bdTestUs, extText.c_str(), S.lastExtMs, S.imageNote.c_str(), (int)S.imagePlayers.size(), (int)S.imageCache.size(), g_crashMemory ? "on" : "off", g_logFiles ? "on" : "off", ("Lumen-*" + g_fileTag).c_str(), S.handles, S.draws, S.drawsLastFrame, S.frameSurfaceChanges,
 		S.softwareDisplay ? "standard" : "direct3d", S.redisplays, S.alwaysRedisplay ? ", every frame" : ", only on changes", S.zoneDraws, S.clipFull.c_str(), S.clipZone.c_str(), S.drawMs, S.frameTrace.c_str(),
 		!S.softDrawing ? "fusion" : S.softActive ? "lumen (experimental)" : "fusion", G ? G->softNote.c_str() : "-", S.softDraws, G ? G->soft.changedPixels() : 0L, G ? G->soft.restoredPixels() : 0L, S.softZones, S.softZonePixels, S.uniformMoves);

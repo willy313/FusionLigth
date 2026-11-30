@@ -151,7 +151,7 @@ In the order of the action menu.
 - **Update shadows on backdrops**: Update shadows on backdrops (after adding or removing backdrops)
 - **Backdrop shadow options (layers, platforms)**: Backdrop shadows <On> (1 = on, 0 = off) from Fusion layer <Fusion layer the backdrops are on> (0 = all), blocking lights on Lumen layer <Lumen layer whose lights they block> (-1 = all), platforms too <Platform backdrops cast shadows too> (1/0)
   - Integer: On (1) or off (0)
-  - Integer: Fusion layer the backdrops are on (0 = all Fusion layers)
+  - Integer: Fusion layer the backdrops are on (0 = all Fusion layers that scroll with the frame; parallax layers are read only when picked by number)
   - Integer: Lumen layer whose lights they block (-1 = all Lumen layers)
   - Integer: Platform backdrops cast shadows too (1/0)
 

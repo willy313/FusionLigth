@@ -93,7 +93,9 @@ Shadows
   * Backdrops (Insert > Backdrop) cast shadows when their obstacle type is Obstacle or Platform and the "Backdrop
     obstacles" property is ticked. Lumen reads them from Fusion's background collision mask, the same data Fusion uses
     for "test position against backdrops", 2x2 pixel cells exact (larger cells only on very big frames). By default backdrops of every Fusion layer block the
-    lights of every Lumen layer.
+    lights of every Lumen layer, except parallax layers (a scroll coefficient other than 1): their backdrops move at a
+    different speed than the walls, so their shadows would slide as the window scrolls. Pick such a layer by number in
+    "Backdrop shadow options" to read it anyway. DebugInfo$( says which layers are read.
       - "Backdrop shadow options": on/off, which Fusion layer (0 = all), which Lumen layer's lights they block (-1 = all),
         and whether Platform backdrops count.
       - Unless the frame has "Total collision mask" ticked (Frame properties), Fusion only keeps the collision mask around

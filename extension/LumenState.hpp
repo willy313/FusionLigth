@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 struct LumenGfx;   // Fusion surfaces; defined in LumenExt.cpp
 
@@ -27,6 +28,8 @@ struct LumenState {
 	std::chrono::steady_clock::time_point bdLastRecheck{}, extLastRecheck{};
 	double bdRecheckMs = 0, bdTestUs = 0;   // last re-check's time; measured cost of one Fusion collision test
 	std::string backdropStatus = "waiting";
+	std::vector<int> bdLayers;               // Fusion layers read for backdrop shadows (-1 = all in one test)
+	std::string bdLayerNote = "all layers";
 	int backdropMeaning = 0;         // what TRUE from Fusion's mask test means: 0 = detect, 1 = obstacle, 2 = free
 	int bdTrueMeans = 0;             // in use: 1 = obstacle, -1 = free (detected), -2 = free (assumed), 0 = not decided
 	std::string bdMeaningNote = "not decided";

@@ -528,10 +528,28 @@ int main() {
 		CHECK(!x.lx->scanner.idle());
 		for (int i = 0; i < 400 && !x.lx->scanner.idle(); ++i) x.LumenHandle();
 		CHECK(x.lx->scanner.idle() && g.solid(Bd, 1220 / CELL, 930 / CELL) && g_colMaskOutside == 0);
-		CHECK(std::wcsstr(x.DebugInfo(), L"backdrops on (ok, TRUE = obstacle (detected))") != nullptr);
+		CHECK(std::wcsstr(x.DebugInfo(), L"backdrops on (ok, TRUE = obstacle (detected), all layers)") != nullptr);
 		fr.hdr.Width = 2400; x.LumenHandle();                        // frame resized: grid cleared, backdrops read again
 		for (int i = 0; i < 400 && !x.lx->scanner.idle(); ++i) x.LumenHandle();
 		CHECK(g.solid(Bd, 320 / CELL, 230 / CELL));
+		{   // parallax layers (scroll coefficient not 1) are left out of "all layers": their backdrops slide past the walls
+			CHECK(g.solid(Bd, 110 / CELL, 320 / CELL));
+			RunFrameLayer lay[3]; lay[2].xCoef = 0.5f; fr.LayerAccess = lay; fr.NumberOfLayers = 3;
+			x.LumenHandle(); for (int i = 0; i < 400 && !x.lx->scanner.idle(); ++i) x.LumenHandle();
+			CHECK(!g.solid(Bd, 110 / CELL, 320 / CELL) && g.solid(Bd, 320 / CELL, 230 / CELL));
+			CHECK(std::wcsstr(x.DebugInfo(), L"all layers but parallax layer 3)") != nullptr);
+			const long c0 = x.lx->scanner.tilesChanged();
+			for (int i = 0; i < 50; ++i) x.LumenHandle();
+			CHECK(x.lx->scanner.tilesChanged() == c0);
+			x.SetBackdropShadows(1, 3, -1, 1); x.LumenHandle();       // picked by number: read, with a note
+			for (int i = 0; i < 400 && !x.lx->scanner.idle(); ++i) x.LumenHandle();
+			CHECK(g.solid(Bd, 110 / CELL, 320 / CELL) && std::wcsstr(x.DebugInfo(), L"Fusion layer 3 (a parallax layer") != nullptr);
+			x.SetBackdropShadows(1, 0, -1, 1);
+			lay[2].xCoef = 1.0f; x.LumenHandle();                     // the layer scrolls normally again: read again
+			for (int i = 0; i < 400 && !x.lx->scanner.idle(); ++i) x.LumenHandle();
+			CHECK(g.solid(Bd, 110 / CELL, 320 / CELL) && std::wcsstr(x.DebugInfo(), L", all layers)") != nullptr);
+			fr.LayerAccess = nullptr; fr.NumberOfLayers = 0; x.LumenHandle();
+		}
 		fr.hdr.Flags = 0;
 		r.rh4.rh4ColMaskTestRect = nullptr; x.RescanBackdrops(); x.LumenHandle();   // no routine: no crash, a status instead
 		CHECK(std::wcsstr(x.DebugInfo(), L"no mask test routine") != nullptr);

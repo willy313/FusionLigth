@@ -43,7 +43,9 @@ struct RunObject { HeaderObject ho; int fixed = 0; rCom roc; bool hasRoc = false
  HeaderObject* get_rHo() { return &ho; } rCom* get_roc() { return hasRoc ? &roc : nullptr; } };
 struct RunObjectMultiPlatPtr { RunObject* ro; RunObject* operator->() { return ro; } };   // real one is used as rdPtr->get_rHo()
 struct FrameHdr { int Width = 2000, Height = 1500; unsigned Flags = 0; };
-struct Frame { FrameHdr hdr; };
+// Run-time layer (RunFrameLayer): only the scroll coefficients are used.
+struct RunFrameLayer { float xCoef = 1.0f, yCoef = 1.0f; };
+struct Frame { FrameHdr hdr; int NumberOfLayers = 0; RunFrameLayer* LayerAccess = nullptr; };
 // Fusion's background collision mask test (RunHeader4::rh4ColMaskTestRect): frame rectangle x, y, size sx, sy; layer -1 = all.
 using ColMaskTestRectFn = BOOL (*)(HeaderObject*, int x, int y, int sx, int sy, int nLayer, int plan);
 struct RunHeader {
