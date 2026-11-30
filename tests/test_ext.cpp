@@ -926,12 +926,19 @@ int main() {
 		Frame huge; huge.hdr.Width = 20000; huge.hdr.Height = 20000;
 		RunHeader rs, rh2; rs.rhFrame = &small; rh2.rhFrame = &huge; EDITDATA es, eh; RunObject os, oh;
 		Extension xs(&rs, &os, &es), xh(&rh2, &oh, &eh);
-		auto wallMB = [](int w, int h, int c) { return std::ceil((double)w / c) * std::ceil((double)h / c) * 2.0 * 3 / 1048576.0; };
+		auto wallMB = [](int w, int h, int c) { return std::ceil((double)w / c) * std::ceil((double)h / c) * (1.0 * 2 + 2.0) / 1048576.0; };   // 1 byte per layer grid, 2 for the GPU copy
 		CHECK(xs.lx->engine.grid().cell() == 2 && std::wcsstr(xs.MemoryUsage(), L"2 px cells") != nullptr);
 		const int ch = xh.lx->engine.grid().cell();
 		CHECK(ch > 2 && wallMB(20000, 20000, ch) <= 64.0 && wallMB(20000, 20000, ch - 1) > 64.0);   // the finest that fits
 		CHECK(std::wcsstr(xh.LastError(), L"2 px requested") != nullptr && std::wcsstr(xh.DebugInfo(), L"") != nullptr);
 		{ const std::wstring mu = xh.MemoryUsage(); CHECK(mu.find(L"2 px requested") != std::wstring::npos && mu.find(L"Lumen memory: ") == 0); }
+		{   // a 10,240 x 6,000 map: 2 px cells fit the budget (1 byte per wall cell), 1 px does not
+			Frame fm; fm.hdr.Width = 10240; fm.hdr.Height = 6000; RunHeader rm; rm.rhFrame = &fm; EDITDATA em; RunObject om;
+			g_props["Shadow precision (px)"] = L"1";
+			Extension xm(&rm, &om, &em);
+			CHECK(xm.lx->engine.grid().cell() == 2 && std::wcsstr(xm.LastError(), L"1 px requested, 2 px used") != nullptr);
+			g_props = kDefaultProps;
+		}
 		small.hdr.Width = 20000; small.hdr.Height = 20000; xs.LumenHandle();         // the frame is resized at run time
 		CHECK(xs.lx->engine.grid().cell() == ch);
 		// the property and the action

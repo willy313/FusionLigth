@@ -45,14 +45,14 @@ void ObstacleGrid::apply(int layer, const IRect& r, int delta) {
 	auto it = layers_.find(layer);
 	if (it == layers_.end()) {
 		if (delta < 0) return;
-		it = layers_.emplace(layer, std::vector<uint16_t>((size_t)cw_ * ch_, 0)).first;
+		it = layers_.emplace(layer, std::vector<Count>((size_t)cw_ * ch_, 0)).first;
 	}
 	int cx0 = std::max(0, floorDiv(r.l, cell_)), cx1 = std::min(cw_, ceilDiv(r.r, cell_));
 	int cy0 = std::max(0, floorDiv(r.t, cell_)), cy1 = std::min(ch_, ceilDiv(r.b, cell_));
 	for (int cy = cy0; cy < cy1; ++cy)
 		for (int cx = cx0; cx < cx1; ++cx) {
-			uint16_t& v = it->second[(size_t)cy * cw_ + cx];
-			if (delta > 0) { if (v < 65535) ++v; } else if (v > 0) --v;
+			Count& v = it->second[(size_t)cy * cw_ + cx];
+			if (delta > 0) { if (v < kCountMax) ++v; } else if (v > 0) --v;   // saturates: see Count
 		}
 	dirty_.push_back({ layer, r });
 }
@@ -63,11 +63,11 @@ void ObstacleGrid::removeRect(int layer, const IRect& r) { apply(layer, r, -1); 
 void ObstacleGrid::addCells(int layer, const std::vector<std::pair<int, int>>& cells, const IRect& dirty) {
 	if (cells.empty()) return;
 	auto it = layers_.find(layer);
-	if (it == layers_.end()) it = layers_.emplace(layer, std::vector<uint16_t>((size_t)cw_ * ch_, 0)).first;
+	if (it == layers_.end()) it = layers_.emplace(layer, std::vector<Count>((size_t)cw_ * ch_, 0)).first;
 	for (auto& c : cells)
 		if (c.first >= 0 && c.second >= 0 && c.first < cw_ && c.second < ch_) {
-			uint16_t& v = it->second[(size_t)c.second * cw_ + c.first];
-			if (v < 65535) ++v;
+			Count& v = it->second[(size_t)c.second * cw_ + c.first];
+			if (v < kCountMax) ++v;
 		}
 	dirty_.push_back({ layer, dirty });
 }
@@ -77,7 +77,7 @@ void ObstacleGrid::removeCells(int layer, const std::vector<std::pair<int, int>>
 	if (it == layers_.end() || cells.empty()) return;
 	for (auto& c : cells)
 		if (c.first >= 0 && c.second >= 0 && c.first < cw_ && c.second < ch_) {
-			uint16_t& v = it->second[(size_t)c.second * cw_ + c.first];
+			Count& v = it->second[(size_t)c.second * cw_ + c.first];
 			if (v > 0) --v;
 		}
 	dirty_.push_back({ layer, dirty });
@@ -93,7 +93,7 @@ bool ObstacleGrid::solid(int layer, int cx, int cy) const {
 	return it != layers_.end() && it->second[(size_t)cy * cw_ + cx] != 0;
 }
 
-const uint16_t* ObstacleGrid::layerData(int layer) const {
+const ObstacleGrid::Count* ObstacleGrid::layerData(int layer) const {
 	auto it = layers_.find(layer);
 	return it == layers_.end() ? nullptr : it->second.data();
 }
@@ -348,11 +348,11 @@ void Engine::gpuFrame(GpuFrame& f) {
 		std::uint16_t* base = gpuMask_.data();
 		for (int y = y0; y < y1; ++y) std::fill(base + (std::ptrdiff_t)(y - m.t) * mw + (x0 - m.l), base + (std::ptrdiff_t)(y - m.t) * mw + (x1 - m.l), (std::uint16_t)0);
 		for (int id : grid_.layerIds()) {
-			const uint16_t* src = grid_.layerData(id);
+			const ObstacleGrid::Count* src = grid_.layerData(id);
 			if (!src) continue;
 			const std::uint16_t bit = id == kBackdropLayer ? 0x8000 : (std::uint16_t)(1u << std::min(14, std::max(0, id)));
 			for (int y = y0; y < y1; ++y) {
-				const uint16_t* row = src + (size_t)y * cw;
+				const ObstacleGrid::Count* row = src + (size_t)y * cw;
 				std::uint16_t* out = base + (std::ptrdiff_t)(y - m.t) * mw - m.l;   // indexed with grid columns
 				for (int x = x0; x < x1; ++x) if (row[x]) out[x] |= bit;
 			}
@@ -586,7 +586,7 @@ void Engine::updateCastersRects(const RectResolver& resolve) {
 // Amanatides-Woo grid traversal over one or two layers (a = the light's layer, b = backdrops; either may be null). Solid
 // cells at the very start (a light inside its own caster) are skipped until the ray leaves them. Returns the distance to
 // the first solid cell. The layers are read through raw pointers: this loop is the hot path of a light rebuild.
-float Engine::castRay(const uint16_t* a, const uint16_t* b, float ox, float oy, float dx, float dy, float maxDist) const {
+float Engine::castRay(const ObstacleGrid::Count* a, const ObstacleGrid::Count* b, float ox, float oy, float dx, float dy, float maxDist) const {
 	const float C = (float)grid_.cell();
 	const int cw = grid_.cellsWide(), ch = grid_.cellsHigh();
 	auto solidAt = [&](int x, int y) {
@@ -629,8 +629,8 @@ void Engine::computeLight(const Light& L, Cache& c, const IRect& region, bool pi
 
 	int N = 0;
 	std::vector<float> hit;
-	const uint16_t* la = grid_.layerData(L.layer);
-	const uint16_t* lb = backdropAffects(L.layer) ? grid_.layerData(kBackdropLayer) : nullptr;
+	const ObstacleGrid::Count* la = grid_.layerData(L.layer);
+	const ObstacleGrid::Count* lb = backdropAffects(L.layer) ? grid_.layerData(kBackdropLayer) : nullptr;
 	if (la || lb) {
 		N = std::min(s_.maxRays, std::max(32, (int)std::ceil(2 * kPi * L.radius / d)));
 		if (!castRays) {                                 // the graphics card casts them (GPU rays): only their number

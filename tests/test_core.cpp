@@ -42,6 +42,18 @@ static void test_grid_counting() {
 	CHECK(g.takeDirty().empty());
 }
 
+// Wall cells count overlapping obstacles in one byte: saturating at 255 instead of wrapping to 0 (see ObstacleGrid::Count).
+static void test_grid_count_saturates() {
+	ObstacleGrid g(100, 100, 2);
+	for (int i = 0; i < 300; ++i) g.addRect(0, IRect{ 10, 10, 12, 12 });
+	CHECK(g.solid(0, 5, 5) && g.layerData(0)[5 * g.cellsWide() + 5] == 255);   // stuck at 255, never wrapped to empty
+	for (int i = 0; i < 254; ++i) g.removeRect(0, IRect{ 10, 10, 12, 12 });
+	CHECK(g.solid(0, 5, 5));
+	g.removeRect(0, IRect{ 10, 10, 12, 12 });
+	CHECK(!g.solid(0, 5, 5));                                 // the documented edge case: empty after 255 removals, not 300
+	CHECK(g.bytes() == (size_t)g.cellsWide() * g.cellsHigh());   // one byte per cell
+}
+
 static void test_open_light() {
 	Engine e(400, 400, S());
 	e.setLight(mk(1, 200, 200, 100));
@@ -1072,7 +1084,7 @@ static void test_mask_decoders() {
 }
 
 int main() {
-	test_grid_counting(); test_open_light(); test_ambient(); test_shadow(); test_layers();
+	test_grid_counting(); test_grid_count_saturates(); test_open_light(); test_ambient(); test_shadow(); test_layers();
 	test_light_inside_caster(); test_culling_and_cache(); test_selective_invalidation();
 	test_upsert_and_limits(); test_brightness_sum_clamps(); test_attachment(); test_dynamic_caster();
 	test_clear_obstacles_and_resize(); test_divisors(); test_set_divisor(); test_huge_radius(); test_shaped_casters(); test_resize_changes_cell();

@@ -260,12 +260,16 @@ LumenState::~LumenState() {
 // proud of it); a big frame would need hundreds of megabytes per layer, so the cell grows to keep the grid at about
 // 4 million cells (a 4000 x 4000 frame still gets 2 px).
 // The obstacle cell size ("Shadow precision"): the size asked for, or the next larger one if the wall grids would go over
-// the memory budget. A grid holds 2 bytes per cell for each Lumen layer with walls (at least two counted: one layer and
-// backdrops) plus the graphics card's copy of the obstacle map.
+// the memory budget. A wall grid holds 1 byte per cell for each Lumen layer with walls (at least two counted: one layer
+// and backdrops), plus the graphics card's copy of the obstacle map at 2 bytes per cell (one bit per Lumen layer).
+// LIMITATION: the budget is fixed (no property, by choice); 1 px on a very large frame (10,240 x 6,000 needs about 245 MB)
+// is refused and the next size that fits is used, which DebugInfo and LastError report. The layer count is taken when the
+// size is chosen (start, frame resize, Set shadow precision); layers that get walls later are not counted, so a scene
+// with many walled Lumen layers can go somewhat over the budget.
 constexpr double kWallMemoryBudget = 64.0 * 1024 * 1024;
 static std::size_t wallBytes(int frameW, int frameH, int cell, int layers) {
 	const double cells = std::ceil((double)(std::max)(1, frameW) / cell) * std::ceil((double)(std::max)(1, frameH) / cell);
-	return (std::size_t)(cells * 2.0 * ((std::max)(2, layers) + 1));
+	return (std::size_t)(cells * (1.0 * (std::max)(2, layers) + 2.0));
 }
 static int cellFor(int frameW, int frameH, int requested = 2, int layers = 2, std::string* note = nullptr) {
 	requested = (std::max)(1, (std::min)(16, requested));

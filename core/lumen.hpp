@@ -57,16 +57,23 @@ public:
 	int cellsHigh() const { return ch_; }
 	bool hasLayer(int layer) const { return layers_.count(layer) != 0; }
 	int layerCount() const { return (int)layers_.size(); }
-	std::size_t bytes() const { std::size_t n = 0; for (auto& kv : layers_) n += kv.second.size() * sizeof(uint16_t); return n; }
+	std::size_t bytes() const { std::size_t n = 0; for (auto& kv : layers_) n += kv.second.size() * sizeof(Count); return n; }
 	bool solid(int layer, int cx, int cy) const;
-	const uint16_t* layerData(int layer) const;   // cw x ch counts, row-major; nullptr if the layer is empty
+	// One byte per cell: how many obstacles cover it. One byte (not two) halves the memory of the wall grids, which is what
+	// limits Shadow precision on large frames. LIMITATION (edge case): a count saturates at 255; a cell covered by more than
+	// 255 overlapping obstacles on one layer at once (rectangles, object silhouettes, extension mask tiles) stays at 255, and
+	// taking them away again can then leave it counted solid one or more removals too early or too late. No realistic scene
+	// stacks that many on one cell; if one ever does, the fix is a wider Count for that layer.
+	using Count = std::uint8_t;
+	static constexpr Count kCountMax = 255;
+	const Count* layerData(int layer) const;   // cw x ch counts, row-major; nullptr if the layer is empty
 	std::vector<int> layerIds() const;
 	struct Dirty { int layer; IRect rect; };
 	std::vector<Dirty> takeDirty();
 private:
 	void apply(int layer, const IRect& r, int delta);
 	int cell_, w_ = 0, h_ = 0, cw_ = 0, ch_ = 0;
-	std::map<int, std::vector<uint16_t>> layers_;
+	std::map<int, std::vector<Count>> layers_;
 	std::vector<Dirty> dirty_;
 };
 
@@ -244,7 +251,7 @@ private:
 	void unstamp(Caster& c);
 	void stamp(Caster& c, const CasterInfo& ci);
 	void computeLight(const Light& L, Cache& c, const IRect& region, bool pixels = true, bool castRays = true);
-	float castRay(const uint16_t* a, const uint16_t* b, float ox, float oy, float dx, float dy, float maxDist) const;
+	float castRay(const ObstacleGrid::Count* a, const ObstacleGrid::Count* b, float ox, float oy, float dx, float dy, float maxDist) const;
 	static bool sameShape(const Light& a, const Light& b);
 	// images: also compare the light images (the processor bakes them into the pixels; the GPU applies them while shading,
 	// so a new animation frame there needs no new rays)
