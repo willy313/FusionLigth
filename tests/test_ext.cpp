@@ -492,7 +492,8 @@ int main() {
 		CHECK(!g.solid(Bd, 260 / CELL, 230 / CELL) && !g.solid(Bd, 345 / CELL, 230 / CELL));   // exact to the cell
 		const long calls = g_colMaskCalls;
 		CHECK(calls > noLightCalls && calls < 320 * 240 / CELL);                   // far fewer tests than cells in the window
-		x.LumenHandle(); CHECK(g_colMaskCalls == calls);             // read once, not every tick
+		x.lx->backdropRecheckMs = 0; x.LumenHandle(); CHECK(g_colMaskCalls == calls);   // read once; only the re-check looks again
+		x.lx->backdropRecheckMs = 0.25;
 		r.winX = 1000; r.winY = 800; g_maskL = 1000; g_maskT = 800; g_maskR = 1640; g_maskB = 1280;
 		x.LumenHandle();                                              // scrolled there: that part is read now
 		CHECK(g.solid(Bd, 1220 / CELL, 930 / CELL));
@@ -508,9 +509,14 @@ int main() {
 		CHECK(!g.hasLayer(Bd) && std::wcsstr(x.DebugInfo(), L"backdrops off") != nullptr);
 		x.SetBackdropShadows(1, 0, -1, 1); x.LumenHandle();
 		CHECK(x.lx->engine.darknessAtWorld(400, 230) == 255);
-		g_backdrops.push_back({ 400, 380, 440, 420, 0, 0 }); x.LumenHandle();   // a backdrop added at run time...
+		g_backdrops.push_back({ 400, 380, 440, 420, 0, 0 });            // a backdrop added at run time...
+		for (int i = 0; i < 200 && !g.solid(Bd, 420 / CELL, 400 / CELL); ++i) x.LumenHandle();
+		CHECK(g.solid(Bd, 420 / CELL, 400 / CELL) && x.lx->scanner.tilesChanged() > 0);   // ...is found by itself
+		g_backdrops.pop_back();                                         // and when it goes away again, so do its cells
+		for (int i = 0; i < 200 && g.solid(Bd, 420 / CELL, 400 / CELL); ++i) x.LumenHandle();
 		CHECK(!g.solid(Bd, 420 / CELL, 400 / CELL));
-		x.RescanBackdrops(); x.LumenHandle();                         // ...is found after Read backdrops again
+		g_backdrops.push_back({ 400, 380, 440, 420, 0, 0 });
+		x.RescanBackdrops(); x.LumenHandle();                         // "Update shadows on backdrops" still reads everything at once
 		CHECK(g.solid(Bd, 420 / CELL, 400 / CELL));
 		fr.hdr.Flags = LEF_TOTALCOLMASK; g_maskR = 2000; g_maskB = 1500;   // Total collision mask: the whole frame is read
 		x.RescanBackdrops();
@@ -643,7 +649,7 @@ int main() {
 		H.windows = 5; H.windowStart = std::chrono::steady_clock::now() - std::chrono::seconds(2);
 		x.lx->lastRenderMs = 9.0; x.lx->drawMs = 1.0;             // as if the last frame cost 10 ms
 		x.LumenHandle();
-		CHECK(H.cpuAvg >= 9.9 && std::wcsstr(x.DebugInfo(), L"WARNING processor") == x.DebugInfo());   // first in the text
+		{ const std::wstring info = x.DebugInfo(); CHECK(H.cpuAvg >= 9.9 && info.rfind(L"WARNING processor", 0) == 0); }   // first in the text
 		CHECK(std::wcsstr(x.LastError(), L"WARNING processor") != nullptr);
 		H.windowStart = std::chrono::steady_clock::now() - std::chrono::seconds(2);
 		x.lx->lastRenderMs = 0.1; x.lx->drawMs = 0.0; x.LumenHandle();

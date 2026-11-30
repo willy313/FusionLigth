@@ -19,6 +19,8 @@ struct LumenState {
 	int backdropFusionLayer = -1;    // Fusion layer index, -1 = all layers
 	bool backdropPlatforms = true;   // platform backdrops cast shadows too
 	long backdropBudget = 20000;     // collision tests per tick at most
+	double backdropRecheckMs = 0.25; // time per frame for looking at read backdrops again (0 = never)
+	double bdRecheckMs = 0, bdTestUs = 0;   // last re-check's time; measured cost of one Fusion collision test
 	std::string backdropStatus = "waiting";
 	int backdropMeaning = 0;         // what TRUE from Fusion's mask test means: 0 = detect, 1 = obstacle, 2 = free
 	int bdTrueMeans = 0;             // in use: 1 = obstacle, -1 = free (detected), -2 = free (assumed), 0 = not decided

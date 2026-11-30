@@ -176,6 +176,7 @@ public:
 	// all of them (target -1, the default).
 	void addBackdropCells(const std::vector<std::pair<int, int>>& cells, const IRect& dirtyWorldRect) { grid_.addCells(kBackdropLayer, cells, dirtyWorldRect); }
 	void clearBackdrops() { grid_.clearLayer(kBackdropLayer); }
+	void removeBackdropCells(const std::vector<std::pair<int, int>>& cells, const IRect& dirtyWorldRect) { grid_.removeCells(kBackdropLayer, cells, dirtyWorldRect); }
 	void setBackdropTarget(int layer);
 	int backdropTarget() const { return backdropTarget_; }
 	bool backdropAffects(int layer) const { return backdropTarget_ < 0 || backdropTarget_ == layer; }
@@ -264,6 +265,13 @@ public:
 	void reset(int frameW, int frameH, int cell);    // forgets everything; tiles are 16 x 16 grid cells
 	void request(const IRect& region);
 	long step(Engine& e, const HitTest& test, long budget);   // returns the number of hit tests used
+	// Reads tiles already scanned again, in turn, and patches the ones whose backdrops changed (backdrops added or removed
+	// while the frame runs: Fusion does not tell extensions). Only tiles completely inside one of `regions` (frame pixels)
+	// are checked. Stops after budgetMs milliseconds; the next call goes on where this one stopped.
+	struct Recheck { long tests = 0; int tilesChecked = 0, tilesChanged = 0; double ms = 0; };
+	Recheck recheck(Engine& e, const HitTest& test, const std::vector<IRect>& regions, double budgetMs);
+	long tilesRechecked() const { return rechecked_; }
+	long tilesChanged() const { return changed_; }
 	bool idle() const { return queue_.empty(); }
 	int tileSize() const { return tile_; }
 	int tilesDone() const { return done_; }
@@ -277,6 +285,8 @@ private:
 	std::deque<int> queue_;
 	long tests_ = 0, cells_ = 0;
 	int done_ = 0;
+	int cursor_ = 0;                                 // recheck: the next tile to look at
+	long rechecked_ = 0, changed_ = 0;
 };
 
 } // namespace lumen

@@ -1,4 +1,5 @@
 #include "lumen.hpp"
+#include <chrono>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -879,6 +880,45 @@ long BackdropScanner::step(Engine& e, const HitTest& test, long budget) {
 	}
 	tests_ += used;
 	return used;
+}
+
+BackdropScanner::Recheck BackdropScanner::recheck(Engine& e, const HitTest& test, const std::vector<IRect>& regions, double budgetMs) {
+	Recheck r;
+	if (state_.empty() || regions.empty()) return r;
+	const auto t0 = std::chrono::steady_clock::now();
+	const int cpt = tile_ / cell_, total = tw_ * th_;
+	const ObstacleGrid& g = e.grid();
+	std::vector<std::pair<int, int>> fresh, old;
+	// At most one sweep over all tiles per call (most are skipped quickly: not scanned, or no light reaches them).
+	for (int n = 0; n < total; ++n) {
+		const int t = cursor_;
+		cursor_ = (cursor_ + 1) % total;
+		if (state_[(size_t)t] != 2) continue;
+		const int tx = t % tw_, ty = t / tw_;
+		const IRect px{ tx * tile_, ty * tile_, std::min(fw_, (tx + 1) * tile_), std::min(fh_, (ty + 1) * tile_) };
+		bool inside = false;
+		for (const IRect& q : regions) if (px.l >= q.l && px.t >= q.t && px.r <= q.r && px.b <= q.b) { inside = true; break; }
+		if (!inside) continue;
+		fresh.clear(); old.clear();
+		long used = 0;
+		scan(tx * cpt, ty * cpt, (tx + 1) * cpt, (ty + 1) * cpt, test, fresh, used);
+		r.tests += used;
+		for (int cy = ty * cpt; cy < (ty + 1) * cpt; ++cy)
+			for (int cx = tx * cpt; cx < (tx + 1) * cpt; ++cx)
+				if (g.solid(kBackdropLayer, cx, cy)) old.push_back({ cx, cy });
+		std::sort(fresh.begin(), fresh.end()); std::sort(old.begin(), old.end());
+		++r.tilesChecked;
+		if (fresh != old) {                          // something was added or removed here: replace this tile's cells
+			e.removeBackdropCells(old, px);
+			e.addBackdropCells(fresh, px);
+			cells_ += (long)fresh.size() - (long)old.size();
+			++r.tilesChanged;
+		}
+		if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() >= budgetMs) break;
+	}
+	r.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+	tests_ += r.tests; rechecked_ += r.tilesChecked; changed_ += r.tilesChanged;
+	return r;
 }
 
 } // namespace lumen

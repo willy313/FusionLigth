@@ -536,6 +536,42 @@ static void test_backdrop_scanner_window_only() {
 	CHECK(s2.tilesQueued() == q - 1);
 }
 
+// Backdrops added or removed while the frame runs are found by the background re-check, without any action.
+static void test_backdrop_recheck() {
+	Engine e(1000, 1000, S(2));
+	BackdropScanner sc; sc.reset(1000, 1000, 8);
+	std::vector<BdRect> rs = { { 200, 200, 260, 220 } };
+	auto test = [&](int x, int y, int w, int h) { return bdHit(rs, x, y, w, h, nullptr); };
+	sc.request(IRect{ 0, 0, 1000, 1000 });
+	sc.step(e, test, 100000000);
+	CHECK(e.grid().solid(kBackdropLayer, 210 / 8, 210 / 8) && !e.grid().solid(kBackdropLayer, 610 / 8, 610 / 8));
+	const std::vector<IRect> all = { IRect{ 0, 0, 1000, 1000 } };
+	auto r0 = sc.recheck(e, test, all, 1e9);                 // nothing changed: every tile checked, none patched
+	CHECK(r0.tilesChecked > 0 && r0.tilesChanged == 0);
+	const View near{ 500, 500, 400, 400 };
+	e.setLight(mk(1, 620, 560, 100)); e.render(near); e.render(near);
+	CHECK(e.stats().lightsRecomputed == 0);
+	rs.push_back({ 600, 600, 640, 616 });                     // a backdrop appears...
+	rs.erase(rs.begin());                                     // ...and one disappears
+	auto r1 = sc.recheck(e, test, all, 1e9);
+	CHECK(r1.tilesChanged >= 2);
+	CHECK(e.grid().solid(kBackdropLayer, 610 / 8, 610 / 8) && !e.grid().solid(kBackdropLayer, 210 / 8, 210 / 8));
+	e.render(near);
+	CHECK(e.stats().lightsRecomputed == 1);                   // the light next to the new backdrop recasts its rays
+	// the result equals a fresh full read
+	Engine fresh(1000, 1000, S(2)); BackdropScanner s2; s2.reset(1000, 1000, 8); s2.request(IRect{ 0, 0, 1000, 1000 });
+	s2.step(fresh, test, 100000000);
+	int differ = 0;
+	for (int cy = 0; cy < 125; ++cy) for (int cx = 0; cx < 125; ++cx)
+		if (e.grid().solid(kBackdropLayer, cx, cy) != fresh.grid().solid(kBackdropLayer, cx, cy)) ++differ;
+	CHECK(differ == 0);
+	// only tiles inside the regions are checked; a zero budget checks one tile and stops
+	auto r2 = sc.recheck(e, test, { IRect{ 0, 0, 128, 128 } }, 1e9);   // tiles are 16 cells = 128 px here
+	CHECK(r2.tilesChecked == 1);
+	auto r3 = sc.recheck(e, test, all, 0.0);
+	CHECK(r3.tilesChecked == 1);
+}
+
 static void test_backdrop_layer_blocks_lights() {
 	Engine e(400, 400, S(2));
 	e.setLight(mk(1, 200, 200, 150, 0));
@@ -920,7 +956,7 @@ int main() {
 	test_light_inside_caster(); test_culling_and_cache(); test_selective_invalidation();
 	test_upsert_and_limits(); test_brightness_sum_clamps(); test_attachment(); test_dynamic_caster();
 	test_clear_obstacles_and_resize(); test_divisors(); test_set_divisor(); test_huge_radius(); test_shaped_casters(); test_resize_changes_cell();
-	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_align(); test_mask_decoders(); test_direct_writers(); test_gpu_matches_cpu(); test_uniform_scroll(); test_soft_compositor(); test_gpu_tiles_edges(); test_gpu_rays();
+	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_backdrop_recheck(); test_align(); test_mask_decoders(); test_direct_writers(); test_gpu_matches_cpu(); test_uniform_scroll(); test_soft_compositor(); test_gpu_tiles_edges(); test_gpu_rays();
 	std::printf("%d checks, %d failed\n", g_checks, g_fail);
 	bench();
 	return g_fail ? 1 : 0;

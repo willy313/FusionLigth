@@ -906,13 +906,29 @@ static void scanBackdrops(Extension& e, LumenState& S, const lumen::View& v) {
 	// that appears later gets its area scanned then (its shadows fill in over the next frames, as at the start).
 	const lumen::IRect base = total ? lumen::IRect{ 0, 0, S.frameW, S.frameH } : win;
 	const int tile = S.engine.grid().cell() * 16;
+	std::vector<lumen::IRect> reach;
 	S.engine.forEachEnabledLight([&](const lumen::Light& L) {
 		const int l = (int)std::floor((L.x - L.radius) / tile) * tile, t = (int)std::floor((L.y - L.radius) / tile) * tile;
 		const int r = (int)std::ceil((L.x + L.radius) / tile) * tile, b = (int)std::ceil((L.y + L.radius) / tile) * tile;
 		const lumen::IRect box{ (std::max)(base.l, l), (std::max)(base.t, t), (std::min)(base.r, r), (std::min)(base.b, b) };
-		if (!box.empty()) S.scanner.request(box);
+		if (!box.empty()) { S.scanner.request(box); reach.push_back(box); }
 	});
-	if (S.scanner.idle()) return;
+	const bool trueIsObstacle0 = S.bdTrueMeans > 0;
+	const bool platforms0 = S.backdropPlatforms;
+	auto hitTest = [&](int x, int y, int w, int h) {
+		auto obstacle = [&](int plane) { return (test(ho, x, y, w, h, layer, plane) != FALSE) == trueIsObstacle0; };
+		return obstacle(0) || (platforms0 && obstacle(1));
+	};
+	if (S.scanner.idle()) {
+		// Everything in reach has been read: look again, a little per frame within a time budget, so backdrops added or
+		// removed while the frame runs show in the shadows by themselves (Fusion does not tell extensions about them).
+		if (S.backdropRecheckMs > 0 && !reach.empty()) {
+			const auto rc = S.scanner.recheck(S.engine, hitTest, reach, S.backdropRecheckMs);
+			S.bdRecheckMs = rc.ms;
+			if (rc.tests > 0) S.bdTestUs = S.bdTestUs > 0 ? S.bdTestUs * 0.8 + rc.ms * 1000.0 / rc.tests * 0.2 : rc.ms * 1000.0 / rc.tests;
+		} else S.bdRecheckMs = 0;
+		return;
+	}
 	static int logged = 0;
 	if (logged < 2) { ++logged; crumb("backdrops: scanning, " + std::to_string(S.scanner.tilesQueued()) + " tiles queued, total mask " + (total ? "1" : "0")); }
 	const bool trueIsObstacle = S.bdTrueMeans > 0;
@@ -1602,7 +1618,7 @@ const TCHAR* Extension::DebugInfo() {
 		"shadow shape mode %d state %d masks %d (copy alpha %d, copy mask %d, bank mask %d, box %d), last [%s], mask layout %s, "
 		"gpu: %s, direct: %s, color %s, last update %d uploads, write %.2f upload %.2f ms, "
 		"uploads %ld skipped %ld deferred %ld, frame skipping up to %d (skipped %ld, calculation %.2f ms on %d threads, upload cost %.1f ms), "
-		"backdrops %s (%s, %s): tiles %d queued %d, cells %ld, tests %ld, "
+		"backdrops %s (%s, %s): tiles %d queued %d, cells %ld, tests %ld, re-check %.3f ms per frame (%ld tiles checked, %ld changed, %.2f us per Fusion test), "
 		"files: crash fallback %s, log %s (%s), handles %ld draws %ld (last frame %d) frame surface changes %d, display %s (full redraws %ld%s, zone draws %ld, clip at full redraw %s, at zone draw %s, draw %.2f ms, frames [%s]), standard drawing %s (%s, %ld draws, last frame: %ld pixels redrawn by Fusion, %ld of them back to the scene, %d screen zones, %ld pixels), ambient-only scrolls %ld",
 		st.lightsTotal, st.lightsVisible, st.lightsRecomputed, st.raysCast, st.raysGpu, st.composes,
 		S.engine.mapWidth(), S.engine.mapHeight(), S.engine.settings().divisor,
@@ -1614,7 +1630,7 @@ const TCHAR* Extension::DebugInfo() {
 		S.lastUploads, S.encodeMs + S.writeMs, S.loadMs,
 		S.uploads, S.uploadsSkipped, S.uploadsDeferred, S.frameSkipMax, S.framesSkipped, S.lastCalcMs, S.engine.threads() + 1, S.avgFullMs,
 		S.backdropObstacles ? "on" : "off", S.backdropStatus.c_str(), S.bdMeaningNote.c_str(), S.scanner.tilesDone(), S.scanner.tilesQueued(),
-		S.scanner.cellsFound(), S.scanner.tests(), g_crashMemory ? "on" : "off", g_logFiles ? "on" : "off", ("Lumen-*" + g_fileTag).c_str(), S.handles, S.draws, S.drawsLastFrame, S.frameSurfaceChanges,
+		S.scanner.cellsFound(), S.scanner.tests(), S.bdRecheckMs, S.scanner.tilesRechecked(), S.scanner.tilesChanged(), S.bdTestUs, g_crashMemory ? "on" : "off", g_logFiles ? "on" : "off", ("Lumen-*" + g_fileTag).c_str(), S.handles, S.draws, S.drawsLastFrame, S.frameSurfaceChanges,
 		S.softwareDisplay ? "standard" : "direct3d", S.redisplays, S.alwaysRedisplay ? ", every frame" : ", only on changes", S.zoneDraws, S.clipFull.c_str(), S.clipZone.c_str(), S.drawMs, S.frameTrace.c_str(),
 		!S.softDrawing ? "fusion" : S.softActive ? "lumen (experimental)" : "fusion", G ? G->softNote.c_str() : "-", S.softDraws, G ? G->soft.changedPixels() : 0L, G ? G->soft.restoredPixels() : 0L, S.softZones, S.softZonePixels, S.uniformMoves);
 	// What Lumen costs the machine (last full second), first, after any warning.
