@@ -115,15 +115,6 @@ static void test_light_inside_caster() {
 	e.setLight(mk(1, 200, 200, 100));
 	e.render(V);
 	CHECK(e.darknessAtWorld(260, 200) < 255);                // still lights the world
-	// buried deep in a big wall (over kWallEscape from any edge): the rays stop, the room past the wall stays dark
-	Engine w(400, 400, S());
-	w.addObstacle(0, { 100, 100, 300, 300 });
-	w.setLight(mk(1, 200, 200, 180));
-	w.render(V);
-	CHECK(w.darknessAtWorld(320, 200) == 255 && w.darknessAtWorld(200, 320) == 255 && w.darknessAtWorld(80, 80) == 255);
-	// near the wall's edge (within kWallEscape) the light still gets out on that side
-	w.setLight(mk(1, 280, 200, 180)); w.render(V);
-	CHECK(w.darknessAtWorld(330, 200) < 255 && w.darknessAtWorld(60, 200) == 255);
 }
 
 static void test_culling_and_cache() {
@@ -699,7 +690,6 @@ static void test_gpu_rays() {
 		Light a = mk(1, 200, 200, 150); a.edge = 6; e.setLight(a);
 		Light b = mk(2, 120, 150, 110, 1, 0.8f); e.setLight(b);
 		Light c = mk(3, 330, 330, 90); e.setLight(c);
-		e.addObstacle(0, { 280, 280, 380, 380 });                  // light 3 is buried in a wall: its rays stop at once
 		Light far = mk(4, 700, 200, 400); e.setLight(far);          // off screen, its light reaches in: rays past the window
 		e.addObstacle(0, { 560, 180, 600, 220 });                  // an obstacle outside the window that shadows it
 		e.setAmbient(0.1f);
@@ -730,7 +720,6 @@ static void test_gpu_rays() {
 	}
 	CHECK(raysDiffer == 0);
 	if (raysDiffer) std::printf("gpu rays: %d of %d differ\n", raysDiffer, raysTotal);
-	{ bool buried = true; for (float h : hits[2]) buried &= h == 0.0f; CHECK(buried); }
 	// the far light's rays hit the obstacle outside the window
 	{
 		const GpuLight& F = fg.lights[3];

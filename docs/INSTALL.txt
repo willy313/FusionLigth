@@ -211,10 +211,6 @@ the light's centre. A cone casts only the rays inside it, so it is cheaper than 
 LightRadiusX(, LightRadiusY(, LightConeWidth(, LightRotation(, LightSoftness(. "Set light radius" is replaced by Circle
 (existing events keep working). "Edge lighting" is now called "depth into walls" (property and actions).
 
-Lights inside walls: a light inside its own shadow caster (a torch on a shadow-casting player) shines out of it, as long
-as the caster's edge is within 32 px of the light. A light deeper inside a wall is buried: it casts no rays, and only its
-"depth into walls" glows around it (before, its rays crossed the wall and lit the room on the far side).
-
 Light images (mask and projection)
 ----------------------------------
 Lights > Update light > (Light images). A mask blocks or dims light (black blocks, white and transparent let it through,

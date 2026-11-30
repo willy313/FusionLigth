@@ -585,8 +585,7 @@ void Engine::updateCastersRects(const RectResolver& resolve) {
 }
 
 // Amanatides-Woo grid traversal over one or two layers (a = the light's layer, b = backdrops; either may be null). Solid
-// cells at the very start (a light inside its own caster) are skipped until the ray leaves them, for at most kWallEscape
-// pixels (further in, the light is buried in a wall and the ray stops at once). Returns the distance to
+// cells at the very start (a light inside its own caster) are skipped until the ray leaves them. Returns the distance to
 // the first solid cell. The layers are read through raw pointers: this loop is the hot path of a light rebuild.
 float Engine::castRay(const ObstacleGrid::Count* a, const ObstacleGrid::Count* b, float ox, float oy, float dx, float dy, float maxDist) const {
 	const float C = (float)grid_.cell();
@@ -605,7 +604,6 @@ float Engine::castRay(const ObstacleGrid::Count* a, const ObstacleGrid::Count* b
 	for (;;) {
 		float t;
 		if (tmx < tmy) { t = tmx; cx += sx; tmx += tdx; } else { t = tmy; cy += sy; tmy += tdy; }
-		if (leaving && t > kWallEscape) return 0.0f;    // buried in a wall (kWallEscape)
 		if (t > maxDist) return kInf;
 		const bool s = solidAt(cx, cy);
 		if (leaving) { if (!s) leaving = false; }

@@ -188,12 +188,6 @@ public:
 // of its pixel centres, so the shader loops over those only (pixels no light reaches loop over none). A light is left out
 // only if every pixel centre of the tile is at least its radius away, where its contribution is exactly zero anyway.
 constexpr int kGpuTile = 32;
-// A ray that starts inside a wall (a light inside its own caster, like a torch on a shadow-casting player) passes through
-// the wall cells it starts in for at most this many pixels. Still inside after that, the light is buried in a wall: the
-// ray stops where it started, so only "depth into walls" glows around it, instead of rays crossing the whole wall and
-// lighting the room on the far side. LIMITATION: a fixed distance (no property): a light carried by a shadow caster
-// larger than about 64 px across, with the light at its middle, is treated as buried.
-constexpr float kWallEscape = 32.0f;
 struct GpuTiles {
 	int tilesX = 0, tilesY = 0;
 	std::vector<std::uint32_t> ranges;    // per tile (row-major): first index into `indices`, count
@@ -267,7 +261,6 @@ inline float gpuReferenceRay(const GpuFrame& f, const GpuLight& L, int k) {
 	for (int i = 0; i < maxSteps; ++i) {
 		float t;
 		if (tmx < tmy) { t = tmx; cx += sx; tmx += tdx; } else { t = tmy; cy += sy; tmy += tdy; }
-		if (leaving && t > kWallEscape) return 0.0f;   // buried in a wall
 		if (t > maxDist) return kGpuNoHit;
 		const bool s = solidAt(cx, cy);
 		if (leaving) { if (!s) leaving = false; }

@@ -35,7 +35,6 @@ Texture2D<uint2> gTiles : register(t2);   // per 32 x 32 pixel tile: first entry
 Buffer<uint> gIndex : register(t3);       // light numbers (16-bit), tile after tile
 Texture2DArray<float4> gImages : register(t4);   // light images, 128 x 128, one slice per image (masks and projections) (see gpuBuildTiles in core/lumen_gpu.hpp)
 static const uint TILE = 32;              // kGpuTile in core/lumen_gpu.hpp
-static const float WALL_ESCAPE = 32.0;    // kWallEscape in core/lumen_gpu.hpp
 
 static const float PI = 3.14159265358979;
 static const float NOHIT = 1e30;
@@ -246,7 +245,6 @@ float RayPS(RayVSOut i) : SV_Target
 	{
 		float t;
 		if (tmx < tmy) { t = tmx; cx += sx; tmx += tdx; } else { t = tmy; cy += sy; tmy += tdy; }
-		if (leaving && t > WALL_ESCAPE) return 0;    // buried in a wall
 		if (t > maxDist) return NOHIT;
 		const bool solid = SolidCell(cx, cy, L.c.y);
 		if (leaving) { if (!solid) leaving = false; }
