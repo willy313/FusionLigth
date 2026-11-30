@@ -137,7 +137,9 @@ struct LumenState {
 	std::map<int, std::string> extMaskWhy;
 	std::string kpjNote = "extension table not checked";
 	std::string extLastNote = "none";        // what the last \"Make X cast shadows\" on an object found (DebugInfo)
-	double extRecheckMs = 0.25, lastExtMs = 0;         // (light id, 0 = mask / 1 = projection)
+	double extRecheckMs = 0.25, lastExtMs = 0;
+	int precisionRequested = 2;              // Shadow precision (px) asked for
+	std::string precisionNote = "shadow precision 2 px";         // (light id, 0 = mask / 1 = projection)
 	std::map<int, std::shared_ptr<const lumen::LightImage>> imageCache;   // by image number
 	std::uint64_t imageUid = 0;
 	std::string imageNote = "none";

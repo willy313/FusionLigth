@@ -232,3 +232,11 @@ on that Lumen layer. A big mask is read once (in tiles), and a re-check (at most
 change; a moved object is read again. If the extension gives no mask, its rectangle casts the shadow and LastError$( says
 why. DebugInfo$( shows "extension masks: ...". Lumen finds the mask function in Fusion's table of extension entry points,
 after checking that table against its own entry; if the check fails, it uses rectangles and says so.
+
+Shadow precision and memory
+---------------------------
+"Shadow precision (px)" (Performance, 1 to 16, default 2) is the size of the cells Lumen traces walls in: smaller is finer,
+1 follows walls pixel by pixel. Slopes show steps of this size. Large frames need more memory at fine settings: if the
+wall grids would go over about 64 MB, Lumen uses the next larger size, and DebugInfo$( and LastError$( say so. Changing it
+at run time ("Set shadow precision") reads all walls again. MemoryUsage$( (Performance) lists what Lumen holds: wall grids,
+light data, lightmap, obstacle map, light images, extension masks, textures, and graphics card memory.

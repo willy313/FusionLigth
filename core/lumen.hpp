@@ -56,6 +56,8 @@ public:
 	int cellsWide() const { return cw_; }
 	int cellsHigh() const { return ch_; }
 	bool hasLayer(int layer) const { return layers_.count(layer) != 0; }
+	int layerCount() const { return (int)layers_.size(); }
+	std::size_t bytes() const { std::size_t n = 0; for (auto& kv : layers_) n += kv.second.size() * sizeof(uint16_t); return n; }
 	bool solid(int layer, int cx, int cy) const;
 	const uint16_t* layerData(int layer) const;   // cw x ch counts, row-major; nullptr if the layer is empty
 	std::vector<int> layerIds() const;
@@ -210,6 +212,9 @@ public:
 	// The last lightmap has no light in it (ambient only, one colour everywhere). While that holds, scrolling does not
 	// recompose it: render() returns false and the old picture may be drawn at any position that covers the window.
 	bool uniformOutput() const { return uniform_; }
+	// Memory the engine holds, by part (bytes)
+	struct Memory { std::size_t wallGrids = 0, lightCaches = 0, lightmap = 0, gpuObstacleMap = 0; int wallLayers = 0; };
+	Memory memory() const;
 	// Calls f(light) for every enabled light.
 	template <class F> void forEachEnabledLight(F f) const { for (const auto& kv : lights_) if (kv.second.enabled) f(kv.second); }
 	int darknessAtWorld(float wx, float wy) const;   // 0..255, 255 outside the map (tests/debug)

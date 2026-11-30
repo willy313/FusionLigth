@@ -401,6 +401,18 @@ void Engine::gpuFrame(GpuFrame& f) {
 	f.maskVersion = gpuMaskVersion_;
 }
 
+Engine::Memory Engine::memory() const {
+	Memory m;
+	m.wallGrids = grid_.bytes(); m.wallLayers = grid_.layerCount();
+	for (const auto& kv : caches_) {
+		const Cache& c = kv.second;
+		m.lightCaches += c.data.capacity() + c.hits.capacity() * sizeof(float) + c.rgb.capacity() * sizeof(std::uint32_t);
+	}
+	m.lightmap = (out_.capacity() + accum_.capacity() + tint_.capacity()) * sizeof(std::uint32_t);
+	m.gpuObstacleMap = gpuMask_.capacity() * sizeof(std::uint16_t);
+	return m;
+}
+
 void Engine::setTintEnabled(bool on) {
 	if (on != tintEnabled_) { tintEnabled_ = on; dirty_ = true; }
 }

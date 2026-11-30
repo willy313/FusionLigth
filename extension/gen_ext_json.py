@@ -148,6 +148,8 @@ ACTIONS = [
      [(I, "Light ID"), (O, "Active object"), (I, "Follow its animation (1 = follow, 0 = take the current image once)")], "Lights"),
  Act("RemoveLightMask", "Remove light mask", "Remove the mask of light %0", [(I, "Light ID")], "Lights"),
  Act("RemoveLightProjection", "Remove light projection", "Remove the projection of light %0", [(I, "Light ID")], "Lights"),
+ Act("SetShadowPrecision", "Set shadow precision", "Set shadow precision to %0 pixels (smaller = finer; walls are read again)",
+     [(I, "Precision in pixels (1 = pixel by pixel, 2 = balanced, up to 16)")], "Performance"),
 ]
 
 # Not in the menu: the retired ones, and "Set light radius" (replaced by Set light shape and size > Circle; still works in
@@ -186,7 +188,7 @@ ACTION_MENU = [
    ("Remove shadow casting", ["RemoveShadowCasterObject", "RemoveObstacleRect", "RemoveAllShadowCasterObjects", "ClearAllObstacles", "ClearObstacles"]),
    ("Shadow settings", ["SetShadowShape", "SetObjectShadowLayer"]),
  ]),
- ("Performance", ["SetQuality", "SetMaxRays", "SetColoredLights", "SetFrameSkipping", "SetMaxTextureUpdates", "---", "SetCrashFallback", "SetLogFiles"]),
+ ("Performance", ["SetQuality", "SetMaxRays", "SetShadowPrecision", "SetColoredLights", "SetFrameSkipping", "SetMaxTextureUpdates", "---", "SetCrashFallback", "SetLogFiles"]),
  ("Light debug", ["SetRenderOptions", "ShowBlendTest", "DebugShadowMask", "DebugShadowSource", "DebugBackdropMeaning", "DebugGpuPremultiply", "DebugGpuRays", "DebugStandardDrawing"]),
  "---",
 ]
@@ -222,6 +224,7 @@ EXPRESSIONS = [
  Exp("LightEnabled", "Enabled (1 = on, 0 = off)", "LightEnabled(", I, [(I, "Light ID")], "Lights"),
  Exp("LightDepthIntoWalls", "Depth into walls (pixels)", "LightDepthIntoWalls(", F, [(I, "Light ID")], "Lights"),
  Exp("LightLumenLayer", "Lumen layer", "LightLumenLayer(", I, [(I, "Light ID")], "Lights"),
+ Exp("MemoryUsage", "Memory usage", "MemoryUsage$(", T, [], "Performance"),
 ]
 
 # The expression menu, laid out like the action menu ("---" separators, "(Heading)" greyed lines, (name, [...]) submenus).
@@ -241,7 +244,7 @@ EXPRESSION_MENU = [
      "LightDepthIntoWalls", "LightLumenLayer",
    ]),
  ]),
- ("Performance", ["RenderMethod"]),
+ ("Performance", ["RenderMethod", "MemoryUsage"]),
  ("Light debug", ["DebugInfo", "LastError"]),
 ]
 
@@ -271,6 +274,9 @@ PROPERTIES = [
  ("spin", "Shadow rays per light", "Most shadow rays a light casts. Small lights cast fewer (about one per lightmap pixel around their edge), "
   "so this only matters for big lights: more rays = smoother shadow edges far from the light; fewer = faster when many lights move. "
   "1024 suits most games", 1024, (32, 4096)),
+ ("spin", "Shadow precision (px)", "How finely Lumen traces walls for shadows, in pixels; smaller is finer. 1 follows walls pixel by pixel, "
+  "2 is balanced. Large maps need more memory at fine settings: if it would go over about 64 MB, Lumen uses the next larger size "
+  "and says so in DebugInfo", 2, (1, 16)),
  ("checkbox", "Colored lights", "Lights tint what they light in their colour. Off: every light is white, which makes updating the lighting several times cheaper when many coloured lights move", True, None),
  ("spin", "Light calculation frame skipping", "Keeps the frame rate up when the lighting is expensive to update, for example a big light moving every frame. "
   "Lumen times each lighting update; when one takes long, the lighting skips up to this many frames before the next update, so "
@@ -557,7 +563,7 @@ def members_inc():
     L += ["std::unique_ptr<LumenState> lx;",
           "void LumenInit(float ambientPercent, int ambientColor, int lightColor, const std::wstring& lightFade, float edgeLighting,",
           "               bool backdropObstacles, const std::wstring& shadowShape,",
-          "               float pixelSize, float maxRays, bool coloredLights, float frameSkipping, bool crashFallback, bool logFiles,",
+          "               float pixelSize, float maxRays, float shadowPrecision, bool coloredLights, float frameSkipping, bool crashFallback, bool logFiles,",
           "               int objW, int objH);",
           "REFLAG LumenHandle();", "REFLAG LumenDisplay();", ""]
     L += ["// Actions"] + [decl("void", a.fn, a.params) for a in ACTIONS]
@@ -580,6 +586,7 @@ def ctor_inc():
           "          std::wstring(edPtr->Props.GetPropertyStr(std::string_view(\"Shadow shape\"))),",
           "          edPtr->Props.GetPropertyNum(std::string_view(\"Lightmap pixel size\")),",
           "          edPtr->Props.GetPropertyNum(std::string_view(\"Shadow rays per light\")),",
+          "          edPtr->Props.GetPropertyNum(std::string_view(\"Shadow precision (px)\")),",
           "          edPtr->Props.IsPropChecked(std::string_view(\"Colored lights\")),",
           "          edPtr->Props.GetPropertyNum(std::string_view(\"Light calculation frame skipping\")),",
           "          edPtr->Props.IsPropChecked(std::string_view(\"Fall back after a crash\")),",

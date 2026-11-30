@@ -25,7 +25,7 @@ static const std::map<std::string, std::wstring> kDefaultProps = {
 	{ "Shadow shape", L"Follow image transparency" }, { "Lightmap pixel size", L"2" },
 	{ "Colored lights", L"1" }, { "Light color", std::to_wstring(0xFFFFFF) }, { "Light fade from center", L"2 (smooth)" },
 	{ "Light depth into walls (px)", L"2" }, { "Light calculation frame skipping", L"0" },
-	{ "Fall back after a crash", L"1" }, { "Write log files", L"1" }, { "Shadow rays per light", L"1024" } };
+	{ "Fall back after a crash", L"1" }, { "Write log files", L"1" }, { "Shadow rays per light", L"1024" }, { "Shadow precision (px)", L"2" } };
 std::map<std::string, std::wstring> g_props = kDefaultProps;
 int g_unknownProps = 0;
 using DarkEdif::g_blits;
@@ -921,15 +921,28 @@ int main() {
 	}
 	// ---- review fixes
 	{
-		// 2. the obstacle grid cell size adapts to the frame (4 px, growing so that a huge frame stays near 4 million cells)
+		// 2. shadow precision: the cell size asked for (2 by default), coarser only when the walls would need over 64 MB
 		Frame small; small.hdr.Width = 1280; small.hdr.Height = 768;
 		Frame huge; huge.hdr.Width = 20000; huge.hdr.Height = 20000;
 		RunHeader rs, rh2; rs.rhFrame = &small; rh2.rhFrame = &huge; EDITDATA es, eh; RunObject os, oh;
 		Extension xs(&rs, &os, &es), xh(&rh2, &oh, &eh);
-		CHECK(xs.lx->engine.grid().cell() == 2 && xh.lx->engine.grid().cell() == 10);
-		CHECK((size_t)xh.lx->engine.grid().cellsWide() * xh.lx->engine.grid().cellsHigh() <= 4100000);
+		auto wallMB = [](int w, int h, int c) { return std::ceil((double)w / c) * std::ceil((double)h / c) * 2.0 * 3 / 1048576.0; };
+		CHECK(xs.lx->engine.grid().cell() == 2 && std::wcsstr(xs.MemoryUsage(), L"2 px cells") != nullptr);
+		const int ch = xh.lx->engine.grid().cell();
+		CHECK(ch > 2 && wallMB(20000, 20000, ch) <= 64.0 && wallMB(20000, 20000, ch - 1) > 64.0);   // the finest that fits
+		CHECK(std::wcsstr(xh.LastError(), L"2 px requested") != nullptr && std::wcsstr(xh.DebugInfo(), L"") != nullptr);
+		{ const std::wstring mu = xh.MemoryUsage(); CHECK(mu.find(L"2 px requested") != std::wstring::npos && mu.find(L"Lumen memory: ") == 0); }
 		small.hdr.Width = 20000; small.hdr.Height = 20000; xs.LumenHandle();         // the frame is resized at run time
-		CHECK(xs.lx->engine.grid().cell() == 10);
+		CHECK(xs.lx->engine.grid().cell() == ch);
+		// the property and the action
+		g_props["Shadow precision (px)"] = L"1";
+		{ Frame f1; RunHeader r1; r1.rhFrame = &f1; f1.hdr.Width = 640; f1.hdr.Height = 480; EDITDATA e1; RunObject o1;
+		  Extension x1(&r1, &o1, &e1); CHECK(x1.lx->engine.grid().cell() == 1);
+		  x1.AddObstacleRect(100, 100, 3, 3, 0); x1.LumenHandle(); CHECK(x1.lx->engine.grid().solid(0, 102, 102));
+		  x1.SetShadowPrecision(4); x1.LumenHandle();
+		  CHECK(x1.lx->engine.grid().cell() == 4 && x1.lx->engine.grid().solid(0, 101 / 4, 101 / 4));   // rectangles stamped again
+		  CHECK(std::wcsstr(x1.MemoryUsage(), L"4 px cells") != nullptr); }
+		g_props = kDefaultProps;
 
 		setenv("TMPDIR", dir1.c_str(), 1);
 	}

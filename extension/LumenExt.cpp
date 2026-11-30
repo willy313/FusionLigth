@@ -259,9 +259,23 @@ LumenState::~LumenState() {
 // Obstacle grid cell size: 2 px, so shadows hug their casters (with 4 px cells a round backdrop's shadow stood up to 4 px
 // proud of it); a big frame would need hundreds of megabytes per layer, so the cell grows to keep the grid at about
 // 4 million cells (a 4000 x 4000 frame still gets 2 px).
-static int cellFor(int frameW, int frameH) {
-	const double area = (double)(std::max)(1, frameW) * (double)(std::max)(1, frameH);
-	return (std::max)(2, (int)std::ceil(std::sqrt(area / 4.0e6)));
+// The obstacle cell size ("Shadow precision"): the size asked for, or the next larger one if the wall grids would go over
+// the memory budget. A grid holds 2 bytes per cell for each Lumen layer with walls (at least two counted: one layer and
+// backdrops) plus the graphics card's copy of the obstacle map.
+constexpr double kWallMemoryBudget = 64.0 * 1024 * 1024;
+static std::size_t wallBytes(int frameW, int frameH, int cell, int layers) {
+	const double cells = std::ceil((double)(std::max)(1, frameW) / cell) * std::ceil((double)(std::max)(1, frameH) / cell);
+	return (std::size_t)(cells * 2.0 * ((std::max)(2, layers) + 1));
+}
+static int cellFor(int frameW, int frameH, int requested = 2, int layers = 2, std::string* note = nullptr) {
+	requested = (std::max)(1, (std::min)(16, requested));
+	int c = requested;
+	while (c < 64 && (double)wallBytes(frameW, frameH, c, layers) > kWallMemoryBudget) ++c;
+	if (note) {
+		*note = c == requested ? "shadow precision " + std::to_string(c) + " px"
+		                       : "shadow precision " + std::to_string(requested) + " px requested, " + std::to_string(c) + " px used (memory)";
+	}
+	return c;
 }
 
 // Resolved blit options: the debug action's value, or the method's default.
@@ -1345,7 +1359,7 @@ static std::uint32_t rgbFrom(int r, int g, int b) {
 // leading number of the text is used ("2 (balanced)" -> 2, "One texture" -> 0).
 void Extension::LumenInit(float ambientPercent, int ambientColor, int lightColor, const std::wstring& lightFade, float edgeLighting,
 	bool backdropObstacles, const std::wstring& shadowShape,
-	float pixelSize, float maxRays, bool coloredLights, float frameSkipping, bool crashFallback, bool logFiles, int objW, int objH) {
+	float pixelSize, float maxRays, float shadowPrecision, bool coloredLights, float frameSkipping, bool crashFallback, bool logFiles, int objW, int objH) {
 	// File settings first: they decide whether the crumbs below are written, and under which name.
 	g_crashMemory = crashFallback;
 	g_logFiles = logFiles;
@@ -1368,8 +1382,12 @@ void Extension::LumenInit(float ambientPercent, int ambientColor, int lightColor
 	fh = rhPtr->rhFrame->hdr.Height;
 #endif
 	crumb("init: frame " + std::to_string(fw) + "x" + std::to_string(fh) + ", pixel size " + std::to_string(st.divisor));
-	st.cell = cellFor(fw, fh);
+	const int precReq = ((int)std::lround(shadowPrecision) >= 1 && (int)std::lround(shadowPrecision) <= 16) ? (int)std::lround(shadowPrecision) : 2;
+	std::string precNote;
+	st.cell = cellFor(fw, fh, precReq, 2, &precNote);
 	lx = std::make_unique<LumenState>(fw, fh, st);
+	lx->precisionRequested = precReq; lx->precisionNote = precNote;
+	if (precNote.find("requested") != std::string::npos) lx->lastError = "Shadow " + precNote.substr(7) + ": the finer size needs more memory than Lumen's 64 MB budget for walls on this frame size";
 	lx->backdropObstacles = backdropObstacles;
 	lx->engine.setAmbient((std::max)(0.0f, (std::min)(100.0f, ambientPercent)) / 100.0f);
 	lx->engine.setAmbientColor(fromColorRef((std::uint32_t)ambientColor));
@@ -1449,7 +1467,8 @@ REFLAG Extension::LumenHandle() {
 	const int fw = rhPtr->rhFrame->hdr.Width, fh = rhPtr->rhFrame->hdr.Height;
 	if (fw != S.frameW || fh != S.frameH) {
 		S.frameW = fw; S.frameH = fh;
-		S.engine.resizeFrame(fw, fh, cellFor(fw, fh));
+		S.engine.resizeFrame(fw, fh, cellFor(fw, fh, S.precisionRequested, S.engine.grid().layerCount(), &S.precisionNote));
+		for (auto& kv : S.extCasters) { kv.second.tiles.clear(); kv.second.tilesX = kv.second.tilesY = 0; kv.second.read = false; kv.second.solidCells = 0; }
 		S.backdropReset = true;                          // the grid was cleared, backdrops included
 	}
 #endif
@@ -2023,6 +2042,19 @@ void Extension::RetiredTextureFormat(int) {}
 
 void Extension::SetMaxRays(int p0) { lx->engine.setMaxRays(p0); }
 
+void Extension::SetShadowPrecision(int p0) {
+	LumenState& S = *lx;
+	S.precisionRequested = (std::max)(1, (std::min)(16, p0));
+	const int c = cellFor(S.frameW, S.frameH, S.precisionRequested, S.engine.grid().layerCount(), &S.precisionNote);
+	if (S.precisionNote.find("requested") != std::string::npos) S.lastError = "Shadow " + S.precisionNote.substr(7) + ": the finer size needs more memory than Lumen's 64 MB budget for walls on this frame size";
+	if (c == S.engine.grid().cell()) return;
+	// a new grid: walls are read again (backdrops, other extensions' masks; objects and rectangles are stamped again)
+	S.engine.resizeFrame(S.frameW, S.frameH, c);
+	S.backdropReset = true;
+	for (auto& kv : S.extCasters) { kv.second.tiles.clear(); kv.second.tilesX = kv.second.tilesY = 0; kv.second.read = false; kv.second.solidCells = 0; }
+	S.maskDirty = true; S.forceRedraw = true;
+}
+
 void Extension::SetCrashFallback(int p0) { g_crashMemory = p0 != 0; }
 void Extension::SetLogFiles(int p0) { g_logFiles = p0 != 0; }
 
@@ -2101,6 +2133,33 @@ float Extension::Ambient() { return lx->engine.ambient() * 100.0f; }
 int Extension::AmbientColor() { return (int)toColorRef(lx->engine.ambientColor()); }
 int Extension::LightColor(int p0) { auto* l = lx->engine.find(p0); return l ? (int)toColorRef(l->color) : 0; }
 // The drawing method in use: "gpu", "direct", "rectangles", "alpha lock", "alpha surface", or "none" before the first draw.
+// What Lumen holds in memory, by part: processor memory first, then the graphics card's.
+const TCHAR* Extension::MemoryUsage() {
+	LumenState& S = *lx;
+	const auto m = S.engine.memory();
+	const double MB = 1048576.0;
+	std::size_t images = S.imageCache.size() * (std::size_t)lumen::kLightImageSize * lumen::kLightImageSize * 4, ext = 0;
+	for (const auto& kv : S.extCasters) ext += kv.second.tiles.capacity() * sizeof(kv.second.tiles[0]);
+	std::size_t gpu = 0, cpuTex = 0;
+	if (const LumenGfx* G = S.gfx) {
+		gpu += (std::size_t)G->directW * G->directH * 4;          // direct method: the texture
+		cpuTex += (std::size_t)G->directW * G->directH * 5;       // ... and its memory surface (colour + alpha)
+		cpuTex += G->lastFull.capacity() * 4;
+#if defined(_WIN32) && defined(FUSION_INTERNAL_ACCESS)
+		if (G->gpu) gpu += (std::size_t)G->gpu->memoryBytes() + (std::size_t)G->gpuW * G->gpuH * 4;
+#endif
+	}
+	const std::size_t cpu = m.wallGrids + m.lightCaches + m.lightmap + m.gpuObstacleMap + images + ext + cpuTex;
+	char b[640];
+	std::snprintf(b, sizeof b,
+		"Lumen memory: %.1f MB in total. Processor: wall grids %.1f MB (%d layers, %d px cells; %s), light data %.1f MB, "
+		"lightmap %.1f MB, obstacle map for the graphics card %.1f MB, light images %.1f MB (%d pictures), extension masks %.1f MB, "
+		"textures %.1f MB. Graphics card: %.1f MB.",
+		(cpu + gpu) / MB, m.wallGrids / MB, m.wallLayers, S.engine.grid().cell(), S.precisionNote.c_str(), m.lightCaches / MB,
+		m.lightmap / MB, m.gpuObstacleMap / MB, images / MB, (int)S.imageCache.size(), ext / MB, cpuTex / MB, gpu / MB);
+	return text(S, b);
+}
+
 const TCHAR* Extension::RenderMethod() { return text(*lx, lx->strategy < 0 ? std::string("none") : std::string(methodName(lx->strategy))); }
 
 const TCHAR* Extension::DebugInfo() {
@@ -2154,9 +2213,9 @@ const TCHAR* Extension::DebugInfo() {
 	char hwb[512];
 	std::snprintf(hwb, sizeof hwb,
 		"hardware: processor %.3f ms per frame (worst %.3f), graphics card %.2f MB/s sent (%.1f KB per pass, %.0f passes/s), "
-		"graphics memory %.1f MB, disk %llu bytes in %llu writes this run (%llu in the last minute). ",
+		"graphics memory %.1f MB, disk %llu bytes in %llu writes this run (%llu in the last minute), %s. ",
 		H.cpuAvg, H.cpuWorst, H.gpuMBps, H.gpuKBPerPass, H.passesPerSec, gmem / 1048576.0,
-		(unsigned long long)g_diskBytes, (unsigned long long)g_diskWrites, (unsigned long long)H.diskLastMinute);
+		(unsigned long long)g_diskBytes, (unsigned long long)g_diskWrites, (unsigned long long)H.diskLastMinute, S.precisionNote.c_str());
 	return text(S, H.warnings + hwb + b);
 }
 
