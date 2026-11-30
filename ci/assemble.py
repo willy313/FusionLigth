@@ -48,9 +48,10 @@ def find_fxc():
 
 
 def compile_shaders(hlsl, proj):
-    """Compiles the GPU method's shaders into C headers (lumen_gpu_vs.h, lumen_gpu_ps.h). Shader model 4.0, so
+    """Compiles the GPU method's shaders into C headers (shading pass: lumen_gpu_vs.h / _ps.h; ray pass: lumen_gpu_ray_vs.h / _ps.h). Shader model 4.0, so
     DirectX 10-class graphics cards work. Off Windows (the Linux tests) placeholder headers are written instead."""
-    outs = (("vs_4_0", "VSMain", "g_LumenVS", "lumen_gpu_vs.h"), ("ps_4_0", "PSMain", "g_LumenPS", "lumen_gpu_ps.h"))
+    outs = (("vs_4_0", "VSMain", "g_LumenVS", "lumen_gpu_vs.h"), ("ps_4_0", "PSMain", "g_LumenPS", "lumen_gpu_ps.h"),
+            ("vs_4_0", "RayVS", "g_LumenRayVS", "lumen_gpu_ray_vs.h"), ("ps_4_0", "RayPS", "g_LumenRayPS", "lumen_gpu_ray_ps.h"))
     fxc = find_fxc() if sys.platform == "win32" else None
     if not fxc:
         if sys.platform == "win32":

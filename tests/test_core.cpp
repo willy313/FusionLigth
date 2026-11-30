@@ -616,6 +616,73 @@ static void test_gpu_tiles_edges() {
 	CHECK(diff == 0 && t.tilesX == 5 && t.tilesY == 3);
 }
 
+// Rays cast on the graphics card: the C++ copy of the ray pass gives the processor's rays, over a whole-frame map.
+static void test_gpu_rays() {
+	auto build = [](Engine& e) {
+		e.addObstacle(0, { 240, 100, 256, 300 });
+		e.addObstacle(1, { 100, 60, 140, 100 });
+		std::vector<std::pair<int, int>> bd; for (int cy = 280 / 8; cy < 300 / 8; ++cy) for (int cx = 60 / 8; cx < 120 / 8; ++cx) bd.push_back({ cx, cy });
+		e.addBackdropCells(bd, IRect{ 60, 280, 120, 300 });
+		Light a = mk(1, 200, 200, 150); a.edge = 6; e.setLight(a);
+		Light b = mk(2, 120, 150, 110, 1, 0.8f); e.setLight(b);
+		Light c = mk(3, 330, 330, 90); e.setLight(c);
+		Light far = mk(4, 700, 200, 400); e.setLight(far);          // off screen, its light reaches in: rays past the window
+		e.addObstacle(0, { 560, 180, 600, 220 });                  // an obstacle outside the window that shadows it
+		e.setAmbient(0.1f);
+	};
+	Engine cpu(1000, 1000, S(2)), gpu(1000, 1000, S(2));
+	build(cpu); build(gpu);
+	cpu.setGpuMode(true);                                          // processor rays, GPU shading: the reference rays
+	gpu.setGpuMode(true); gpu.setGpuRays(true);
+	cpu.render(V); gpu.render(V);
+	GpuFrame fc, fg; cpu.gpuFrame(fc); gpu.gpuFrame(fg);
+	CHECK(fg.raysOnGpu && !fc.raysOnGpu && gpu.stats().raysCast == 0 && gpu.stats().raysGpu > 0);
+	CHECK(fg.maskX == 0 && fg.maskY == 0 && fg.maskW == 1000 / 8 && fg.maskH == 1000 / 8 && fg.maskFull);   // the whole frame
+	CHECK(fg.lights.size() == fc.lights.size() && fg.lights.size() == 4);
+	if (fg.lights.size() != 4 || fc.lights.size() != 4) return;
+	int raysDiffer = 0, raysTotal = 0;
+	std::vector<std::vector<float>> hits(fg.lights.size());
+	for (size_t i = 0; i < fg.lights.size(); ++i) {
+		const GpuLight& L = fg.lights[i];
+		CHECK(L.hits == nullptr && L.rays == fc.lights[i].rays && L.rays > 0);
+		hits[i].resize((size_t)L.rays);
+		for (int k = 0; k < L.rays; ++k) {
+			hits[i][(size_t)k] = gpuReferenceRay(fg, L, k);
+			++raysTotal;
+			if (std::fabs(hits[i][(size_t)k] - fc.lights[i].hits[k]) > 1e-3f * std::max(1.0f, fc.lights[i].hits[k])) ++raysDiffer;
+		}
+	}
+	CHECK(raysDiffer == 0);
+	if (raysDiffer) std::printf("gpu rays: %d of %d differ\n", raysDiffer, raysTotal);
+	// the far light's rays hit the obstacle outside the window
+	{
+		const GpuLight& F = fg.lights[3];
+		int hitsFar = 0; for (float h : hits[3]) if (h < 1e29f) ++hitsFar;
+		CHECK(F.x == 700 && hitsFar > 0);
+	}
+	// shading with those rays matches shading with the processor's
+	GpuFrame shade = fg;
+	for (size_t i = 0; i < shade.lights.size(); ++i) shade.lights[i].hits = hits[i].data();
+	int worst = 0;
+	for (int j = 0; j < shade.height; ++j)
+		for (int i = 0; i < shade.width; ++i)
+			worst = std::max(worst, std::abs((int)(gpuReferencePixel(shade, i, j) >> 24) - (int)(gpuReferencePixel(fc, i, j) >> 24)));
+	CHECK(worst <= 1);
+	// a light that moves gets new rays (its version changes); the others keep theirs
+	const auto v0 = fg.lights[0].hitsVersion, v1 = fg.lights[1].hitsVersion;
+	gpu.setPosition(1, 205, 200); gpu.render(V);
+	GpuFrame fg2; gpu.gpuFrame(fg2);
+	CHECK(fg2.lights[0].hitsVersion != v0 && fg2.lights[1].hitsVersion == v1 && gpu.stats().raysCast == 0);
+	// obstacle changes patch the whole-frame map
+	gpu.addObstacle(0, { 500, 500, 520, 520 }); gpu.render(V);
+	GpuFrame fg3; gpu.gpuFrame(fg3);
+	CHECK(!fg3.maskFull && fg3.maskUpdates.size() == 1 && fg3.maskUpdates[0].x == 500 / 8 && fg3.maskW == 1000 / 8);
+	CHECK((fg3.mask[(size_t)(510 / 8) * fg3.maskW + 510 / 8] & 1) != 0);
+	gpu.setGpuRays(false); gpu.render(V);
+	GpuFrame fg4; gpu.gpuFrame(fg4);
+	CHECK(!fg4.raysOnGpu && fg4.lights[0].hits != nullptr && gpu.stats().raysCast > 0);   // back to processor rays
+}
+
 static void test_gpu_matches_cpu() {
 	auto build = [](Engine& e) {
 		e.addObstacle(0, { 240, 100, 256, 300 });
@@ -635,7 +702,7 @@ static void test_gpu_matches_cpu() {
 		CHECK(gpu.render(V) && gpu.pixels().empty());
 		GpuFrame f; gpu.gpuFrame(f);
 		CHECK(f.width == cpu.mapWidth() && f.height == cpu.mapHeight() && f.lights.size() == 3 && f.mask && f.maskW > 0);
-		CHECK(f.lights[0].rays > 0 && f.lights[0].solidMask == 0x81 && f.lights[1].solidMask == 0x82);
+		CHECK(f.lights[0].rays > 0 && f.lights[0].solidMask == 0x8001 && f.lights[1].solidMask == 0x8002);
 		int worstA = 0, worstC = 0;
 		for (int j = 0; j < f.height; ++j)
 			for (int i = 0; i < f.width; ++i) {
@@ -853,7 +920,7 @@ int main() {
 	test_light_inside_caster(); test_culling_and_cache(); test_selective_invalidation();
 	test_upsert_and_limits(); test_brightness_sum_clamps(); test_attachment(); test_dynamic_caster();
 	test_clear_obstacles_and_resize(); test_divisors(); test_set_divisor(); test_huge_radius(); test_shaped_casters(); test_resize_changes_cell();
-	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_align(); test_mask_decoders(); test_direct_writers(); test_gpu_matches_cpu(); test_uniform_scroll(); test_soft_compositor(); test_gpu_tiles_edges();
+	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_align(); test_mask_decoders(); test_direct_writers(); test_gpu_matches_cpu(); test_uniform_scroll(); test_soft_compositor(); test_gpu_tiles_edges(); test_gpu_rays();
 	std::printf("%d checks, %d failed\n", g_checks, g_fail);
 	bench();
 	return g_fail ? 1 : 0;

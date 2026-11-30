@@ -29,12 +29,20 @@ cbuffer Lights : register(b1)
 };
 
 Texture2D<float> gHits : register(t0);    // one row per light: distance to the first blocking cell, per ray
-Texture2D<uint> gMaskTex : register(t1);  // one byte per cell: bit k = Lumen layer k, bit 7 = backdrops
+Texture2D<uint> gMaskTex : register(t1);  // 16 bits per cell: bit k = Lumen layer k (above 14 share 14), bit 15 = backdrops
 Texture2D<uint2> gTiles : register(t2);   // per 16 x 16 pixel tile: first entry in gIndex, number of lights
 Buffer<uint> gIndex : register(t3);       // light numbers, tile after tile (see gpuBuildTiles in core/lumen_gpu.hpp)
 static const uint TILE = 16;
 
 static const float PI = 3.14159265358979;
+static const float NOHIT = 1e30;
+
+// Ray pass: which rows of the ray texture to recast (one instance per row) and the texture's size.
+cbuffer Rays : register(b2)
+{
+	uint4 gRayInfo;     // x, y: ray texture width, height
+	uint4 gRows[64];    // row numbers, 4 per entry (256 at most)
+};
 
 // One triangle that covers the whole target.
 float4 VSMain(uint id : SV_VertexID) : SV_Position
@@ -101,4 +109,61 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 	}
 	if (gPremultiply != 0) col *= cov;
 	return float4(col, cov);
+}
+
+// ---------------------------------------------------------------------------------------------------- ray pass
+// One instance per light to recast; its quad covers that light's row of the ray texture, one pixel per ray. The pixel
+// shader walks the obstacle map from the light outward, cell by cell (gpuReferenceRay in core/lumen_gpu.hpp, line for
+// line, which the tests check against the processor's Engine::castRay).
+struct RayVSOut
+{
+	float4 pos : SV_Position;
+	nointerpolation uint row : ROW;
+};
+
+RayVSOut RayVS(uint id : SV_VertexID, uint inst : SV_InstanceID)
+{
+	const uint row = gRows[inst >> 2][inst & 3];
+	const float2 c = float2((id == 1 || id == 4 || id == 5) ? 1.0 : 0.0, (id == 2 || id == 3 || id == 5) ? 1.0 : 0.0);
+	const float px = c.x * gLights[row].b.z, py = row + c.y;   // only as wide as this light's rays
+	RayVSOut o;
+	o.pos = float4(-1 + 2 * px / gRayInfo.x, 1 - 2 * py / gRayInfo.y, 0, 1);
+	o.row = row;
+	return o;
+}
+
+bool SolidCell(int x, int y, uint bits)
+{
+	const int2 m = int2(x, y) - gMask.xy;
+	if (m.x < 0 || m.y < 0 || m.x >= gMask.z || m.y >= gMask.w) return false;
+	return (gMaskTex.Load(int3(m, 0)) & bits) != 0;
+}
+
+float RayPS(RayVSOut i) : SV_Target
+{
+	const LightData L = gLights[i.row];
+	const int rays = (int)L.b.z;
+	const int k = (int)i.pos.x;
+	if (k >= rays) return NOHIT;
+	const float C = gCell;
+	const float a = -PI + (2 * PI) * k / rays;
+	const float dx = cos(a), dy = sin(a);
+	const float maxDist = L.a.z + C + L.b.y;
+	int cx = (int)floor(L.a.x / C), cy = (int)floor(L.a.y / C);
+	const int sx = dx > 0 ? 1 : -1, sy = dy > 0 ? 1 : -1;
+	const float tdx = dx != 0 ? C / abs(dx) : NOHIT, tdy = dy != 0 ? C / abs(dy) : NOHIT;
+	float tmx = dx > 0 ? ((cx + 1) * C - L.a.x) / dx : (dx < 0 ? (cx * C - L.a.x) / dx : NOHIT);
+	float tmy = dy > 0 ? ((cy + 1) * C - L.a.y) / dy : (dy < 0 ? (cy * C - L.a.y) / dy : NOHIT);
+	bool leaving = SolidCell(cx, cy, L.c.y);
+	const int maxSteps = (int)(2 * maxDist / C) + 4;
+	[loop] for (int s = 0; s < maxSteps; ++s)
+	{
+		float t;
+		if (tmx < tmy) { t = tmx; cx += sx; tmx += tdx; } else { t = tmy; cy += sy; tmy += tdy; }
+		if (t > maxDist) return NOHIT;
+		const bool solid = SolidCell(cx, cy, L.c.y);
+		if (leaving) { if (!solid) leaving = false; }
+		else if (solid) return t;
+	}
+	return NOHIT;
 }

@@ -11,6 +11,8 @@
 #include "lumen_gpu.hpp"
 #include "lumen_gpu_vs.h"   // g_LumenVS: compiled from shaders/lumen_gpu.hlsl by ci/assemble.py
 #include "lumen_gpu_ps.h"   // g_LumenPS
+#include "lumen_gpu_ray_vs.h"   // g_LumenRayVS: the ray pass
+#include "lumen_gpu_ray_ps.h"   // g_LumenRayPS
 #include <cstring>
 #include <vector>
 
@@ -32,12 +34,17 @@ struct LightCB {
 	UINT color, solidMask, pad0, pad1;
 };
 static_assert(sizeof(LightCB) == 48, "matches struct LightData");
+struct RayCB {
+	UINT texW, texH, pad0, pad1;
+	UINT rows[256];
+};
+static_assert(sizeof(RayCB) == 16 + 1024, "matches cbuffer Rays");
 
 // The pipeline state this renderer changes, saved before drawing and put back afterwards.
 struct SavedState {
 	ID3D11InputLayout* layout = nullptr; D3D11_PRIMITIVE_TOPOLOGY topo = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
 	ID3D11VertexShader* vs = nullptr; ID3D11PixelShader* ps = nullptr; ID3D11GeometryShader* gs = nullptr;
-	ID3D11Buffer* psCB[2] = { nullptr, nullptr }; ID3D11ShaderResourceView* psSRV[4] = { nullptr, nullptr, nullptr, nullptr };
+	ID3D11Buffer* psCB[2] = { nullptr, nullptr }; ID3D11Buffer* vsCB[3] = { nullptr, nullptr, nullptr }; ID3D11ShaderResourceView* psSRV[4] = { nullptr, nullptr, nullptr, nullptr };
 	ID3D11RasterizerState* rs = nullptr; D3D11_VIEWPORT vp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]; UINT vpCount = 0;
 	ID3D11BlendState* bs = nullptr; FLOAT blendFactor[4] = { 0, 0, 0, 0 }; UINT sampleMask = 0xFFFFFFFF;
 	ID3D11DepthStencilState* dss = nullptr; UINT stencilRef = 0;
@@ -45,7 +52,7 @@ struct SavedState {
 	void save(ID3D11DeviceContext* c) {
 		c->IAGetInputLayout(&layout); c->IAGetPrimitiveTopology(&topo);
 		c->VSGetShader(&vs, nullptr, nullptr); c->PSGetShader(&ps, nullptr, nullptr); c->GSGetShader(&gs, nullptr, nullptr);
-		c->PSGetConstantBuffers(0, 2, psCB); c->PSGetShaderResources(0, 4, psSRV);
+		c->PSGetConstantBuffers(0, 2, psCB); c->VSGetConstantBuffers(0, 3, vsCB); c->PSGetShaderResources(0, 4, psSRV);
 		c->RSGetState(&rs); vpCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE; c->RSGetViewports(&vpCount, vp);
 		c->OMGetBlendState(&bs, blendFactor, &sampleMask); c->OMGetDepthStencilState(&dss, &stencilRef);
 		c->OMGetRenderTargets(1, &rtv, &dsv);
@@ -53,11 +60,11 @@ struct SavedState {
 	void restore(ID3D11DeviceContext* c) {
 		c->IASetInputLayout(layout); c->IASetPrimitiveTopology(topo);
 		c->VSSetShader(vs, nullptr, 0); c->PSSetShader(ps, nullptr, 0); c->GSSetShader(gs, nullptr, 0);
-		c->PSSetConstantBuffers(0, 2, psCB); c->PSSetShaderResources(0, 4, psSRV);
+		c->PSSetConstantBuffers(0, 2, psCB); c->VSSetConstantBuffers(0, 3, vsCB); c->PSSetShaderResources(0, 4, psSRV);
 		c->RSSetState(rs); if (vpCount) c->RSSetViewports(vpCount, vp);
 		c->OMSetBlendState(bs, blendFactor, sampleMask); c->OMSetDepthStencilState(dss, stencilRef);
 		c->OMSetRenderTargets(1, &rtv, dsv);
-		release(layout); release(vs); release(ps); release(gs); release(psCB[0]); release(psCB[1]);
+		release(layout); release(vs); release(ps); release(gs); release(psCB[0]); release(psCB[1]); release(vsCB[0]); release(vsCB[1]); release(vsCB[2]);
 		release(psSRV[0]); release(psSRV[1]); release(psSRV[2]); release(psSRV[3]); release(rs); release(bs); release(dss); release(rtv); release(dsv);
 	}
 };
@@ -66,7 +73,8 @@ class D3D11Renderer final : public GpuRenderer {
 public:
 	D3D11Renderer(ID3D11Device* d, ID3D11DeviceContext* c) : dev_(d), ctx_(c) { dev_->AddRef(); ctx_->AddRef(); }
 	~D3D11Renderer() override {
-		release(vs_); release(ps_); release(cbFrame_); release(cbLights_); release(rs_); release(dss_);
+		release(vs_); release(ps_); release(rayVs_); release(rayPs_); release(cbFrame_); release(cbLights_); release(cbRays_); release(rs_); release(dss_);
+		release(hitsRtv_);
 		release(hitsTex_); release(hitsSrv_); release(maskTex_); release(maskSrv_);
 		release(tilesTex_); release(tilesSrv_); release(indexBuf_); release(indexSrv_);
 		for (Timer& t : timers_) { release(t.disjoint); release(t.begin); release(t.end); }
@@ -78,12 +86,17 @@ public:
 		if (level_ < D3D_FEATURE_LEVEL_10_0) { err = "the graphics card is below Direct3D 10 level"; return false; }
 		if (FAILED(dev_->CreateVertexShader(g_LumenVS, sizeof(g_LumenVS), nullptr, &vs_))) { err = "vertex shader not created"; return false; }
 		if (FAILED(dev_->CreatePixelShader(g_LumenPS, sizeof(g_LumenPS), nullptr, &ps_))) { err = "pixel shader not created"; return false; }
+		// ray pass (optional: without it the processor casts the rays)
+		rayOk_ = SUCCEEDED(dev_->CreateVertexShader(g_LumenRayVS, sizeof(g_LumenRayVS), nullptr, &rayVs_)) &&
+		         SUCCEEDED(dev_->CreatePixelShader(g_LumenRayPS, sizeof(g_LumenRayPS), nullptr, &rayPs_));
 		D3D11_BUFFER_DESC bd = {};
 		bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
 		bd.ByteWidth = sizeof(FrameCB);
 		if (FAILED(dev_->CreateBuffer(&bd, nullptr, &cbFrame_))) { err = "constant buffer not created"; return false; }
 		bd.ByteWidth = sizeof(LightCB) * kGpuMaxLights;
 		if (FAILED(dev_->CreateBuffer(&bd, nullptr, &cbLights_))) { err = "light buffer not created"; return false; }
+		bd.ByteWidth = sizeof(RayCB);
+		if (rayOk_ && FAILED(dev_->CreateBuffer(&bd, nullptr, &cbRays_))) rayOk_ = false;
 		D3D11_RASTERIZER_DESC rd = {};
 		rd.FillMode = D3D11_FILL_SOLID; rd.CullMode = D3D11_CULL_NONE; rd.DepthClipEnable = TRUE;
 		if (FAILED(dev_->CreateRasterizerState(&rd, &rs_))) { err = "rasterizer state not created"; return false; }
@@ -102,12 +115,14 @@ public:
 
 	double gpuMs() const override { return gpuMs_; }
 	std::uint64_t lastPassBytes() const override { return passBytes_; }
+	bool canCastRays() const override { return rayOk_; }
 	std::uint64_t memoryBytes() const override {
-		return (std::uint64_t)kGpuMaxRays * hitsRows_ * 4 + (std::uint64_t)maskW_ * maskH_ + (std::uint64_t)tilesW_ * tilesH_ * 8 +
+		return (std::uint64_t)kGpuMaxRays * hitsRows_ * 4 + (std::uint64_t)maskW_ * maskH_ * 2 + (std::uint64_t)tilesW_ * tilesH_ * 8 +
 			(std::uint64_t)indexCap_ * 4 + sizeof(FrameCB) + sizeof(LightCB) * kGpuMaxLights;
 	}
 	std::string stats() const override {
-		return "obstacle map sent whole " + std::to_string(maskFullUploads_) + " times, in pieces " + std::to_string(maskPartial_);
+		return std::string(rayOk_ ? "ray pass ready" : "ray pass not available") + ", light rows recast on the card " + std::to_string(raysCast_) +
+			", obstacle map sent whole " + std::to_string(maskFullUploads_) + " times, in pieces " + std::to_string(maskPartial_);
 	}
 
 	std::string describe() const override {
@@ -120,18 +135,23 @@ public:
 		const int n = (int)(std::min)((size_t)kGpuMaxLights, f.lights.size());
 		passBytes_ = 0;
 		if (!ensureHits(n, err)) return false;
-		// hits: one row per light; a row is uploaded only when its light or its rays changed
+		// hits: one row per light. Rows of lights that moved (or whose obstacles changed) are recast by the ray pass when
+		// the rays are on the graphics card, else uploaded from the processor's rays.
 		rowIds_.resize(hitsRows_, -1); rowVersions_.resize(hitsRows_, 0);
+		castRows_.clear();
 		for (int i = 0; i < n; ++i) {
 			const GpuLight& L = f.lights[i];
 			if (rowIds_[i] == L.id && rowVersions_[i] == L.hitsVersion) continue;
-			if (L.rays > 0 && L.hits) {
+			if (f.raysOnGpu) { if (L.rays > 0) castRows_.push_back((UINT)i); }
+			else if (L.rays > 0 && L.hits) {
 				D3D11_BOX box = { 0, (UINT)i, 0, (UINT)L.rays, (UINT)i + 1, 1 };
 				ctx_->UpdateSubresource(hitsTex_, 0, &box, L.hits, (UINT)(L.rays * sizeof(float)), 0);
 				passBytes_ += (std::uint64_t)L.rays * sizeof(float);
 			}
 			rowIds_[i] = L.id; rowVersions_[i] = L.hitsVersion;
 		}
+		if (f.raysOnGpu && !rayOk_) { err = "ray pass not available"; return false; }
+		raysCast_ += (long)castRows_.size();
 		// obstacle mask, when the grid changed
 		const int mw = (std::max)(1, f.maskW), mh = (std::max)(1, f.maskH);
 		if (!ensureMask(mw, mh, err)) return false;
@@ -141,12 +161,12 @@ public:
 			if (partial) {
 				for (const GpuFrame::Box& b : f.maskUpdates) {
 					D3D11_BOX box = { (UINT)b.x, (UINT)b.y, 0, (UINT)(b.x + b.w), (UINT)(b.y + b.h), 1 };
-					ctx_->UpdateSubresource(maskTex_, 0, &box, f.mask + (size_t)b.y * f.maskW + b.x, (UINT)f.maskW, 0);
-					passBytes_ += (std::uint64_t)b.w * b.h;
+					ctx_->UpdateSubresource(maskTex_, 0, &box, f.mask + (size_t)b.y * f.maskW + b.x, (UINT)(f.maskW * 2), 0);
+					passBytes_ += (std::uint64_t)b.w * b.h * 2;
 				}
 				maskPartial_ += (long)f.maskUpdates.size();
-			} else if (f.mask && f.maskW > 0 && f.maskH > 0) { ctx_->UpdateSubresource(maskTex_, 0, nullptr, f.mask, (UINT)f.maskW, 0); ++maskFullUploads_; passBytes_ += (std::uint64_t)f.maskW * f.maskH; }
-			else { const UINT8 zero = 0; D3D11_BOX b = { 0, 0, 0, 1, 1, 1 }; ctx_->UpdateSubresource(maskTex_, 0, &b, &zero, 1, 0); }
+			} else if (f.mask && f.maskW > 0 && f.maskH > 0) { ctx_->UpdateSubresource(maskTex_, 0, nullptr, f.mask, (UINT)(f.maskW * 2), 0); ++maskFullUploads_; passBytes_ += (std::uint64_t)f.maskW * f.maskH * 2; }
+			else { const UINT16 zero = 0; D3D11_BOX b = { 0, 0, 0, 1, 1, 1 }; ctx_->UpdateSubresource(maskTex_, 0, &b, &zero, 2, 0); }
 			maskVersion_ = f.maskVersion; maskFilled_ = true;
 		}
 		FrameCB fc = {};
@@ -183,6 +203,38 @@ public:
 		if (!st.rtv) { st.restore(ctx_); err = "no render target bound (BeginRendering)"; return false; }
 		ctx_->IASetInputLayout(nullptr);
 		ctx_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		ctx_->GSSetShader(nullptr, nullptr, 0);
+		ctx_->RSSetState(rs_);
+		const FLOAT bf0[4] = { 0, 0, 0, 0 };
+		ctx_->OMSetBlendState(nullptr, bf0, 0xFFFFFFFF);
+		ctx_->OMSetDepthStencilState(dss_, 0);
+		collectTimers();                                         // the card's time for both passes
+		Timer* tm = nullptr;
+		for (Timer& t : timers_) if (t.end && !t.pending) { tm = &t; break; }
+		if (tm) { ctx_->Begin(tm->disjoint); ctx_->End(tm->begin); }
+		if (!castRows_.empty()) {
+			// ray pass: the rows to recast, as instances, into the ray texture (not bound for reading while written)
+			RayCB rc = {};
+			rc.texW = (UINT)kGpuMaxRays; rc.texH = (UINT)hitsRows_;
+			for (size_t q = 0; q < castRows_.size() && q < 256; ++q) rc.rows[q] = castRows_[q];
+			ctx_->UpdateSubresource(cbRays_, 0, nullptr, &rc, 0, 0);
+			passBytes_ += sizeof rc;
+			ID3D11ShaderResourceView* none4[4] = { nullptr, nullptr, nullptr, nullptr };
+			ctx_->PSSetShaderResources(0, 4, none4);
+			ctx_->OMSetRenderTargets(1, &hitsRtv_, nullptr);
+			D3D11_VIEWPORT rvp = { 0, 0, (FLOAT)kGpuMaxRays, (FLOAT)hitsRows_, 0, 1 };
+			ctx_->RSSetViewports(1, &rvp);
+			ctx_->VSSetShader(rayVs_, nullptr, 0); ctx_->PSSetShader(rayPs_, nullptr, 0);
+			ID3D11Buffer* vcb[3] = { cbFrame_, cbLights_, cbRays_ };
+			ctx_->VSSetConstantBuffers(0, 3, vcb);
+			ID3D11Buffer* pcb[2] = { cbFrame_, cbLights_ };
+			ctx_->PSSetConstantBuffers(0, 2, pcb);
+			ID3D11ShaderResourceView* maskOnly[2] = { nullptr, maskSrv_ };
+			ctx_->PSSetShaderResources(0, 2, maskOnly);
+			ctx_->DrawInstanced(6, (UINT)(std::min)(castRows_.size(), (size_t)256), 0, 0);
+			ID3D11RenderTargetView* noRt = nullptr;
+			ctx_->OMSetRenderTargets(1, &noRt, nullptr);       // the ray texture is read by the shading pass next
+		}
 		ctx_->VSSetShader(vs_, nullptr, 0); ctx_->PSSetShader(ps_, nullptr, 0); ctx_->GSSetShader(nullptr, nullptr, 0);
 		ID3D11Buffer* cbs[2] = { cbFrame_, cbLights_ };
 		ctx_->PSSetConstantBuffers(0, 2, cbs);
@@ -196,10 +248,6 @@ public:
 		ctx_->OMSetDepthStencilState(dss_, 0);
 		ID3D11RenderTargetView* rtv = st.rtv;
 		ctx_->OMSetRenderTargets(1, &rtv, nullptr);
-		collectTimers();
-		Timer* tm = nullptr;
-		for (Timer& t : timers_) if (t.end && !t.pending) { tm = &t; break; }
-		if (tm) { ctx_->Begin(tm->disjoint); ctx_->End(tm->begin); }
 		ctx_->Draw(3, 0);
 		if (tm) { ctx_->End(tm->end); ctx_->End(tm->disjoint); tm->pending = true; }
 		ID3D11ShaderResourceView* none[4] = { nullptr, nullptr, nullptr, nullptr };
@@ -230,13 +278,15 @@ private:
 		int want = (std::max)(16, hitsRows_);
 		while (want < rows) want *= 2;
 		want = (std::min)(want, kGpuMaxLights);
-		release(hitsSrv_); release(hitsTex_);
+		release(hitsRtv_); release(hitsSrv_); release(hitsTex_);
 		D3D11_TEXTURE2D_DESC td = {};
 		td.Width = kGpuMaxRays; td.Height = (UINT)want; td.MipLevels = 1; td.ArraySize = 1;
-		td.Format = DXGI_FORMAT_R32_FLOAT; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+		td.Format = DXGI_FORMAT_R32_FLOAT; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;
+		td.BindFlags = D3D11_BIND_SHADER_RESOURCE | (rayOk_ ? D3D11_BIND_RENDER_TARGET : 0);
 		if (FAILED(dev_->CreateTexture2D(&td, nullptr, &hitsTex_)) || FAILED(dev_->CreateShaderResourceView(hitsTex_, nullptr, &hitsSrv_))) {
 			err = "ray texture not created"; return false;
 		}
+		if (rayOk_ && FAILED(dev_->CreateRenderTargetView(hitsTex_, nullptr, &hitsRtv_))) rayOk_ = false;
 		hitsRows_ = want;
 		rowIds_.assign(hitsRows_, -1); rowVersions_.assign(hitsRows_, 0);   // new texture: every row goes up again
 		return true;
@@ -285,7 +335,9 @@ private:
 	ID3D11VertexShader* vs_ = nullptr; ID3D11PixelShader* ps_ = nullptr;
 	ID3D11Buffer* cbFrame_ = nullptr; ID3D11Buffer* cbLights_ = nullptr;
 	ID3D11RasterizerState* rs_ = nullptr; ID3D11DepthStencilState* dss_ = nullptr;
-	ID3D11Texture2D* hitsTex_ = nullptr; ID3D11ShaderResourceView* hitsSrv_ = nullptr; int hitsRows_ = 0;
+	ID3D11Texture2D* hitsTex_ = nullptr; ID3D11ShaderResourceView* hitsSrv_ = nullptr; ID3D11RenderTargetView* hitsRtv_ = nullptr; int hitsRows_ = 0;
+	ID3D11VertexShader* rayVs_ = nullptr; ID3D11PixelShader* rayPs_ = nullptr; ID3D11Buffer* cbRays_ = nullptr;
+	bool rayOk_ = false; std::vector<UINT> castRows_; long raysCast_ = 0;
 	ID3D11Texture2D* maskTex_ = nullptr; ID3D11ShaderResourceView* maskSrv_ = nullptr; int maskW_ = 0, maskH_ = 0;
 	std::uint64_t maskVersion_ = ~0ull; bool maskFilled_ = false;
 	long maskFullUploads_ = 0, maskPartial_ = 0;

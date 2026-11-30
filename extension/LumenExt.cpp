@@ -604,6 +604,16 @@ static bool writeGpu(Extension& e, LumenState& S) {
 	using clk = std::chrono::steady_clock;
 	Surface& D = frameSurface(e, S);
 	if (!gpuSetup(e, S, D.surf)) return false;
+	// Rays on the graphics card too, when its ray pass started and the frame's obstacle map fits in one texture (8192 cells
+	// each way works on every Direct3D 10/11 card); otherwise the processor casts them as before.
+	const bool raysOnCard = S.gpuRaysAllowed && G.gpu->canCastRays() &&
+		S.engine.grid().cellsWide() <= 8192 && S.engine.grid().cellsHigh() <= 8192;
+	if (raysOnCard != S.engine.gpuRays() || !S.engine.gpuMode()) {
+		S.engine.setGpuMode(true);
+		S.engine.setGpuRays(raysOnCard);
+		lumen::View v; v.camX = S.lastCamX; v.camY = S.lastCamY; v.width = S.winW; v.height = S.winH;
+		S.engine.render(v);
+	}
 	if (!S.engine.gpuMode()) {                       // switch the engine over and recalculate this frame at once
 		S.engine.setGpuMode(true);
 		lumen::View v; v.camX = S.lastCamX; v.camY = S.lastCamY; v.width = S.winW; v.height = S.winH;
@@ -1532,6 +1542,8 @@ void Extension::DebugStandardDrawing(int p0) {
 	if (lx->gfx) lx->gfx->soft.reset();
 }
 
+void Extension::DebugGpuRays(int p0) { lx->gpuRaysAllowed = p0 != 0; lx->maskDirty = true; lx->forceRedraw = true; }
+
 void Extension::DebugGpuPremultiply(int p0) { lx->gpuPremultiply = p0 != 0; lx->maskDirty = true; lx->forceRedraw = true; }
 
 void Extension::DebugBackdropMeaning(int p0) {
@@ -1585,14 +1597,14 @@ const TCHAR* Extension::DebugInfo() {
 #endif
 	char b[2600];
 	std::snprintf(b, sizeof b,
-		"lights %d (visible %d, rebuilt %d), rays %ld, composes %d, lightmap %dx%d at pixel size %d, "
+		"lights %d (visible %d, rebuilt %d), rays %ld on the processor, %ld on the graphics card, composes %d, lightmap %dx%d at pixel size %d, "
 		"window %dx%d, handle %.2f ms, mask write %.2f ms, method %s%s (blits %d, levels %d), transparent %d, copyalpha %d, smooth %d, "
 		"shadow shape mode %d state %d masks %d (copy alpha %d, copy mask %d, bank mask %d, box %d), last [%s], mask layout %s, "
 		"gpu: %s, direct: %s, color %s, last update %d uploads, write %.2f upload %.2f ms, "
 		"uploads %ld skipped %ld deferred %ld, frame skipping up to %d (skipped %ld, calculation %.2f ms on %d threads, upload cost %.1f ms), "
 		"backdrops %s (%s, %s): tiles %d queued %d, cells %ld, tests %ld, "
 		"files: crash fallback %s, log %s (%s), handles %ld draws %ld (last frame %d) frame surface changes %d, display %s (full redraws %ld%s, zone draws %ld, clip at full redraw %s, at zone draw %s, draw %.2f ms, frames [%s]), standard drawing %s (%s, %ld draws, last frame: %ld pixels redrawn by Fusion, %ld of them back to the scene, %d screen zones, %ld pixels), ambient-only scrolls %ld",
-		st.lightsTotal, st.lightsVisible, st.lightsRecomputed, st.raysCast, st.composes,
+		st.lightsTotal, st.lightsVisible, st.lightsRecomputed, st.raysCast, st.raysGpu, st.composes,
 		S.engine.mapWidth(), S.engine.mapHeight(), S.engine.settings().divisor,
 		S.winW, S.winH, S.lastRenderMs, S.lastMaskMs, methodName(S.strategy), S.strategyConfirmed ? " (confirmed)" : "",
 		S.runCount, S.levels, optTransparent(S) ? 1 : 0, optCopyAlpha(S) ? 1 : 0, optSmooth(S) ? 1 : 0,

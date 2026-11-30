@@ -269,6 +269,14 @@ void Engine::setAmbientColor(uint32_t rgb) {
 	if (rgb != ambientColor_) { ambientColor_ = rgb; dirty_ = true; }
 }
 
+void Engine::setGpuRays(bool on) {
+	if (on == gpuRays_) return;
+	gpuRays_ = on;
+	for (auto& kv : caches_) kv.second.valid = false;
+	gpuMaskStale_ = true;
+	dirty_ = true;
+}
+
 void Engine::setGpuMode(bool on) {
 	if (on == gpuMode_) return;
 	gpuMode_ = on;
@@ -283,6 +291,7 @@ void Engine::gpuFrame(GpuFrame& f) {
 	f.originX = (float)(ox_ * d); f.originY = (float)(oy_ * d); f.pixel = (float)d;
 	f.cell = (float)C; f.soft = C * 0.5f;
 	f.ambient = ambient_; f.ambientColor = ambientColor_; f.tint = tintEnabled_;
+	f.raysOnGpu = gpuRays_;
 	f.lights.clear();
 	for (int id : visibleIds_) {
 		if ((int)f.lights.size() >= kGpuMaxLights) break;
@@ -297,7 +306,7 @@ void Engine::gpuFrame(GpuFrame& f) {
 		g.id = id; g.x = c.x; g.y = c.y; g.radius = c.radius; g.brightness = c.brightness; g.falloff = c.falloff; g.edge = c.edge;
 		g.color = L->color; g.solidMask = gpuSolidBits(c.layer, backdropAffects(c.layer));
 		g.rays = std::min(c.rays, kGpuMaxRays); g.hits = c.hits.empty() ? nullptr : c.hits.data(); g.hitsVersion = c.hitsVersion;
-		if (!g.hits) g.rays = 0;
+		if (!g.hits && !gpuRays_) g.rays = 0;
 		f.lights.push_back(g);
 	}
 	// Obstacle mask over the cells the output covers: bit k = layer k (layers above 6 share bit 6), bit 7 = backdrops. Built
@@ -305,23 +314,24 @@ void Engine::gpuFrame(GpuFrame& f) {
 	// rays (the shader reads it for nothing else).
 	const IRect r{ std::max(0, floorDiv(ox_ * d, C)), std::max(0, floorDiv(oy_ * d, C)),
 		std::min(grid_.cellsWide(), ceilDiv((ox_ + gw_) * d, C)), std::min(grid_.cellsHigh(), ceilDiv((oy_ + gh_) * d, C)) };
-	bool anyRays = false;
+	bool anyRays = gpuRays_;                         // with rays on the card the mask is kept up to date all the time
 	for (const GpuLight& g : f.lights) if (g.rays > 0) { anyRays = true; break; }
 	const IRect& m = gpuMaskRect_;
-	const bool inside = r.l >= m.l && r.t >= m.t && r.r <= m.r && r.b <= m.b;
+	const bool inside = gpuRays_ ? (m.l == 0 && m.t == 0 && m.r == grid_.cellsWide() && m.b == grid_.cellsHigh())
+	                             : (r.l >= m.l && r.t >= m.t && r.r <= m.r && r.b <= m.b);
 	const int cw = grid_.cellsWide();
 	// cells (x0..x1, y0..y1) of the mask from the grid, every layer OR'ed (m is gpuMaskRect_, read at each call)
 	auto fill = [&](int x0, int y0, int x1, int y1) {
 		const int mw = std::max(0, m.r - m.l);
-		std::uint8_t* base = gpuMask_.data();
-		for (int y = y0; y < y1; ++y) std::fill(base + (std::ptrdiff_t)(y - m.t) * mw + (x0 - m.l), base + (std::ptrdiff_t)(y - m.t) * mw + (x1 - m.l), (std::uint8_t)0);
+		std::uint16_t* base = gpuMask_.data();
+		for (int y = y0; y < y1; ++y) std::fill(base + (std::ptrdiff_t)(y - m.t) * mw + (x0 - m.l), base + (std::ptrdiff_t)(y - m.t) * mw + (x1 - m.l), (std::uint16_t)0);
 		for (int id : grid_.layerIds()) {
 			const uint16_t* src = grid_.layerData(id);
 			if (!src) continue;
-			const std::uint8_t bit = id == kBackdropLayer ? 0x80 : (std::uint8_t)(1u << std::min(6, std::max(0, id)));
+			const std::uint16_t bit = id == kBackdropLayer ? 0x8000 : (std::uint16_t)(1u << std::min(14, std::max(0, id)));
 			for (int y = y0; y < y1; ++y) {
 				const uint16_t* row = src + (size_t)y * cw;
-				std::uint8_t* out = base + (std::ptrdiff_t)(y - m.t) * mw - m.l;   // indexed with grid columns
+				std::uint16_t* out = base + (std::ptrdiff_t)(y - m.t) * mw - m.l;   // indexed with grid columns
 				for (int x = x0; x < x1; ++x) if (row[x]) out[x] |= bit;
 			}
 		}
@@ -330,9 +340,11 @@ void Engine::gpuFrame(GpuFrame& f) {
 	if (!anyRays) {
 		if (!gpuDirty_.empty()) { gpuMaskStale_ = true; gpuDirty_.clear(); }   // nobody reads it now: rebuilt when needed
 	} else if (gpuMaskStale_ || !inside) {
-		// Built with a margin of 64 cells, so scrolling rebuilds and uploads it only every 64 cells.
+		// Built with a margin of 64 cells, so scrolling rebuilds and uploads it only every 64 cells. With rays on the
+		// graphics card it covers the whole frame (rays reach past the window), and is then only ever patched.
 		const int M = 64;
-		gpuMaskRect_ = IRect{ std::max(0, r.l - M), std::max(0, r.t - M), std::min(grid_.cellsWide(), r.r + M), std::min(grid_.cellsHigh(), r.b + M) };
+		gpuMaskRect_ = gpuRays_ ? IRect{ 0, 0, grid_.cellsWide(), grid_.cellsHigh() }
+		                        : IRect{ std::max(0, r.l - M), std::max(0, r.t - M), std::min(grid_.cellsWide(), r.r + M), std::min(grid_.cellsHigh(), r.b + M) };
 		gpuMask_.assign((size_t)std::max(0, gpuMaskRect_.r - gpuMaskRect_.l) * std::max(0, gpuMaskRect_.b - gpuMaskRect_.t), 0);
 		gpuDirty_.clear();
 		fill(m.l, m.t, m.r, m.b);
@@ -351,7 +363,14 @@ void Engine::gpuFrame(GpuFrame& f) {
 		gpuDirty_.clear();
 		if (!f.maskUpdates.empty()) {
 			++gpuMaskVersion_;
-			if (area * 4 > (long)(m.r - m.l) * (m.b - m.t) || f.maskUpdates.size() > 64) { f.maskFull = true; f.maskUpdates.clear(); }   // as cheap to send it all
+			const long total = (long)(m.r - m.l) * (m.b - m.t);
+			if (f.maskUpdates.size() > 64) {             // many pieces: one box around them all, cheaper to send than 64 calls
+				int x0 = 1 << 30, y0 = 1 << 30, x1 = 0, y1 = 0;
+				for (const auto& b : f.maskUpdates) { x0 = std::min(x0, b.x); y0 = std::min(y0, b.y); x1 = std::max(x1, b.x + b.w); y1 = std::max(y1, b.y + b.h); }
+				f.maskUpdates.assign(1, GpuFrame::Box{ x0, y0, x1 - x0, y1 - y0 });
+				area = (long)(x1 - x0) * (y1 - y0);
+			}
+			if (area * 2 > total) { f.maskFull = true; f.maskUpdates.clear(); }   // most of it changed: send it all
 		}
 	}
 	f.maskX = gpuMaskRect_.l; f.maskY = gpuMaskRect_.t;
@@ -557,7 +576,7 @@ float Engine::castRay(const uint16_t* a, const uint16_t* b, float ox, float oy, 
 	}
 }
 
-void Engine::computeLight(const Light& L, Cache& c, const IRect& region, bool pixels) {
+void Engine::computeLight(const Light& L, Cache& c, const IRect& region, bool pixels, bool castRays) {
 	const int d = s_.divisor;
 	const float C = (float)grid_.cell();
 	c.x = L.x; c.y = L.y; c.radius = L.radius; c.brightness = L.brightness; c.falloff = L.falloff; c.edge = L.edge; c.layer = L.layer;
@@ -576,6 +595,11 @@ void Engine::computeLight(const Light& L, Cache& c, const IRect& region, bool pi
 	const uint16_t* lb = backdropAffects(L.layer) ? grid_.layerData(kBackdropLayer) : nullptr;
 	if (la || lb) {
 		N = std::min(s_.maxRays, std::max(32, (int)std::ceil(2 * kPi * L.radius / d)));
+		if (!castRays) {                                 // the graphics card casts them (GPU rays): only their number
+			c.hits.clear(); c.rays = N; c.hitsVersion = ++hitsCounter_; stats_.raysGpu += N;
+			c.data.clear(); c.w = c.h = 0;
+			return;
+		}
 		hit.resize(N);
 		parallelFor(N, 64, [&](int k0, int k1) {
 			for (int k = k0; k < k1; ++k) {
@@ -695,7 +719,7 @@ bool Engine::render(const View& v) {
 		if (gpuMode_) {                                      // rays only; they do not depend on the view
 			if (!c.valid || c.x != L.x || c.y != L.y || c.radius != L.radius || c.brightness != L.brightness ||
 				c.falloff != L.falloff || c.edge != L.edge || c.layer != L.layer) {
-				computeLight(L, c, IRect{}, false);
+				computeLight(L, c, IRect{}, false, !gpuRays_);
 				++stats_.lightsRecomputed;
 				dirty_ = true;
 			}

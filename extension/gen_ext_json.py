@@ -123,6 +123,8 @@ ACTIONS = [
      [(I, "On (1) or off (0)")], "Performance"),
  Act("SetMaxRays", "Set shadow rays per light", "Set shadow rays per light to %0 at most (32 to 4096, 1024 = default)",
      [(I, "Most rays per light (32 to 4096)")], "Performance"),
+ Act("DebugGpuRays", "Debug: GPU ray casting", "Debug: graphics card casts the shadow rays %0 (1 = yes, default; 0 = the processor casts them)",
+     [(I, "On (1) or off (0)")], "Light debug"),
 ]
 
 RETIRED_ACTIONS = {"RetiredTextureTiles", "RetiredTextureFormat"}   # never in the menu (see ACTIONS)
@@ -148,7 +150,7 @@ ACTION_MENU = [
    ("Shadow settings", ["SetShadowShape", "SetObjectShadowLayer"]),
  ]),
  ("Performance", ["SetQuality", "SetMaxRays", "SetColoredLights", "SetFrameSkipping", "SetMaxTextureUpdates", "---", "SetCrashFallback", "SetLogFiles"]),
- ("Light debug", ["SetRenderOptions", "ShowBlendTest", "DebugShadowMask", "DebugShadowSource", "DebugBackdropMeaning", "DebugGpuPremultiply", "DebugStandardDrawing"]),
+ ("Light debug", ["SetRenderOptions", "ShowBlendTest", "DebugShadowMask", "DebugShadowSource", "DebugBackdropMeaning", "DebugGpuPremultiply", "DebugGpuRays", "DebugStandardDrawing"]),
  "---",
 ]
 

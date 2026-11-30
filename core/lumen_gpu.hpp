@@ -20,7 +20,7 @@ struct GpuLight {
 	int id = 0;
 	float x = 0, y = 0, radius = 1, brightness = 1, falloff = 2, edge = 2;
 	std::uint32_t color = 0xFFFFFF;      // 0xRRGGBB
-	std::uint32_t solidMask = 1;         // bits of the obstacle mask that count as "inside something" for edge lighting
+	std::uint32_t solidMask = 1;         // bits of the obstacle mask that block this light (rays, and edge lighting inside them)
 	int rays = 0;                        // 0 = nothing can block this light
 	const float* hits = nullptr;         // distance to the first blocking cell for each ray (rays values)
 	std::uint64_t hitsVersion = 0;       // changes whenever hits change, so the renderer uploads only changed rows
@@ -35,9 +35,12 @@ struct GpuFrame {
 	std::uint32_t ambientColor = 0;      // 0xRRGGBB, the colour of the darkness
 	bool tint = true;                    // coloured lights tint
 	bool premultiply = false;            // output colour multiplied by coverage (Direct3D 11 surfaces may expect it)
-	// obstacle mask: one byte per grid cell, bit k = Lumen layer k (layers above 6 share bit 6), bit 7 = backdrops
+	// obstacle mask: 16 bits per grid cell, bit k = Lumen layer k (layers above 14 share bit 14), bit 15 = backdrops
 	int maskX = 0, maskY = 0, maskW = 0, maskH = 0;   // in cells
-	const std::uint8_t* mask = nullptr;
+	const std::uint16_t* mask = nullptr;
+	// Rays cast on the graphics card (GpuLight::hits is then null): the renderer recasts the rows of lights whose
+	// hitsVersion changed, walking `mask`, which then covers the whole frame.
+	bool raysOnGpu = false;
 	std::uint64_t maskVersion = 0;
 	// What changed since the previous version (maskVersion - 1): either everything (maskFull) or these boxes, in cells
 	// relative to the mask's top-left. A renderer that missed a version uploads everything.
@@ -59,6 +62,7 @@ public:
 	virtual std::string stats() const { return std::string(); }   // upload counts (DebugInfo)
 	virtual std::uint64_t lastPassBytes() const { return 0; }      // bytes sent to the graphics card by the last render()
 	virtual std::uint64_t memoryBytes() const { return 0; }        // graphics card memory held by the renderer
+	virtual bool canCastRays() const { return false; }             // the ray pass is available (GpuFrame::raysOnGpu)
 #ifdef _WIN32
 	// device: ID3D11Device*, context: ID3D11DeviceContext* (from Fusion's GetDriverInfo). Null + error if it cannot start.
 	static std::unique_ptr<GpuRenderer> createD3D11(void* device, void* context, std::string& error);
@@ -119,7 +123,39 @@ inline void gpuBuildTiles(const GpuFrame& f, GpuTiles& t) {
 }
 
 inline std::uint32_t gpuSolidBits(int layer, bool backdropsBlock) {
-	return (1u << (std::min)(6, (std::max)(0, layer))) | (backdropsBlock ? 0x80u : 0u);
+	return (1u << (std::min)(14, (std::max)(0, layer))) | (backdropsBlock ? 0x8000u : 0u);
+}
+
+// The ray pass, in C++ (shaders/lumen_gpu.hlsl RayPS mirrors it): distance from light L to the first blocking cell along
+// ray k of L.rays, walking the mask cell by cell (Engine::castRay's algorithm). 1e30 = nothing within reach.
+constexpr float kGpuNoHit = 1e30f;
+inline float gpuReferenceRay(const GpuFrame& f, const GpuLight& L, int k) {
+	const float kPi = 3.14159265358979f;
+	const float C = f.cell;
+	const float a = -kPi + (2 * kPi) * k / L.rays;
+	const float dx = std::cos(a), dy = std::sin(a);
+	const float maxDist = L.radius + C + L.edge;
+	auto solidAt = [&](int x, int y) {
+		const int mx = x - f.maskX, my = y - f.maskY;
+		if (!f.mask || mx < 0 || my < 0 || mx >= f.maskW || my >= f.maskH) return false;
+		return (f.mask[(size_t)my * f.maskW + mx] & L.solidMask) != 0;
+	};
+	int cx = (int)std::floor(L.x / C), cy = (int)std::floor(L.y / C);
+	const int sx = dx > 0 ? 1 : -1, sy = dy > 0 ? 1 : -1;
+	const float tdx = dx != 0 ? C / std::fabs(dx) : kGpuNoHit, tdy = dy != 0 ? C / std::fabs(dy) : kGpuNoHit;
+	float tmx = dx > 0 ? ((cx + 1) * C - L.x) / dx : dx < 0 ? (cx * C - L.x) / dx : kGpuNoHit;
+	float tmy = dy > 0 ? ((cy + 1) * C - L.y) / dy : dy < 0 ? (cy * C - L.y) / dy : kGpuNoHit;
+	bool leaving = solidAt(cx, cy);
+	const int maxSteps = (int)(2 * maxDist / C) + 4;
+	for (int i = 0; i < maxSteps; ++i) {
+		float t;
+		if (tmx < tmy) { t = tmx; cx += sx; tmx += tdx; } else { t = tmy; cy += sy; tmy += tdy; }
+		if (t > maxDist) return kGpuNoHit;
+		const bool s = solidAt(cx, cy);
+		if (leaving) { if (!s) leaving = false; }
+		else if (s) return t;
+	}
+	return kGpuNoHit;
 }
 
 // The pixel shader, in C++: lightmap pixel (i, j) as ARGB (alpha = coverage). Mirrors Engine::computeLight and the colour

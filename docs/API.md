@@ -165,6 +165,8 @@ In the order of the action menu.
   - Integer: Meaning (0 = detect, 1 = obstacle, 2 = free space)
 - **Debug: GPU premultiplied alpha**: Debug: GPU method writes premultiplied colour <Premultiplied> (1/0)
   - Integer: Premultiplied (1) or not (0)
+- **Debug: GPU ray casting**: Debug: graphics card casts the shadow rays <On> (1 = yes, default; 0 = the processor casts them)
+  - Integer: On (1) or off (0)
 - **Debug: Standard mode drawing**: Debug: Standard display mode drawing <0 = Fusion blit with a full redraw every frame> (0 = Fusion blits with a full redraw every frame, 1 = experimental: Lumen blends into the frame)
   - Integer: 0 = Fusion blit with a full redraw every frame (default), 1 = experimental: Lumen blends into the frame (faster, shows glitches)
 

@@ -94,6 +94,7 @@ struct LumenState {
 	long drawsAtHandle = 0;          // draws counted at the previous Handle(), for draws per frame
 	int drawsLastFrame = 0;
 	bool gpuPremultiply = false;
+	bool gpuRaysAllowed = true;      // GPU method: the graphics card may cast the rays (Debug: GPU ray casting)
 	// What Lumen costs the machine, measured per second (DebugInfo "hardware", and warnings when something is too much)
 	struct Hardware {
 		std::chrono::steady_clock::time_point windowStart{};

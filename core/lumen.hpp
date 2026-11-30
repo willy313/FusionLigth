@@ -85,6 +85,7 @@ constexpr int kBackdropLayer = -1;
 struct Stats {
 	int lightsTotal = 0, lightsVisible = 0, lightsRecomputed = 0;
 	long raysCast = 0;
+	long raysGpu = 0;          // rays left to the graphics card (GPU rays)
 	int composes = 0;          // number of frames where the pixel buffer was rebuilt
 };
 
@@ -113,6 +114,10 @@ public:
 	// gpuFrame() then describes everything the shader needs.
 	void setGpuMode(bool on);
 	bool gpuMode() const { return gpuMode_; }
+	// GPU mode only: the graphics card casts the shadow rays too; render() then only notes which lights need new rays
+	// (their hitsVersion changes) and gpuFrame() describes the whole frame's obstacle map.
+	void setGpuRays(bool on);
+	bool gpuRays() const { return gpuMode_ && gpuRays_; }
 	void gpuFrame(GpuFrame& f);
 	Engine(int frameW, int frameH) : Engine(frameW, frameH, Settings()) {}
 
@@ -215,7 +220,7 @@ private:
 	};
 	void unstamp(Caster& c);
 	void stamp(Caster& c, const CasterInfo& ci);
-	void computeLight(const Light& L, Cache& c, const IRect& region, bool pixels = true);
+	void computeLight(const Light& L, Cache& c, const IRect& region, bool pixels = true, bool castRays = true);
 	float castRay(const uint16_t* a, const uint16_t* b, float ox, float oy, float dx, float dy, float maxDist) const;
 	static bool sameShape(const Light& a, const Light& b);
 
@@ -240,7 +245,8 @@ private:
 	std::unique_ptr<WorkerPool> pool_;
 	bool gpuMode_ = false;
 	std::vector<int> visibleIds_;
-	std::vector<std::uint8_t> gpuMask_;
+	std::vector<std::uint16_t> gpuMask_;
+	bool gpuRays_ = false;                 // GPU mode: the graphics card casts the rays (see setGpuRays)
 	IRect gpuMaskRect_{ 0, 0, 0, 0 };
 	bool gpuMaskStale_ = true;
 	std::vector<IRect> gpuDirty_;          // obstacle changes (world pixels) not yet in gpuMask_
