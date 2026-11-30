@@ -14,7 +14,7 @@
 namespace lumen {
 
 constexpr int kGpuMaxLights = 256;   // lights per frame the shader takes (constant buffer size)
-constexpr int kGpuMaxRays = 1024;    // rays per light (row width of the hits texture)
+constexpr int kGpuMaxRays = 4096;    // rays per light at most (row width of the hits texture); the setting caps it lower
 
 struct GpuLight {
 	int id = 0;
@@ -57,6 +57,8 @@ public:
 	// read a few frames later so nothing waits for the card). Negative until a measurement arrived.
 	virtual double gpuMs() const { return -1; }
 	virtual std::string stats() const { return std::string(); }   // upload counts (DebugInfo)
+	virtual std::uint64_t lastPassBytes() const { return 0; }      // bytes sent to the graphics card by the last render()
+	virtual std::uint64_t memoryBytes() const { return 0; }        // graphics card memory held by the renderer
 #ifdef _WIN32
 	// device: ID3D11Device*, context: ID3D11DeviceContext* (from Fusion's GetDriverInfo). Null + error if it cannot start.
 	static std::unique_ptr<GpuRenderer> createD3D11(void* device, void* context, std::string& error);

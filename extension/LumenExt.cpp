@@ -59,15 +59,22 @@ static void setFileTag(const std::wstring& name) {
 	g_fileTag = t.empty() ? std::string() : "-" + t;
 }
 #endif
+// Everything Lumen writes to disk is counted here (DebugInfo "disk", and a warning when it is more than it should be).
+static std::uint64_t g_diskBytes = 0, g_diskWrites = 0;
+static void diskWrote(std::uint64_t bytes) { g_diskBytes += bytes; ++g_diskWrites; }
 static void crumb(const std::string& msg) {
 	static int n = 0;
 	if (!g_logFiles || n >= 80) return;
 	if (n == 0) {                                    // keep the previous run's log: it is the one that shows a crash
 		std::error_code ec;
-		std::filesystem::copy_file(logFile(false), logFile(true), std::filesystem::copy_options::overwrite_existing, ec);
+		const auto size = std::filesystem::file_size(logFile(false), ec);
+		if (!ec) {
+			std::filesystem::copy_file(logFile(false), logFile(true), std::filesystem::copy_options::overwrite_existing, ec);
+			if (!ec) diskWrote(size);
+		}
 	}
 	std::ofstream f(logFile(false), n == 0 ? std::ios::trunc : std::ios::app);
-	if (f) { f << msg << "\n"; f.flush(); ++n; }
+	if (f) { f << msg << "\n"; f.flush(); ++n; diskWrote(msg.size() + 1); }
 }
 
 // Method numbers are stored in the method file, so they stay: 3 was the PNG texture method, removed (it rewrote a file in the
@@ -92,7 +99,7 @@ static void ensureStateHeader() {
 	}
 	if (lines.empty() || lines[0] != "build " + kBuildId) {
 		std::ofstream o(path, std::ios::trunc);
-		if (o) o << "build " << kBuildId << "\n";
+		if (o) { o << "build " << kBuildId << "\n"; diskWrote(kBuildId.size() + 7); }
 		compacted = path;
 		return;
 	}
@@ -114,17 +121,17 @@ static void ensureStateHeader() {
 			}
 		}
 	}
+	std::string text = "build " + kBuildId + "\n";
+	for (int m = 0; m < M_COUNT; ++m) { if (ok[m]) text += "ok " + std::to_string(m) + "\n"; else if (st[m] == TRIED) text += "tried " + std::to_string(m) + "\n"; }
+	if (shapeOk) text += "shape ok\n"; else if (shape == TRIED) text += "shape tried\n";
 	std::ofstream o(path, std::ios::trunc);
-	if (!o) return;
-	o << "build " << kBuildId << "\n";
-	for (int m = 0; m < M_COUNT; ++m) { if (ok[m]) o << "ok " << m << "\n"; else if (st[m] == TRIED) o << "tried " << m << "\n"; }
-	if (shapeOk) o << "shape ok\n"; else if (shape == TRIED) o << "shape tried\n";
+	if (o) { o << text; diskWrote(text.size()); }
 }
 static void markMethod(const char* what, int m) {
 	if (!g_crashMemory) return;
 	ensureStateHeader();
 	std::ofstream f(methodFile(), std::ios::app);
-	if (f) { f << what << " " << m << "\n"; f.flush(); }
+	if (f) { const std::string l = std::string(what) + " " + std::to_string(m) + "\n"; f << l; f.flush(); diskWrote(l.size()); }
 }
 // Shadow-shape extraction reads Fusion's image bank and mask generator: unverified code, so it is guarded the same way as
 // the drawing methods: "shape tried" is written before the first use and "shape ok" after the first complete draw. A tried
@@ -135,7 +142,7 @@ static void markFailed(const char* name, int m, const std::string& why) {
 	if (!g_crashMemory) return;
 	ensureStateHeader();
 	std::ofstream f(methodFile(), std::ios::app);
-	if (f) { f << name << " failed: " << why << "\nclean " << m << "\n"; f.flush(); }
+	if (f) { const std::string l = std::string(name) + " failed: " + why + "\nclean " + std::to_string(m) + "\n"; f << l; f.flush(); diskWrote(l.size()); }
 }
 static bool shapeDisabledByFile() {
 	if (!g_crashMemory) return false;
@@ -150,7 +157,7 @@ static void markShape(const char* what) {
 	if (!g_crashMemory) return;
 	ensureStateHeader();
 	std::ofstream f(methodFile(), std::ios::app);
-	if (f) { f << "shape " << what << "\n"; f.flush(); }
+	if (f) { const std::string l = std::string("shape ") + what + "\n"; f << l; f.flush(); diskWrote(l.size()); }
 }
 // A method is "bad" when it was tried but never confirmed (the app died while using it).
 static std::string g_directHistory, g_gpuHistory;              // what earlier runs of this build said about the direct method (DebugInfo)
@@ -531,6 +538,10 @@ static bool writeDirect(Extension& e, LumenState& S) {
 	if (logIt) { ++logged; crumb("direct: write " + std::to_string(w) + "x" + std::to_string(h)); }
 	if (!directUpload(S, cur, x0, y0, w, h, mh, logIt)) return false;
 	++S.uploads; S.uploadedPixels += (long)w * h;
+	{   // the whole memory surface is copied into the texture
+		const std::uint64_t b = (std::uint64_t)G.directW * G.directH * 4;
+		S.hw.gpuBytes += b; S.hw.gpuWindow += b; ++S.hw.passes; ++S.hw.passesWindow;
+	}
 	G.lastFull.swap(cur);
 	G.mw = w; G.mh = h; G.texOriginX = tox; G.texOriginY = toy; G.directSrcX = x0; G.directSrcY = y0;   // drawn from the visible part
 	G.uploaded = true;
@@ -622,6 +633,7 @@ static bool writeGpu(Extension& e, LumenState& S) {
 	S.encodeMs = S.writeMs = 0;
 	S.loadMs = std::chrono::duration<double, std::milli>(t1 - t0).count();   // reported as "load": the GPU render call
 	S.lastUploadMs = S.loadMs; ++S.uploads; S.lastUploads = 1;
+	{ const std::uint64_t b = G.gpu->lastPassBytes(); S.hw.gpuBytes += b; S.hw.gpuWindow += b; ++S.hw.passes; ++S.hw.passesWindow; }
 	if (S.measureCosts) S.avgFullMs = S.avgFullMs > 0 ? S.avgFullMs * 0.7 + S.lastUploadMs * 0.3 : S.lastUploadMs;
 	G.mw = f.width; G.mh = f.height; G.texOriginX = (int)f.originX; G.texOriginY = (int)f.originY;
 	G.uploaded = true;
@@ -923,7 +935,7 @@ static std::uint32_t rgbFrom(int r, int g, int b) {
 // leading number of the text is used ("2 (balanced)" -> 2, "One texture" -> 0).
 void Extension::LumenInit(float ambientPercent, int ambientColor, int lightColor, const std::wstring& lightFade, float edgeLighting,
 	bool backdropObstacles, const std::wstring& shadowShape,
-	float pixelSize, bool coloredLights, float frameSkipping, bool crashFallback, bool logFiles, int objW, int objH) {
+	float pixelSize, float maxRays, bool coloredLights, float frameSkipping, bool crashFallback, bool logFiles, int objW, int objH) {
 	// File settings first: they decide whether the crumbs below are written, and under which name.
 	g_crashMemory = crashFallback;
 	g_logFiles = logFiles;
@@ -938,6 +950,8 @@ void Extension::LumenInit(float ambientPercent, int ambientColor, int lightColor
 	lumen::Engine::Settings st;
 	const int ps = (int)std::lround(pixelSize);
 	st.divisor = (ps >= 1 && ps <= 16) ? ps : 2;
+	const int mr = (int)std::lround(maxRays);
+	st.maxRays = (mr >= 32 && mr <= 4096) ? mr : 1024;
 	int fw = 1024, fh = 768;
 #ifdef FUSION_INTERNAL_ACCESS
 	fw = rhPtr->rhFrame->hdr.Width;
@@ -969,10 +983,49 @@ void Extension::LumenInit(float ambientPercent, int ambientColor, int lightColor
 	crumb("init: done, object size " + std::to_string(ow) + "x" + std::to_string(oh));
 }
 
+// Once per frame: what the previous frame cost, and every second the rates and the warnings. A warning appears at the
+// front of DebugInfo and in LastError: Lumen doing more to the machine than it should (disk writes above all: Lumen
+// writes a few kilobytes per run, never per frame).
+static void hardwareFrame(LumenState& S) {
+	auto& H = S.hw;
+	const auto now = std::chrono::steady_clock::now();
+	if (H.windowStart == std::chrono::steady_clock::time_point{}) { H.windowStart = now; H.diskAtWindow = g_diskBytes; return; }
+	const double cost = S.lastRenderMs + S.drawMs;           // Handle + Display of the previous frame
+	H.cpuSum += cost; H.cpuMax = (std::max)(H.cpuMax, cost); ++H.frames;
+	const double secs = std::chrono::duration<double>(now - H.windowStart).count();
+	if (secs < 1.0) return;
+	H.cpuAvg = H.frames ? H.cpuSum / H.frames : 0; H.cpuWorst = H.cpuMax;
+	H.gpuMBps = H.gpuWindow / secs / 1e6; H.gpuKBPerPass = H.passesWindow ? H.gpuWindow / 1024.0 / H.passesWindow : 0;
+	H.passesPerSec = H.passesWindow / secs;
+	H.diskSecond[H.diskIdx] = g_diskBytes - H.diskAtWindow; H.diskAtWindow = g_diskBytes; H.diskIdx = (H.diskIdx + 1) % 60;
+	H.diskLastMinute = 0; for (std::uint64_t b : H.diskSecond) H.diskLastMinute += b;
+	H.cpuSum = H.cpuMax = 0; H.frames = 0; H.gpuWindow = 0; H.passesWindow = 0; H.windowStart = now;
+	++H.windows;
+	std::string w;
+	char t[256];
+	if (H.diskLastMinute > 64 * 1024) {
+		std::snprintf(t, sizeof t, "WARNING disk: Lumen wrote %.0f KB in the last minute; it should write a few KB per run. Turn off \"Write log files\" and report this. ", H.diskLastMinute / 1024.0);
+		w += t;
+	}
+	if (H.windows > 3) {                                     // the first seconds include start-up work (shapes, first rays)
+		if (H.gpuMBps > 500) {
+			std::snprintf(t, sizeof t, "WARNING graphics card: Lumen sends %.0f MB per second. A larger lightmap pixel size or frame skipping lowers it. ", H.gpuMBps);
+			w += t;
+		}
+		if (H.cpuAvg > 4.0) {
+			std::snprintf(t, sizeof t, "WARNING processor: Lumen takes %.1f ms per frame. Fewer shadow rays per light, a larger lightmap pixel size or frame skipping lowers it. ", H.cpuAvg);
+			w += t;
+		}
+	}
+	if (!w.empty() && w != H.warnings) S.lastError = w;
+	H.warnings = w;
+}
+
 REFLAG Extension::LumenHandle() {
 	if (!lx) return (REFLAG)0;
 	LumenState& S = *lx;
 	++S.handles;
+	hardwareFrame(S);
 	static int handleCalls = 0;
 	if (handleCalls < 3) crumb("handle #" + std::to_string(++handleCalls));
 	const auto t0 = std::chrono::steady_clock::now();
@@ -1466,6 +1519,8 @@ void Extension::SetBackdropShadowsOn(int p0) {
 void Extension::RetiredTextureTiles(int) {}
 void Extension::RetiredTextureFormat(int) {}
 
+void Extension::SetMaxRays(int p0) { lx->engine.setMaxRays(p0); }
+
 void Extension::SetCrashFallback(int p0) { g_crashMemory = p0 != 0; }
 void Extension::SetLogFiles(int p0) { g_logFiles = p0 != 0; }
 
@@ -1550,7 +1605,22 @@ const TCHAR* Extension::DebugInfo() {
 		S.scanner.cellsFound(), S.scanner.tests(), g_crashMemory ? "on" : "off", g_logFiles ? "on" : "off", ("Lumen-*" + g_fileTag).c_str(), S.handles, S.draws, S.drawsLastFrame, S.frameSurfaceChanges,
 		S.softwareDisplay ? "standard" : "direct3d", S.redisplays, S.alwaysRedisplay ? ", every frame" : ", only on changes", S.zoneDraws, S.clipFull.c_str(), S.clipZone.c_str(), S.drawMs, S.frameTrace.c_str(),
 		!S.softDrawing ? "fusion" : S.softActive ? "lumen (experimental)" : "fusion", G ? G->softNote.c_str() : "-", S.softDraws, G ? G->soft.changedPixels() : 0L, G ? G->soft.restoredPixels() : 0L, S.softZones, S.softZonePixels, S.uniformMoves);
-	return text(S, b);
+	// What Lumen costs the machine (last full second), first, after any warning.
+	std::uint64_t gmem = 0;
+	if (G) {
+		gmem += (std::uint64_t)G->directW * G->directH * 4;            // direct method texture
+#if defined(_WIN32) && defined(FUSION_INTERNAL_ACCESS)
+		if (G->gpu) gmem += G->gpu->memoryBytes() + (std::uint64_t)G->gpuW * G->gpuH * 4;
+#endif
+	}
+	const auto& H = S.hw;
+	char hwb[512];
+	std::snprintf(hwb, sizeof hwb,
+		"hardware: processor %.3f ms per frame (worst %.3f), graphics card %.2f MB/s sent (%.1f KB per pass, %.0f passes/s), "
+		"graphics memory %.1f MB, disk %llu bytes in %llu writes this run (%llu in the last minute). ",
+		H.cpuAvg, H.cpuWorst, H.gpuMBps, H.gpuKBPerPass, H.passesPerSec, gmem / 1048576.0,
+		(unsigned long long)g_diskBytes, (unsigned long long)g_diskWrites, (unsigned long long)H.diskLastMinute);
+	return text(S, H.warnings + hwb + b);
 }
 
 const TCHAR* Extension::LastError() { return text(*lx, lx->lastError); }

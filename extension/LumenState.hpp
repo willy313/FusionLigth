@@ -94,6 +94,17 @@ struct LumenState {
 	long drawsAtHandle = 0;          // draws counted at the previous Handle(), for draws per frame
 	int drawsLastFrame = 0;
 	bool gpuPremultiply = false;
+	// What Lumen costs the machine, measured per second (DebugInfo "hardware", and warnings when something is too much)
+	struct Hardware {
+		std::chrono::steady_clock::time_point windowStart{};
+		int windows = 0;                         // completed one-second windows (warnings wait for the start-up to pass)
+		double cpuSum = 0, cpuMax = 0; long frames = 0;
+		double cpuAvg = 0, cpuWorst = 0;         // ms per frame over the last full second
+		std::uint64_t gpuBytes = 0, gpuWindow = 0; long passes = 0, passesWindow = 0;
+		double gpuMBps = 0, gpuKBPerPass = 0, passesPerSec = 0;
+		std::uint64_t diskSecond[60] = {}; int diskIdx = 0; std::uint64_t diskAtWindow = 0, diskLastMinute = 0;
+		std::string warnings;
+	} hw;
 	double gpuFusionMs = 0, gpuOwnMs = 0;   // GPU method: the pass split into Fusion's BeginRendering/EndRendering and Lumen's part
 	double gpuPrepMs = 0;            // GPU method: building the frame description (rays, obstacle map) on the CPU     // GPU method: output premultiplied colour (Debug: GPU premultiplied alpha)
 

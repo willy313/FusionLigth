@@ -98,6 +98,7 @@ public:
 		int divisor = 2;       // lightmap pixel = divisor x divisor window pixels
 		int cell = 8;          // obstacle grid cell size, world pixels
 		int maxLights = 512;
+		int maxRays = 1024;    // most shadow rays per light (small lights cast fewer: about one per lightmap pixel of their edge)
 		int align = 1;         // lightmap origin and size are multiples of this many lightmap pixels (texture tiles)
 	};
 	Engine(int frameW, int frameH, const Settings& s);
@@ -144,6 +145,7 @@ public:
 	bool colorInUse() const { return colorUsed_; }   // the last composed lightmap has colour (needs an RGBA texture)
 	void setDivisor(int d);                    // runtime quality change; drops all cached light buffers
 	void setAlign(int a);                      // see Settings::align
+	void setMaxRays(int n);                    // see Settings::maxRays; lights recast their rays
 	float ambient() const { return ambient_; }
 
 	// --- obstacles ---

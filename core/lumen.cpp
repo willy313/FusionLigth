@@ -193,6 +193,7 @@ Engine::Engine(int frameW, int frameH, const Settings& s) : s_(s), grid_(frameW,
 	if (s_.divisor < 1) s_.divisor = 1;
 	if (s_.maxLights < 1) s_.maxLights = 1;
 	if (s_.align < 1) s_.align = 1;
+	s_.maxRays = std::max(32, std::min(kGpuMaxRays, s_.maxRays));
 	const unsigned hw = std::thread::hardware_concurrency();
 	setThreads(hw > 1 ? (int)std::min(7u, hw - 1) : 0);   // the light calculation is split over the CPU's cores
 }
@@ -361,6 +362,14 @@ void Engine::gpuFrame(GpuFrame& f) {
 
 void Engine::setTintEnabled(bool on) {
 	if (on != tintEnabled_) { tintEnabled_ = on; dirty_ = true; }
+}
+
+void Engine::setMaxRays(int n) {
+	n = std::max(32, std::min(kGpuMaxRays, n));
+	if (n == s_.maxRays) return;
+	s_.maxRays = n;
+	for (auto& kv : caches_) kv.second.valid = false;
+	dirty_ = true;
 }
 
 void Engine::setDivisor(int d) {
@@ -566,7 +575,7 @@ void Engine::computeLight(const Light& L, Cache& c, const IRect& region, bool pi
 	const uint16_t* la = grid_.layerData(L.layer);
 	const uint16_t* lb = backdropAffects(L.layer) ? grid_.layerData(kBackdropLayer) : nullptr;
 	if (la || lb) {
-		N = std::min(1024, std::max(32, (int)std::ceil(2 * kPi * L.radius / d)));
+		N = std::min(s_.maxRays, std::max(32, (int)std::ceil(2 * kPi * L.radius / d)));
 		hit.resize(N);
 		parallelFor(N, 64, [&](int k0, int k1) {
 			for (int k = k0; k < k1; ++k) {

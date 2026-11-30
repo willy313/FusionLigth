@@ -101,6 +101,11 @@ public:
 	}
 
 	double gpuMs() const override { return gpuMs_; }
+	std::uint64_t lastPassBytes() const override { return passBytes_; }
+	std::uint64_t memoryBytes() const override {
+		return (std::uint64_t)kGpuMaxRays * hitsRows_ * 4 + (std::uint64_t)maskW_ * maskH_ + (std::uint64_t)tilesW_ * tilesH_ * 8 +
+			(std::uint64_t)indexCap_ * 4 + sizeof(FrameCB) + sizeof(LightCB) * kGpuMaxLights;
+	}
 	std::string stats() const override {
 		return "obstacle map sent whole " + std::to_string(maskFullUploads_) + " times, in pieces " + std::to_string(maskPartial_);
 	}
@@ -113,6 +118,7 @@ public:
 	bool render(const GpuFrame& f, std::string& err) override {
 		if (f.width <= 0 || f.height <= 0) { err = "empty frame"; return false; }
 		const int n = (int)(std::min)((size_t)kGpuMaxLights, f.lights.size());
+		passBytes_ = 0;
 		if (!ensureHits(n, err)) return false;
 		// hits: one row per light; a row is uploaded only when its light or its rays changed
 		rowIds_.resize(hitsRows_, -1); rowVersions_.resize(hitsRows_, 0);
@@ -122,6 +128,7 @@ public:
 			if (L.rays > 0 && L.hits) {
 				D3D11_BOX box = { 0, (UINT)i, 0, (UINT)L.rays, (UINT)i + 1, 1 };
 				ctx_->UpdateSubresource(hitsTex_, 0, &box, L.hits, (UINT)(L.rays * sizeof(float)), 0);
+				passBytes_ += (std::uint64_t)L.rays * sizeof(float);
 			}
 			rowIds_[i] = L.id; rowVersions_[i] = L.hitsVersion;
 		}
@@ -135,9 +142,10 @@ public:
 				for (const GpuFrame::Box& b : f.maskUpdates) {
 					D3D11_BOX box = { (UINT)b.x, (UINT)b.y, 0, (UINT)(b.x + b.w), (UINT)(b.y + b.h), 1 };
 					ctx_->UpdateSubresource(maskTex_, 0, &box, f.mask + (size_t)b.y * f.maskW + b.x, (UINT)f.maskW, 0);
+					passBytes_ += (std::uint64_t)b.w * b.h;
 				}
 				maskPartial_ += (long)f.maskUpdates.size();
-			} else if (f.mask && f.maskW > 0 && f.maskH > 0) { ctx_->UpdateSubresource(maskTex_, 0, nullptr, f.mask, (UINT)f.maskW, 0); ++maskFullUploads_; }
+			} else if (f.mask && f.maskW > 0 && f.maskH > 0) { ctx_->UpdateSubresource(maskTex_, 0, nullptr, f.mask, (UINT)f.maskW, 0); ++maskFullUploads_; passBytes_ += (std::uint64_t)f.maskW * f.maskH; }
 			else { const UINT8 zero = 0; D3D11_BOX b = { 0, 0, 0, 1, 1, 1 }; ctx_->UpdateSubresource(maskTex_, 0, &b, &zero, 1, 0); }
 			maskVersion_ = f.maskVersion; maskFilled_ = true;
 		}
@@ -148,6 +156,7 @@ public:
 		fc.premultiply = f.premultiply ? 1.0f : 0.0f;
 		fc.maskX = f.maskX; fc.maskY = f.maskY; fc.maskW = f.mask ? f.maskW : 0; fc.maskH = f.mask ? f.maskH : 0;
 		ctx_->UpdateSubresource(cbFrame_, 0, nullptr, &fc, 0, 0);
+		passBytes_ += sizeof fc;
 		lights_.assign(kGpuMaxLights, LightCB{});
 		for (int i = 0; i < n; ++i) {
 			const GpuLight& L = f.lights[i];
@@ -157,13 +166,16 @@ public:
 			c.color = L.color; c.solidMask = L.solidMask;
 		}
 		ctx_->UpdateSubresource(cbLights_, 0, nullptr, lights_.data(), 0, 0);
+		passBytes_ += sizeof(LightCB) * kGpuMaxLights;
 		// tile light lists (lights move every frame, so they are rebuilt with every pass; a few microseconds)
 		gpuBuildTiles(f, tiles_);
 		if (!ensureTiles(tiles_.tilesX, tiles_.tilesY, (int)tiles_.indices.size(), err)) return false;
 		ctx_->UpdateSubresource(tilesTex_, 0, nullptr, tiles_.ranges.data(), (UINT)(tiles_.tilesX * 2 * sizeof(std::uint32_t)), 0);
+		passBytes_ += tiles_.ranges.size() * sizeof(std::uint32_t);
 		if (!tiles_.indices.empty()) {
 			D3D11_BOX box = { 0, 0, 0, (UINT)(tiles_.indices.size() * sizeof(std::uint32_t)), 1, 1 };
 			ctx_->UpdateSubresource(indexBuf_, 0, &box, tiles_.indices.data(), 0, 0);
+			passBytes_ += tiles_.indices.size() * sizeof(std::uint32_t);
 		}
 
 		SavedState st;
@@ -284,6 +296,7 @@ private:
 	ID3D11Buffer* indexBuf_ = nullptr; ID3D11ShaderResourceView* indexSrv_ = nullptr; int indexCap_ = 0;
 	Timer timers_[4];
 	double gpuMs_ = -1;
+	std::uint64_t passBytes_ = 0;
 };
 
 } // namespace

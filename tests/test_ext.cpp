@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <sstream>
 #include <cstdio>
+#include <chrono>
 #include <cstring>
 #include <algorithm>
 #include <fstream>
@@ -23,7 +24,7 @@ static const std::map<std::string, std::wstring> kDefaultProps = {
 	{ "Shadow shape", L"Follow image transparency" }, { "Lightmap pixel size", L"2" },
 	{ "Colored lights", L"1" }, { "Light color", std::to_wstring(0xFFFFFF) }, { "Light fade from center", L"2 (smooth)" },
 	{ "Edge lighting (px)", L"2" }, { "Light calculation frame skipping", L"0" },
-	{ "Fall back after a crash", L"1" }, { "Write log files", L"1" } };
+	{ "Fall back after a crash", L"1" }, { "Write log files", L"1" }, { "Shadow rays per light", L"1024" } };
 std::map<std::string, std::wstring> g_props = kDefaultProps;
 int g_unknownProps = 0;
 using DarkEdif::g_blits;
@@ -631,6 +632,22 @@ int main() {
 		CHECK(!std::filesystem::exists(dirN + "/Lumen-method.txt"));    // the method was chosen while it was off
 		g_props = kDefaultProps;
 		setenv("TMPDIR", dir1.c_str(), 1);
+	}
+	// ---- hardware report and warnings
+	{
+		Frame fr; RunHeader r; r.rhFrame = &fr; EDITDATA edh; RunObject so;
+		Extension x(&r, &so, &edh);
+		x.CreateLight(1, 200, 150, 100, 100, 0); x.LumenHandle(); x.LumenDisplay();
+		CHECK(std::wcsstr(x.DebugInfo(), L"hardware: processor") != nullptr && std::wcsstr(x.DebugInfo(), L"WARNING") == nullptr);
+		auto& H = x.lx->hw;
+		H.windows = 5; H.windowStart = std::chrono::steady_clock::now() - std::chrono::seconds(2);
+		x.lx->lastRenderMs = 9.0; x.lx->drawMs = 1.0;             // as if the last frame cost 10 ms
+		x.LumenHandle();
+		CHECK(H.cpuAvg >= 9.9 && std::wcsstr(x.DebugInfo(), L"WARNING processor") == x.DebugInfo());   // first in the text
+		CHECK(std::wcsstr(x.LastError(), L"WARNING processor") != nullptr);
+		H.windowStart = std::chrono::steady_clock::now() - std::chrono::seconds(2);
+		x.lx->lastRenderMs = 0.1; x.lx->drawMs = 0.0; x.LumenHandle();
+		CHECK(std::wcsstr(x.DebugInfo(), L"WARNING") == nullptr);   // gone when it is fine again
 	}
 	// ---- editor properties, colour and the new shadow actions
 	{

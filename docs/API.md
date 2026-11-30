@@ -133,6 +133,8 @@ In the order of the action menu.
 ### Performance
 - **Set lightmap pixel size**: Set lightmap pixel size to <Pixel size> (1 = sharpest, 2 = balanced, 4 or more = faster and softer)
   - Integer: Pixel size (1 to 16)
+- **Set shadow rays per light**: Set shadow rays per light to <Most rays per light> at most (32 to 4096, 1024 = default)
+  - Integer: Most rays per light (32 to 4096)
 - **Set colored lights on/off**: Set colored lights <On> (1 = on, 0 = off: lights are white, which is faster)
   - Integer: On (1) or off (0)
 - **Set light calculation frame skipping**: Let the lighting skip up to <Most frames to skip> frames after an expensive update (0 = never skip)
@@ -200,6 +202,7 @@ In the order of the action menu.
   - **Shadow shape** (list: Follow image transparency, Bounding box): How objects cast shadows: the exact shape of their image, or their rectangle (slightly faster) (default: Follow image transparency)
 - **Performance** (heading): Speed against sharpness
   - **Lightmap pixel size** (number 1 to 16): Resolution of the lighting: one lightmap pixel covers this many screen pixels each way. 1 is the sharpest and slowest; 2 is balanced; 4 or more is faster and softer (4 has a quarter of the pixels of 2). This setting has the biggest effect on speed (default: 2)
+  - **Shadow rays per light** (number 32 to 4096): Most shadow rays a light casts. Small lights cast fewer (about one per lightmap pixel around their edge), so this only matters for big lights: more rays = smoother shadow edges far from the light; fewer = faster when many lights move. 1024 suits most games (default: 1024)
   - **Colored lights** (checkbox): Lights tint what they light in their colour. Off: every light is white, which makes updating the lighting several times cheaper when many coloured lights move (default: True)
   - **Light calculation frame skipping** (number 0 to 10): Keeps the frame rate up when the lighting is expensive to update, for example a big light moving every frame. Lumen times each lighting update; when one takes long, the lighting skips up to this many frames before the next update, so the game keeps its speed and a moving light trails a little behind its object instead. Cheap updates never skip, and still scenes are not affected. 0 = never skip: the lighting is always exact, but the frame rate may drop. Higher = smoother, with more trailing. 3 suits most games (default: 3)
   - **Fall back after a crash** (checkbox): If the game crashes while drawing the lights, the next start skips that render method and uses the next one (GPU, direct, rectangles). Remembered in %TEMP%\Lumen-method-<game>.txt (default: True)

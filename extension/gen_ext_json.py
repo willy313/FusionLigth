@@ -121,6 +121,8 @@ ACTIONS = [
      [(I, "On (1) or off (0)")], "Performance"),
  Act("SetLogFiles", "Set write log files", "Set write log files %0 (1 = on, 0 = off)",
      [(I, "On (1) or off (0)")], "Performance"),
+ Act("SetMaxRays", "Set shadow rays per light", "Set shadow rays per light to %0 at most (32 to 4096, 1024 = default)",
+     [(I, "Most rays per light (32 to 4096)")], "Performance"),
 ]
 
 RETIRED_ACTIONS = {"RetiredTextureTiles", "RetiredTextureFormat"}   # never in the menu (see ACTIONS)
@@ -145,7 +147,7 @@ ACTION_MENU = [
    ("Remove shadow casting", ["RemoveShadowCasterObject", "RemoveObstacleRect", "RemoveAllShadowCasterObjects", "ClearAllObstacles", "ClearObstacles"]),
    ("Shadow settings", ["SetShadowShape", "SetObjectShadowLayer"]),
  ]),
- ("Performance", ["SetQuality", "SetColoredLights", "SetFrameSkipping", "SetMaxTextureUpdates", "---", "SetCrashFallback", "SetLogFiles"]),
+ ("Performance", ["SetQuality", "SetMaxRays", "SetColoredLights", "SetFrameSkipping", "SetMaxTextureUpdates", "---", "SetCrashFallback", "SetLogFiles"]),
  ("Light debug", ["SetRenderOptions", "ShowBlendTest", "DebugShadowMask", "DebugShadowSource", "DebugBackdropMeaning", "DebugGpuPremultiply", "DebugStandardDrawing"]),
  "---",
 ]
@@ -193,6 +195,9 @@ PROPERTIES = [
  ("spin", "Lightmap pixel size", "Resolution of the lighting: one lightmap pixel covers this many screen pixels each way. 1 is the "
   "sharpest and slowest; 2 is balanced; 4 or more is faster and softer (4 has a quarter of the pixels of 2). This setting has the "
   "biggest effect on speed", 2, (1, 16)),
+ ("spin", "Shadow rays per light", "Most shadow rays a light casts. Small lights cast fewer (about one per lightmap pixel around their edge), "
+  "so this only matters for big lights: more rays = smoother shadow edges far from the light; fewer = faster when many lights move. "
+  "1024 suits most games", 1024, (32, 4096)),
  ("checkbox", "Colored lights", "Lights tint what they light in their colour. Off: every light is white, which makes updating the lighting several times cheaper when many coloured lights move", True, None),
  ("spin", "Light calculation frame skipping", "Keeps the frame rate up when the lighting is expensive to update, for example a big light moving every frame. "
   "Lumen times each lighting update; when one takes long, the lighting skips up to this many frames before the next update, so "
@@ -456,7 +461,7 @@ def members_inc():
     L += ["std::unique_ptr<LumenState> lx;",
           "void LumenInit(float ambientPercent, int ambientColor, int lightColor, const std::wstring& lightFade, float edgeLighting,",
           "               bool backdropObstacles, const std::wstring& shadowShape,",
-          "               float pixelSize, bool coloredLights, float frameSkipping, bool crashFallback, bool logFiles,",
+          "               float pixelSize, float maxRays, bool coloredLights, float frameSkipping, bool crashFallback, bool logFiles,",
           "               int objW, int objH);",
           "REFLAG LumenHandle();", "REFLAG LumenDisplay();", ""]
     L += ["// Actions"] + [decl("void", a.fn, a.params) for a in ACTIONS]
@@ -478,6 +483,7 @@ def ctor_inc():
           "          edPtr->Props.IsPropChecked(std::string_view(\"Backdrops cast shadows\")),",
           "          std::wstring(edPtr->Props.GetPropertyStr(std::string_view(\"Shadow shape\"))),",
           "          edPtr->Props.GetPropertyNum(std::string_view(\"Lightmap pixel size\")),",
+          "          edPtr->Props.GetPropertyNum(std::string_view(\"Shadow rays per light\")),",
           "          edPtr->Props.IsPropChecked(std::string_view(\"Colored lights\")),",
           "          edPtr->Props.GetPropertyNum(std::string_view(\"Light calculation frame skipping\")),",
           "          edPtr->Props.IsPropChecked(std::string_view(\"Fall back after a crash\")),",
