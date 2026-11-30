@@ -639,6 +639,18 @@ int main() {
 		g_props = kDefaultProps;
 		setenv("TMPDIR", dir1.c_str(), 1);
 	}
+	// ---- light counts: no practical limit on lights created; NumberOfLightsOnScreen counts those reaching the window
+	{
+		Frame fr; fr.hdr.Width = 20000; fr.hdr.Height = 2000; RunHeader r; r.rhFrame = &fr; EDITDATA edl; RunObject so;
+		Extension x(&r, &so, &edl);
+		for (int i = 0; i < 3000; ++i) x.CreateLight(-1, 50.0f + (i % 100) * 190.0f, 100.0f + (i / 100) * 50.0f, 40, 100, 0);
+		CHECK(x.LightCount() == 3000 && std::wcslen(x.LastError()) == 0);   // far beyond the old 512 / 1024
+		x.LumenHandle();
+		const int on = x.LightsOnScreen();
+		CHECK(on > 0 && on < 3000);                                    // only the ones near the 640 x 480 window
+		r.winX = 10000; x.LumenHandle();
+		CHECK(x.LightsOnScreen() > 0 && x.lx->engine.stats().lightsTotal == 3000);
+	}
 	// ---- hardware report and warnings
 	{
 		Frame fr; RunHeader r; r.rhFrame = &fr; EDITDATA edh; RunObject so;

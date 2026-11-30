@@ -1420,7 +1420,7 @@ void Extension::CreateLight(int p0, float p1, float p2, float p3, float p4, int 
 	l.id = id; l.x = p1; l.y = p2;
 	l.radius = (std::max)(1.0f, p3);
 	l.brightness = (std::max)(0.0f, p4 / 100.0f);
-	if (!S.engine.setLight(l)) { S.lastError = "Light limit reached"; return; }
+	if (!S.engine.setLight(l)) { S.lastError = "Light limit reached (" + std::to_string(S.engine.settings().maxLights) + " lights per Lumen object)"; return; }
 	S.lastLightId = id;
 	// Condition 0, On light created, is queued to run after the current event's actions. Generating it here (GenerateEvent)
 	// re-enters the event loop from inside an action, which DarkEdif calls unintended use; it crashed the runtime at random
@@ -1590,6 +1590,8 @@ bool Extension::LightExists(int p0) { return lx->engine.find(p0) != nullptr; }
 // ------------------------------------------------------------------ expressions
 
 int Extension::LightCount() { return (int)lx->engine.lightCount(); }
+// Lights whose circle reaches the window (with the lightmap's small margin), as of the last update.
+int Extension::LightsOnScreen() { return lx->engine.stats().lightsVisible; }
 int Extension::LastLightID() { return lx->lastLightId; }
 float Extension::LightX(int p0) { auto* l = lx->engine.find(p0); return l ? l->x : 0.0f; }
 float Extension::LightY(int p0) { auto* l = lx->engine.find(p0); return l ? l->y : 0.0f; }

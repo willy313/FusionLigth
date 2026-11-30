@@ -189,6 +189,7 @@ In the order of the action menu.
 - **Ambient color (Fusion color value)**: `AmbientColor()` returns Integer
 - **Light color (Fusion color value)**: `LightColor(Light ID)` returns Integer
 - **Render method**: `RenderMethod$()` returns Text
+- **Number of lights on screen**: `NumberOfLightsOnScreen()` returns Integer
 
 ## Editor properties
 

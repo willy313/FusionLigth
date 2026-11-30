@@ -172,7 +172,11 @@ EXPRESSIONS = [
  Exp("AmbientColor", "Ambient color (Fusion color value)", "AmbientColor(", I, [], "Ambient light"),
  Exp("LightColor", "Light color (Fusion color value)", "LightColor(", I, [(I, "Light ID")], "Lights"),
  Exp("RenderMethod", "Render method", "RenderMethod$(", T, [], "Performance"),
+ Exp("LightsOnScreen", "Number of lights on screen", "NumberOfLightsOnScreen(", I, [], "Lights"),
 ]
+
+# Menu position of expressions added later (IDs stay at the end of the list): name -> shown right after this one.
+EXPRESSION_AFTER = {"LightsOnScreen": "LightCount"}
 
 # Editor properties: (kind, title, info, default, extra). Kinds: heading (Fusion's "Group" property: the blue section title
 # other extensions show; "Folder" would make collapsible sections, "Text" a plain row) / checkbox / slider or spin (extra = (min, max)) / color / combo (extra = items; default = an
@@ -265,10 +269,19 @@ def load_jsonc(text):
         sys.exit("Could not parse the template DarkExt.json (%s). Context after comment removal:\n%s" % (e, ctx))
 
 
-def menu(entries, group_of, label_of):
-    """Menu in DarkEdif format: one ["Group", [id, "Label"], ...] submenu per group, in first-seen order."""
+def menu(entries, group_of, label_of, after=None):
+    """Menu in DarkEdif format: one ["Group", [id, "Label"], ...] submenu per group, in first-seen order. `after` moves an
+    entry (by function name) to just behind another one in the same group."""
+    after = after or {}
+    seq = list(enumerate(entries))
+    for fn, prev in after.items():
+        moving = [x for x in seq if x[1].fn == fn]
+        if not moving: continue
+        seq.remove(moving[0])
+        pos = next((k for k, x in enumerate(seq) if x[1].fn == prev), len(seq) - 1)
+        seq.insert(pos + 1, moving[0])
     groups, order = {}, []
-    for i, e in enumerate(entries):
+    for i, e in seq:
         g = group_of(e)
         if g not in groups:
             groups[g] = []; order.append(g)
@@ -398,7 +411,7 @@ def build_lang(tmpl):
     j[K(j, "Actions")], j[K(j, "Conditions")], j[K(j, "Expressions")] = acts, conds, exprs
     j[K(j, "ActionMenu")] = action_menu()
     j[K(j, "ConditionMenu")] = menu(CONDITIONS, lambda e: e.group, lambda e: e.label)
-    j[K(j, "ExpressionMenu")] = menu(EXPRESSIONS, lambda e: e.group, lambda e: e.label)
+    j[K(j, "ExpressionMenu")] = menu(EXPRESSIONS, lambda e: e.group, lambda e: e.label, EXPRESSION_AFTER)
     tm = tmpl.get(K(tmpl, "ActionMenu"))
     # the template's menus hold [id, "Name"] items, "---" separators and ["Submenu", [id, "Name"], ...] groups
     if tm and not any(isinstance(e, list) and e and isinstance(e[0], (int, str)) for e in tm):

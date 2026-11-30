@@ -98,7 +98,7 @@ public:
 	struct Settings {
 		int divisor = 2;       // lightmap pixel = divisor x divisor window pixels
 		int cell = 8;          // obstacle grid cell size, world pixels
-		int maxLights = 1024;  // as many as the GPU method draws (kGpuMaxLights)
+		int maxLights = 65536; // lights an object can hold; off-screen lights cost almost nothing (on screen: kGpuMaxLights drawn)
 		int maxRays = 1024;    // most shadow rays per light (small lights cast fewer: about one per lightmap pixel of their edge)
 		int align = 1;         // lightmap origin and size are multiples of this many lightmap pixels (texture tiles)
 	};
