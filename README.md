@@ -14,7 +14,8 @@ run shaders, so this is the efficient design it allows. Cost control:
 * lights outside the window are skipped; each light's lightmap is cached and only rebuilt if it or an obstacle in
   its range changed; scrolling reuses the caches (the lightmap is aligned to the world, not the screen)
 * shadows come from angular ray casting over a coarse obstacle grid, so cost does not grow with obstacle count
-* in Direct3D 11 a pixel shader shades the lightmap on the GPU (the CPU only casts the shadow rays); in other display
+* in Direct3D 11 the GPU casts the shadow rays (a ray pass over a whole-frame obstacle map, patched where it changes) and
+  shades the lightmap; in other display
   modes the visible part of the lightmap is written into memory and copied to the GPU as one texture, and only when it
   changed
 * shadow casters: Active objects follow their image's transparency (read from Fusion's image bank); backdrops with

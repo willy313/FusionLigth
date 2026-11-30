@@ -132,6 +132,18 @@ Speed
   * Drawing method 4 ("direct", the default when it works) writes the lightmap straight into memory and copies it to the
     graphics card: about 1.2 ms per update in the first test.
   * "Set maximum lightmap updates per second" caps uploads when many lights move every frame (0 = no limit).
+  * "Shadow rays per light" (property under Performance and action, default 1024, 32 to 4096): the most rays a light
+    casts. Small lights cast fewer anyway; fewer rays make many big moving lights cheaper, with rougher shadow edges far
+    from the light.
+  * In Direct3D 11 the graphics card casts the shadow rays too (DebugInfo$( "rays ... on the graphics card", and
+    "light rows recast on the card"). "Debug: GPU ray casting" 0 hands them back to the processor, for comparing.
+  * Backdrops added or removed while the frame runs are found by themselves: Lumen looks at the backdrops it has read
+    again, a little each frame (at most 0.25 ms), and patches what changed. DebugInfo$( shows the re-check's time per
+    frame and the measured cost of one Fusion collision test. "Update shadows on backdrops" still reads everything at once.
+  * DebugInfo$( starts with "hardware: ...": processor time per frame, data sent to the graphics card per second, its
+    memory used by Lumen, and bytes written to disk. When Lumen does more to the machine than it should, a WARNING comes
+    first (also in LastError$(): disk writes over 64 KB a minute (Lumen writes a few KB per run), more than 500 MB per
+    second to the graphics card, or more than 4 ms of processor time per frame.
   * The "Lightmap pixel size" property (any whole number from 1 to 16, or "Set lightmap pixel size") is the biggest lever:
     4 has a quarter of the pixels of 2.
 
