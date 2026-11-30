@@ -765,6 +765,23 @@ int main() {
 		x.Runtime.objects.erase(map.fixed); x.LumenHandle();             // the object is destroyed: its cells go
 		CHECK(!g.solid(0, 300 / CELL, 200 / CELL) && x.lx->extCasters.empty());
 	}
+	{   // nothing measured yet: reading an extension mask measures Fusion's bit layout first (low bit first here)
+		const int savedLayout = g_maskLayout; g_maskLayout = lumen::MASK_LSB;
+		Frame fr; RunHeader r; r.rhFrame = &fr; EDITDATA edc; RunObject so;
+		Extension x(&r, &so, &edc);
+		CHECK(!x.lx->maskCalibrated);
+		const int MW = 64, MH = 16, WB = 8;
+		RunObject map = makeObj(0x30004, 0, 0, MW, MH, 0, 0); map.ho.hoType = 40;
+		map.extMask.assign((sizeof(sMask) + (size_t)WB * MH) / 4 + 2, 0);
+		{ sMask* m = reinterpret_cast<sMask*>(map.extMask.data()); m->mkWidth = MW; m->mkHeight = MH; m->mkWidthBytes = WB;
+		  std::uint8_t* bits = reinterpret_cast<std::uint8_t*>(m) + sizeof(sMask);
+		  for (int y = 0; y < MH; ++y) bits[(size_t)y * WB] = 0x0F; }               // pixels 0..3 solid, low bit first
+		x.Runtime.objects[map.fixed] = &map;
+		x.AddShadowCasterObject(&map, 0); x.LumenHandle();
+		CHECK(x.lx->maskCalibrated && x.lx->maskLayout == lumen::MASK_LSB);
+		CHECK(x.lx->engine.grid().solid(0, 0, 4) && x.lx->engine.grid().solid(0, 1, 4) && !x.lx->engine.grid().solid(0, 3, 4));   // pixels 0..3 = cells 0, 1
+		g_maskLayout = savedLayout;
+	}
 	{   // crash guard: a run that stopped while reading an extension mask -> the next one uses the rectangle and says why
 		const std::string dirG = makeDir("lumen_extguard"); setenv("TMPDIR", dirG.c_str(), 1);
 		Frame fr; RunHeader r; r.rhFrame = &fr; EDITDATA edg; RunObject so;

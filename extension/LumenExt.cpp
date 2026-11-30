@@ -1033,6 +1033,14 @@ static void extClear(LumenState& S, LumenState::ExtCaster& X) {
 // Once per frame: read new or changed masks, and re-check read ones a little at a time.
 static void updateExtCasters(Extension& e, LumenState& S) {
 	if (S.extCasters.empty()) return;
+	// The masks are in Fusion's own bit layout: measure it first (until now only reading an Active's shape did, so a
+	// project without shaped Actives decoded extension masks with the default layout: edges off by up to 7 pixels).
+#ifdef FUSION_INTERNAL_ACCESS
+	if (!S.maskCalibrated && S.maskLayoutSetting == 0) {
+		calibrateMaskLayout(S);
+		for (auto& kv : S.extCasters) kv.second.read = false;   // anything read before is read again
+	}
+#endif
 	const auto t0 = std::chrono::steady_clock::now();
 	const int C = S.engine.grid().cell();
 	std::vector<std::pair<int, int>> oldCells, newCells;
