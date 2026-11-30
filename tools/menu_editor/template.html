@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lumen menu editor</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..800&display=swap" rel="stylesheet">
+<style>
+/* VOICE work tool: an editor for an extension's menus, read and edited by its author
+   IDEA Fusion's own cascading event-editor menus, every submenu open at once
+   PICTURE the open menu tree itself, panels nested like real popup menus, the selected entry beside it
+   COLOUR white, black ink, signal red for selection and changes, one grey
+   TYPE Archivo wide 800 for titles, Archivo for the rest
+   LAYOUT tabs over a two-column grid: menu tree left, sticky inspector right; stacked under 860px */
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0e0e0e);--ink:light-dark(#111,#eee);--mut:light-dark(#6b6b6b,#9a9a9a);--line:light-dark(#d4d4d4,#333);--panel:light-dark(#fff,#181818);--soft:light-dark(#f3f3f3,#1f1f1f);--red:#e4002b;--redsoft:light-dark(#fde6ea,#3a0f17)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 Archivo,system-ui,sans-serif;overflow-x:clip}
+.band{padding:24px max(4vw,16px)}
+header{border-top:6px solid var(--ink);display:flex;flex-wrap:wrap;gap:16px 24px;align-items:end;justify-content:space-between}
+h1{font:800 clamp(28px,4vw,44px)/1.05 Archivo,sans-serif;font-stretch:112%;letter-spacing:-.02em;margin:0}
+header p{margin:6px 0 0;color:var(--mut);max-width:62ch}
+.acts{display:flex;flex-wrap:wrap;gap:8px}
+button{font:600 15px Archivo,sans-serif;min-height:44px;padding:0 16px;border:1.5px solid var(--ink);background:var(--bg);color:var(--ink);border-radius:4px;cursor:pointer}
+button:hover{background:var(--soft)}
+button:focus-visible,input:focus-visible,textarea:focus-visible,.row:focus-visible{outline:3px solid var(--red);outline-offset:1px}
+button.primary{background:var(--red);border-color:var(--red);color:#fff}
+button.primary:hover{filter:brightness(1.08)}
+.badge{display:inline-block;min-width:1.6em;padding:0 6px;margin-left:6px;border-radius:99px;background:#fff;color:var(--red);font-size:13px;line-height:1.6em}
+nav{display:flex;flex-wrap:wrap;gap:4px;border-bottom:1.5px solid var(--ink);padding-top:0;padding-bottom:0}
+nav button{border:0;border-radius:0;border-bottom:4px solid transparent;margin-bottom:-1.5px}
+nav button[aria-selected=true]{border-bottom-color:var(--red)}
+nav button small{color:var(--mut);font-weight:500;margin-left:4px}
+.grid{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:28px;align-items:start}
+@media(max-width:860px){.grid{grid-template-columns:minmax(0,1fr)}}
+.tree{display:grid;gap:10px}
+.menu{background:var(--panel);border:1px solid var(--line);box-shadow:2px 2px 0 color-mix(in srgb,var(--ink) 12%,transparent);padding:3px 0}
+.menu .menu{margin:2px 6px 6px 22px;border-left:3px solid var(--ink)}
+.row{display:flex;gap:10px;align-items:baseline;padding:5px 10px;cursor:pointer;border-left:3px solid transparent}
+.row:hover{background:var(--soft)}
+.row.sel{background:var(--redsoft);border-left-color:var(--red)}
+.row .lab{flex:none;max-width:60%}
+.row .pre{color:var(--mut);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1}
+.row.sub{font-weight:700;cursor:default}
+.row.sub::after{content:"\25B8";margin-left:auto}
+.row.head{color:var(--mut);font-style:italic;cursor:default;font-size:14px}
+.row.new .lab::after,.chg::after{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--red);margin-left:6px;vertical-align:middle}
+.row.new .lab::before{content:"new: ";color:var(--red);font-weight:700}
+.sep{border:0;border-top:1px solid var(--line);margin:4px 10px}
+.hidden{color:var(--mut);font-size:14px;margin:6px 2px 0}
+aside{position:sticky;top:12px}
+@media(max-width:860px){aside{position:static}}
+.card{border:1.5px solid var(--ink);border-radius:4px;padding:18px;background:var(--panel)}
+.card h2{font:800 22px/1.1 Archivo,sans-serif;font-stretch:112%;margin:0 0 4px}
+.meta{color:var(--mut);font-size:13px;margin:0 0 14px}
+label{display:block;font-weight:600;font-size:14px;margin:12px 0 4px}
+input,textarea{width:100%;font:16px Archivo,sans-serif;padding:9px 10px;border:1.5px solid var(--line);border-radius:4px;background:var(--bg);color:var(--ink)}
+textarea{resize:vertical;min-height:70px}
+.prev{margin-top:14px;padding:12px;background:var(--soft);border-radius:4px;font-size:15px;overflow-wrap:anywhere}
+.prev b{font-weight:600;color:var(--mut);display:block;font-size:13px;margin-bottom:4px}
+.prev .p{color:var(--red);font-weight:600}
+.ptype{color:var(--mut);font-weight:500}
+.empty{color:var(--mut)}
+.out{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px}
+@media(max-width:860px){.out{grid-template-columns:minmax(0,1fr)}}
+.out h2{font:800 22px/1.1 Archivo,sans-serif;font-stretch:112%;margin:0 0 8px}
+pre{overflow-x:auto;background:var(--soft);padding:14px;border-radius:4px;font:13px/1.5 ui-monospace,Menlo,Consolas,monospace;min-height:120px;white-space:pre-wrap;overflow-wrap:anywhere}
+.ol{font:14px/1.5 ui-monospace,Menlo,Consolas,monospace;min-height:420px;white-space:pre;overflow-wrap:normal;overflow-x:auto}
+.msg{font-size:14px;color:var(--mut);min-height:1.5em;margin:6px 0 0}
+.msg.err{color:var(--red)}
+.tools{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;align-items:center}
+.tools p{margin:0;color:var(--mut);font-size:14px}
+.prop.headrow{background:var(--ink);color:var(--bg);font-weight:700;cursor:pointer}
+.prop.headrow:hover{background:var(--ink)}
+.prop.headrow.sel{background:var(--red)}
+.prop .pre{white-space:normal}
+.prop.headrow .pre{color:inherit;opacity:.8}
+nav.band{padding-block:0}
+</style>
+</head>
+<body>
+<header class="band">
+  <div>
+    <h1>Lumen menu editor</h1>
+    <p>Every menu open at once. Click an entry to edit its menu name, event-editor text and parameter prompts, or edit the layout as text. When done, copy the changes and paste them in the chat.</p>
+  </div>
+  <div class="acts">
+    <button id="reset" type="button">Reset all</button>
+    <button id="copy" class="primary" type="button">Copy changes<span class="badge" id="count">0</span></button>
+  </div>
+</header>
+<nav class="band" role="tablist" id="tabs"></nav>
+<main class="band grid">
+  <section>
+    <div class="tools" id="tools"></div>
+    <div id="view" class="tree"></div>
+  </section>
+  <aside id="insp"></aside>
+</main>
+<section class="band out">
+  <div>
+    <h2>General notes</h2>
+    <textarea id="general" rows="6" placeholder="Anything else: new actions, effects, ideas…"></textarea>
+  </div>
+  <div>
+    <h2>Changes to send</h2>
+    <pre id="changes"></pre>
+    <p class="msg" id="copymsg"></p>
+  </div>
+</section>
+<script>
+{
+const DATA = /*DATA*/null;
+const KINDS = {actions:"Actions", conditions:"Conditions", expressions:"Expressions", props:"Properties"};
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+const clone = o => JSON.parse(JSON.stringify(o));
+const KEY = "lumen-menu-editor-" + (() => { let h = 0; const s = JSON.stringify(DATA); for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return h; })();
+
+let st = { tab: "actions", sel: null, cur: { actions: clone(DATA.actions), conditions: clone(DATA.conditions), expressions: clone(DATA.expressions), props: clone(DATA.props) },
+  menus: clone(DATA.menus), notes: {}, general: "", textMode: false };
+try { const s = JSON.parse(localStorage.getItem(KEY) || "null"); if (s && s.cur) st = Object.assign(st, s, { textMode: false }); } catch (e) {}
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch (e) {} };
+
+const byFn = kind => Object.fromEntries(st.cur[kind].map(x => [x.fn, x]));
+const origFn = kind => Object.fromEntries(DATA[kind].map(x => [x.fn, x]));
+
+function sentence(kind, x) {
+  if (kind === "expressions") {
+    const args = ["\"Lumen\""].concat(x.params.map(p => "<span class=p>&gt;" + esc(p[1]) + "&lt;</span>"));
+    return esc(x.title) + " " + args.join(", ") + " )";
+  }
+  let t = esc(x.title).replace(/%o/g, "Lumen");
+  return t.replace(/%(\d+)/g, (m, n) => x.params[+n] ? "<span class=p>" + esc(x.params[+n][1]) + "</span>" : m);
+}
+const plain = (kind, x) => { const d = document.createElement("div"); d.innerHTML = sentence(kind, x); return d.textContent; };
+function changedItem(kind, x) {
+  const o = origFn(kind)[x.fn]; if (!o) return true;
+  return o.label !== x.label || o.title !== x.title || o.params.some((p, i) => p[1] !== x.params[i][1]) || !!(st.notes[kind + ":" + x.fn] || "").trim();
+}
+
+// ---- layout <-> text
+function toText(nodes, kind, d = 0) {
+  const it = byFn(kind), pad = "    ".repeat(d); let out = [];
+  for (const n of nodes) {
+    if (typeof n === "string") {
+      if (n === "---" || n.startsWith("(")) out.push(pad + n);
+      else out.push(pad + (it[n] ? it[n].label : n) + "   [" + n + "]");
+    } else if (n.sub !== undefined) { out.push(pad + n.sub + " >"); out = out.concat(toText(n.items, kind, d + 1)); }
+    else if (n.new) out.push(pad + n.label);
+  }
+  return out;
+}
+function parseText(text, kind) {
+  const it = byFn(kind), root = { items: [] }, stack = [{ d: -1, node: root }], renames = [], seen = new Set();
+  const lines = text.replace(/\t/g, "    ").split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i]; if (!raw.trim()) continue;
+    const d = Math.floor((raw.length - raw.trimStart().length) / 4), s = raw.trim();
+    while (stack.length > 1 && stack[stack.length - 1].d >= d) stack.pop();
+    const parent = stack[stack.length - 1].node;
+    if (s === "---" || /^\(.*\)$/.test(s)) { parent.items.push(s); continue; }
+    if (/\s>$/.test(s) || s === ">") { const sub = { sub: s.replace(/\s*>$/, ""), items: [] }; parent.items.push(sub); stack.push({ d, node: sub }); continue; }
+    const m = s.match(/^(.*?)\s*\[([A-Za-z0-9_]+)\]$/);
+    if (m) {
+      if (!it[m[2]]) throw new Error("Line " + (i + 1) + ": no entry called [" + m[2] + "]");
+      if (seen.has(m[2])) throw new Error("Line " + (i + 1) + ": [" + m[2] + "] is listed twice");
+      seen.add(m[2]); parent.items.push(m[2]);
+      if (m[1] && m[1] !== it[m[2]].label) renames.push([m[2], m[1]]);
+    } else parent.items.push({ new: true, label: s });
+  }
+  return { menu: root.items, renames };
+}
+const layoutChanged = kind => JSON.stringify(st.menus[kind]) !== JSON.stringify(DATA.menus[kind]);
+
+// ---- rendering
+function rowHTML(kind, n, path) {
+  if (typeof n === "string") {
+    if (n === "---") return "<hr class=sep>";
+    if (n.startsWith("(")) return "<div class='row head'>" + esc(n) + "</div>";
+    const x = byFn(kind)[n]; if (!x) return "";
+    const sel = st.sel === n ? " sel" : "";
+    return "<div class='row" + sel + "' tabindex=0 data-fn='" + esc(n) + "'><span class='lab" + (changedItem(kind, x) ? " chg" : "") + "'>" + esc(x.label) + "</span><span class=pre>" + esc(plain(kind, x)) + "</span></div>";
+  }
+  if (n.new) { const id = "new:" + path; return "<div class='row new" + (st.sel === id ? " sel" : "") + "' tabindex=0 data-fn='" + esc(id) + "'><span class=lab>" + esc(n.label) + "</span><span class=pre>" + esc(n.note || "") + "</span></div>"; }
+  return "<div class='row sub'>" + esc(n.sub) + "</div><div class=menu>" + n.items.map((c, i) => rowHTML(kind, c, path + "." + i)).join("") + "</div>";
+}
+function findNew(nodes, path) {
+  const parts = path.split(".").slice(1).map(Number); let list = nodes, node = null;
+  for (const p of parts) { node = list[p]; if (!node) return null; list = node.items || []; }
+  return node && node.new ? node : null;
+}
+function render() {
+  const k = st.tab;
+  document.getElementById("tabs").innerHTML = Object.keys(KINDS).map(t => "<button role=tab type=button data-tab=" + t + " aria-selected=" + (t === k) + ">" + KINDS[t] + "<small>" + (t === "props" ? DATA.props.filter(p => p.kind !== "heading").length : DATA[t].length) + "</small></button>").join("");
+  const tools = document.getElementById("tools"), view = document.getElementById("view");
+  if (k === "props") {
+    tools.innerHTML = "<p>The Properties panel, top to bottom. Click a row to edit its name and description.</p>";
+    view.innerHTML = "<div class=menu>" + st.cur.props.map((p, i) => {
+      const o = DATA.props[i], ch = o.title !== p.title || o.info !== p.info || (st.notes["props:" + i] || "").trim();
+      return "<div class='row prop" + (p.kind === "heading" ? " headrow" : "") + (st.sel === "p" + i ? " sel" : "") + "' tabindex=0 data-fn='p" + i + "'><span class='lab" + (ch ? " chg" : "") + "'>" + esc(p.title) + "</span><span class=pre>" + esc(p.info) + "</span></div>";
+    }).join("") + "</div>";
+  } else if (st.textMode) {
+    tools.innerHTML = "<button type=button id=apply class=primary>Apply layout</button><button type=button id=cancel>Back to menu view</button><p>4 spaces per level · <b>Name &gt;</b> submenu · <b>---</b> separator · <b>(Text)</b> heading · a line without [Name] is a new entry</p>";
+    view.innerHTML = "<textarea class=ol id=ol spellcheck=false></textarea><p class=msg id=olmsg></p>";
+    document.getElementById("ol").value = toText(st.menus[k], k).join("\n");
+  } else {
+    tools.innerHTML = "<button type=button id=astext>Edit layout as text</button>" + (layoutChanged(k) ? "<button type=button id=undolayout>Undo layout changes</button>" : "") + "<p>" + (k === "conditions" ? "Conditions are grouped by category." : "Click an entry to edit it.") + "</p>";
+    const hid = (DATA.hidden[k] || []);
+    view.innerHTML = "<div class=menu>" + st.menus[k].map((n, i) => rowHTML(k, n, "r." + i)).join("") + "</div>" +
+      (hid.length ? "<p class=hidden>Not in the menu (still work in old events): " + hid.map(esc).join(", ") + "</p>" : "");
+  }
+  renderInsp(); renderChanges();
+}
+function field(id, lab, val, area) {
+  return "<label for=" + id + ">" + lab + "</label>" + (area ? "<textarea id=" + id + " rows=4>" + esc(val) + "</textarea>" : "<input id=" + id + " value=\"" + esc(val) + "\">");
+}
+function renderInsp() {
+  const k = st.tab, el = document.getElementById("insp");
+  if (!st.sel) { el.innerHTML = "<div class=card><h2>Nothing selected</h2><p class=empty>Click an entry in the menu to edit its texts here.</p></div>"; return; }
+  if (k === "props") {
+    const i = +st.sel.slice(1), p = st.cur.props[i];
+    el.innerHTML = "<div class=card><h2>" + esc(p.title) + "</h2><p class=meta>" + (p.kind === "heading" ? "Section heading" : "Property · " + esc(p.kind)) + "</p>" +
+      field("f-title", "Name", p.title) + field("f-info", "Description (shown at the bottom of the Properties panel)", p.info, true) +
+      field("f-note", "Note to Claude", st.notes["props:" + i] || "", true) + "</div>";
+    return;
+  }
+  if (st.sel.startsWith("new:")) {
+    const n = findNew(st.menus[k], st.sel.slice(4)); if (!n) { st.sel = null; return renderInsp(); }
+    el.innerHTML = "<div class=card><h2>New entry</h2><p class=meta>Added in the layout. Describe what it should do.</p>" + field("f-newlabel", "Menu name", n.label) + field("f-newnote", "What it should do, its parameters", n.note || "", true) + "</div>";
+    return;
+  }
+  const x = byFn(k)[st.sel]; if (!x) { st.sel = null; return renderInsp(); }
+  const o = origFn(k)[x.fn];
+  const what = k === "expressions" ? "Expression name (as typed, ends with ( or $( )" : k === "conditions" ? "Event editor text (%o = object name, %0 %1 … = parameters)" : "Event editor text (%0 %1 … = parameters)";
+  el.innerHTML = "<div class=card><h2>" + esc(x.label) + "</h2><p class=meta>[" + esc(x.fn) + "] · " + esc(x.group) + (k === "expressions" ? " · returns " + esc(x.ret) : "") + (x.trigger ? " · trigger" : "") + "</p>" +
+    field("f-label", "Menu name", x.label) + field("f-title", what, x.title) +
+    x.params.map((p, i) => field("f-p" + i, "Parameter " + (i + 1) + " prompt <span class=ptype>(" + esc(p[0]) + ")</span>", p[1])).join("") +
+    "<div class=prev><b>" + (k === "expressions" ? "In the expression editor" : "In the event editor") + "</b><span id=pv>" + sentence(k, x) + "</span></div>" +
+    (o && (o.label !== x.label || o.title !== x.title || o.params.some((p, i) => p[1] !== x.params[i][1])) ? "<p class=meta style='margin-top:10px'>Was: " + esc(o.label) + " · " + esc(plain(k, o)) + "</p><button type=button id=revert>Undo changes to this entry</button>" : "") +
+    field("f-note", "Note to Claude", st.notes[k + ":" + x.fn] || "", true) + "</div>";
+}
+function changesText() {
+  const out = [];
+  for (const k of ["actions", "conditions", "expressions"]) {
+    const o = origFn(k);
+    for (const x of st.cur[k]) {
+      const a = o[x.fn], lines = [];
+      if (a.label !== x.label) lines.push("  menu name: \"" + a.label + "\" -> \"" + x.label + "\"");
+      if (a.title !== x.title) lines.push("  " + (k === "expressions" ? "expression name" : "event text") + ": \"" + a.title + "\" -> \"" + x.title + "\"");
+      x.params.forEach((p, i) => { if (a.params[i][1] !== p[1]) lines.push("  parameter " + (i + 1) + ": \"" + a.params[i][1] + "\" -> \"" + p[1] + "\""); });
+      const n = (st.notes[k + ":" + x.fn] || "").trim(); if (n) lines.push("  note: " + n.replace(/\n/g, "\n        "));
+      if (lines.length) out.push(k.slice(0, -1) + " [" + x.fn + "]\n" + lines.join("\n"));
+    }
+    if (layoutChanged(k)) {
+      const news = []; const walk = (ns, path) => ns.forEach((n, i) => { if (n && n.new) news.push("  new: " + n.label + (n.note ? " — " + n.note.replace(/\n/g, " ") : "")); if (n && n.items) walk(n.items, path); }); walk(st.menus[k], "");
+      out.push(KINDS[k] + " menu layout (new):\n" + toText(st.menus[k], k).join("\n") + (news.length ? "\n" + news.join("\n") : ""));
+    }
+  }
+  st.cur.props.forEach((p, i) => {
+    const o = DATA.props[i], lines = [];
+    if (o.title !== p.title) lines.push("  name: \"" + o.title + "\" -> \"" + p.title + "\"");
+    if (o.info !== p.info) lines.push("  description: \"" + p.info + "\"");
+    const n = (st.notes["props:" + i] || "").trim(); if (n) lines.push("  note: " + n);
+    if (lines.length) out.push("property \"" + o.title + "\"\n" + lines.join("\n"));
+  });
+  if (st.general.trim()) out.push("General notes:\n" + st.general.trim());
+  return out;
+}
+function renderChanges() {
+  const c = changesText();
+  document.getElementById("count").textContent = c.length;
+  document.getElementById("changes").textContent = c.length ? "Lumen menu changes\n\n" + c.join("\n\n") : "No changes yet.";
+}
+const preview = () => { const k = st.tab, x = byFn(k)[st.sel], pv = document.getElementById("pv"); if (x && pv) pv.innerHTML = sentence(k, x); };
+
+// ---- events
+document.getElementById("tabs").addEventListener("click", e => { const b = e.target.closest("[data-tab]"); if (!b) return; st.tab = b.dataset.tab; st.sel = null; st.textMode = false; save(); render(); });
+document.getElementById("view").addEventListener("click", e => { const r = e.target.closest("[data-fn]"); if (!r) return; st.sel = r.dataset.fn; save(); render(); });
+document.getElementById("view").addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { const r = e.target.closest("[data-fn]"); if (r) { e.preventDefault(); st.sel = r.dataset.fn; render(); document.getElementById("f-label")?.focus() || document.getElementById("f-title")?.focus(); } } });
+document.getElementById("tools").addEventListener("click", e => {
+  const id = e.target.closest("button")?.id;
+  if (id === "astext") { st.textMode = true; render(); }
+  else if (id === "cancel") { st.textMode = false; render(); }
+  else if (id === "undolayout") { st.menus[st.tab] = clone(DATA.menus[st.tab]); save(); render(); }
+  else if (id === "apply") {
+    const msg = document.getElementById("olmsg");
+    try {
+      const r = parseText(document.getElementById("ol").value, st.tab);
+      const old = byFn(st.tab); for (const [fn, lab] of r.renames) old[fn].label = lab;
+      const prevNew = []; const collect = ns => ns.forEach(n => { if (n && n.new) prevNew.push(n); if (n && n.items) collect(n.items); }); collect(st.menus[st.tab]);
+      const keepNote = ns => ns.forEach(n => { if (n && n.new) { const p = prevNew.find(q => q.label === n.label); if (p && p.note) n.note = p.note; } if (n && n.items) keepNote(n.items); }); keepNote(r.menu);
+      st.menus[st.tab] = r.menu; st.textMode = false; save(); render();
+    } catch (err) { msg.textContent = err.message; msg.className = "msg err"; }
+  }
+});
+document.getElementById("insp").addEventListener("input", e => {
+  const k = st.tab, id = e.target.id, v = e.target.value;
+  if (k === "props") { const i = +st.sel.slice(1), p = st.cur.props[i]; if (id === "f-title") p.title = v; else if (id === "f-info") p.info = v; else if (id === "f-note") st.notes["props:" + i] = v; }
+  else if (st.sel.startsWith("new:")) { const n = findNew(st.menus[k], st.sel.slice(4)); if (id === "f-newlabel") n.label = v; else n.note = v; }
+  else {
+    const x = byFn(k)[st.sel];
+    if (id === "f-label") x.label = v; else if (id === "f-title") x.title = v; else if (id === "f-note") st.notes[k + ":" + x.fn] = v;
+    else if (id.startsWith("f-p")) x.params[+id.slice(3)][1] = v;
+    preview();
+  }
+  save();
+  const sel = document.querySelector(".row.sel"); if (sel && k !== "props") { const lab = sel.querySelector(".lab"), pre = sel.querySelector(".pre"); const x = byFn(k)[st.sel]; if (x) { lab.textContent = x.label; pre.textContent = plain(k, x); lab.classList.toggle("chg", changedItem(k, x)); } }
+  renderChanges();
+});
+document.getElementById("insp").addEventListener("click", e => {
+  if (e.target.id !== "revert") return;
+  const k = st.tab, i = st.cur[k].findIndex(x => x.fn === st.sel), o = origFn(k)[st.sel];
+  st.cur[k][i] = Object.assign(clone(o)); save(); render();
+});
+const gen = document.getElementById("general"); gen.value = st.general;
+gen.addEventListener("input", () => { st.general = gen.value; save(); renderChanges(); });
+let armed = null;
+document.getElementById("reset").addEventListener("click", e => {
+  const b = e.currentTarget;
+  if (!armed) { b.textContent = "Click again to reset"; armed = setTimeout(() => { b.textContent = "Reset all"; armed = null; }, 3000); return; }
+  clearTimeout(armed); armed = null; b.textContent = "Reset all";
+  st = { tab: st.tab, sel: null, cur: { actions: clone(DATA.actions), conditions: clone(DATA.conditions), expressions: clone(DATA.expressions), props: clone(DATA.props) }, menus: clone(DATA.menus), notes: {}, general: "", textMode: false };
+  gen.value = ""; save(); render();
+});
+document.getElementById("copy").addEventListener("click", async () => {
+  const text = document.getElementById("changes").textContent, m = document.getElementById("copymsg");
+  try { await navigator.clipboard.writeText(text); m.textContent = "Copied. Paste it in the chat."; m.className = "msg"; }
+  catch (err) {
+    const r = document.createRange(); r.selectNodeContents(document.getElementById("changes")); const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+    m.textContent = "Copying was blocked here: the text is selected, press Ctrl+C (Cmd+C on a Mac)."; m.className = "msg err";
+  }
+});
+render();
+}
+</script>
+</body>
+</html>
