@@ -182,7 +182,7 @@ public:
 			const GpuLight& L = f.lights[i];
 			LightCB& c = lights_[i];
 			c.x = L.x; c.y = L.y; c.radius = L.radius; c.brightness = L.brightness;
-			c.falloff = L.falloff; c.edge = L.edge; c.rays = (float)(L.hits ? L.rays : 0); c.row = (float)i;
+			c.falloff = L.falloff; c.edge = L.edge; c.rays = (float)((L.hits || f.raysOnGpu) ? L.rays : 0); c.row = (float)i;   // rays on the card: no processor hits, still rays
 			c.color = L.color; c.solidMask = L.solidMask;
 		}
 		ctx_->UpdateSubresource(cbLights_, 0, nullptr, lights_.data(), 0, 0);
