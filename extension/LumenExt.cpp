@@ -608,11 +608,15 @@ static bool writeGpu(Extension& e, LumenState& S) {
 	const bool logIt = logged < 3;
 	const auto t0 = clk::now();
 	const int begin = G.gpuRT->BeginRendering(TRUE, 0);
+	const auto tb = clk::now();
 	if (logIt) { ++logged; crumb("gpu: render " + std::to_string(f.width) + "x" + std::to_string(f.height) + ", " + std::to_string(f.lights.size()) + " lights, BeginRendering " + std::to_string(begin)); }
 	std::string err;
 	const bool ok = G.gpu->render(f, err);
+	const auto te = clk::now();
 	G.gpuRT->EndRendering();
 	const auto t1 = clk::now();
+	S.gpuFusionMs = std::chrono::duration<double, std::milli>((tb - t0) + (t1 - te)).count();   // Fusion's BeginRendering + EndRendering
+	S.gpuOwnMs = std::chrono::duration<double, std::milli>(te - tb).count();                   // Lumen's uploads and draw call
 	if (logIt) crumb(ok ? "gpu: rendered" : "gpu: " + err);
 	if (!ok) { G.gpuNote = err; return false; }
 	S.encodeMs = S.writeMs = 0;
@@ -1507,6 +1511,8 @@ float Extension::LightBrightness(int p0) { auto* l = lx->engine.find(p0); return
 float Extension::Ambient() { return lx->engine.ambient() * 100.0f; }
 int Extension::AmbientColor() { return (int)toColorRef(lx->engine.ambientColor()); }
 int Extension::LightColor(int p0) { auto* l = lx->engine.find(p0); return l ? (int)toColorRef(l->color) : 0; }
+// The drawing method in use: "gpu", "direct", "rectangles", "alpha lock", "alpha surface", or "none" before the first draw.
+const TCHAR* Extension::RenderMethod() { return text(*lx, lx->strategy < 0 ? std::string("none") : std::string(methodName(lx->strategy))); }
 
 const TCHAR* Extension::DebugInfo() {
 	LumenState& S = *lx;
@@ -1516,7 +1522,7 @@ const TCHAR* Extension::DebugInfo() {
 #if defined(_WIN32) && defined(FUSION_INTERNAL_ACCESS)
 	if (G && G->gpu) {
 		char t[160];
-		std::snprintf(t, sizeof t, ", prepare %.3f ms, send and draw %.3f ms", S.gpuPrepMs, S.loadMs); gpuText += t;
+		std::snprintf(t, sizeof t, ", prepare %.3f ms, send and draw %.3f ms (Fusion's render target %.3f, Lumen's uploads and draw %.3f)", S.gpuPrepMs, S.loadMs, S.gpuFusionMs, S.gpuOwnMs); gpuText += t;
 		if (G->gpu->gpuMs() >= 0) { std::snprintf(t, sizeof t, ", card time %.3f ms per pass", G->gpu->gpuMs()); gpuText += t; }
 		const std::string st = G->gpu->stats();
 		if (!st.empty()) gpuText += ", " + st;

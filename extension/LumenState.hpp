@@ -94,6 +94,7 @@ struct LumenState {
 	long drawsAtHandle = 0;          // draws counted at the previous Handle(), for draws per frame
 	int drawsLastFrame = 0;
 	bool gpuPremultiply = false;
+	double gpuFusionMs = 0, gpuOwnMs = 0;   // GPU method: the pass split into Fusion's BeginRendering/EndRendering and Lumen's part
 	double gpuPrepMs = 0;            // GPU method: building the frame description (rays, obstacle map) on the CPU     // GPU method: output premultiplied colour (Debug: GPU premultiplied alpha)
 
 	LumenState(int fw, int fh, const lumen::Engine::Settings& s) : engine(fw, fh, s), frameW(fw), frameH(fh) {}

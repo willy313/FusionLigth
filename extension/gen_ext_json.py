@@ -167,6 +167,7 @@ EXPRESSIONS = [
  Exp("LastError", "Last error message", "LastError$(", T, [], "Light debug"),
  Exp("AmbientColor", "Ambient color (Fusion color value)", "AmbientColor(", I, [], "Ambient light"),
  Exp("LightColor", "Light color (Fusion color value)", "LightColor(", I, [(I, "Light ID")], "Lights"),
+ Exp("RenderMethod", "Render method", "RenderMethod$(", T, [], "Performance"),
 ]
 
 # Editor properties: (kind, title, info, default, extra). Kinds: heading (Fusion's "Group" property: the blue section title

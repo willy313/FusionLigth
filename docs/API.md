@@ -184,6 +184,7 @@ In the order of the action menu.
 - **Last error message**: `LastError$()` returns Text
 - **Ambient color (Fusion color value)**: `AmbientColor()` returns Integer
 - **Light color (Fusion color value)**: `LightColor(Light ID)` returns Integer
+- **Render method**: `RenderMethod$()` returns Text
 
 ## Editor properties
 

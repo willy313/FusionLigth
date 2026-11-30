@@ -269,6 +269,7 @@ int main() {
 			const int m = x.lx->strategy;
 			return std::make_pair(m, slurp(d + "/Lumen-method.txt"));
 		};
+		{ Frame f0; RunHeader r0; r0.rhFrame = &f0; EDITDATA e0; RunObject s0; Extension x0(&r0, &s0, &e0); CHECK(std::wcscmp(x0.RenderMethod(), L"none") == 0); }
 		auto first = launch("lumen_t0", "");                                           // fresh launch creates the file
 		CHECK(first.first == 2);                                                       // GPU and direct are not in this build: rectangles
 		const std::string header = first.second.substr(0, first.second.find('\n') + 1);   // "build <id>\n"
@@ -556,6 +557,7 @@ int main() {
 		x.CreateLight(1, 300, 200, 60, 100, 0);
 		x.LumenHandle(); g_blits.clear(); x.LumenDisplay();
 		CHECK(x.lx->strategy == 4 && x.lx->strategyConfirmed);       // GPU not in this build: direct is next
+		CHECK(std::wcscmp(x.RenderMethod(), L"direct") == 0);
 		const int d = x.lx->engine.settings().divisor;
 		const LumenGfx& G = *x.lx->gfx;
 		CHECK(g_blits.size() == 1 && g_blits[0].op == BlitOperation::Copy && g_blits[0].srcW == G.mw && g_blits[0].dr - g_blits[0].dl == G.mw * d);
