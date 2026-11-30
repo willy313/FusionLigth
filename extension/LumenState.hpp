@@ -133,8 +133,10 @@ struct LumenState {
 	};
 	std::map<long, ExtCaster> extCasters;        // by object (Fixed value)
 	int extGuard = 0, animGuard = 0;            // crash guards: 0 not used yet, 1 tried, 2 confirmed, -1 off (crashed before)
-	int kpjStride = 0, kpjOffset = 0;            // Fusion's extension table layout, checked against Lumen's own entry (-1 = not usable)
-	std::string kpjNote = "not checked";
+	std::map<int, void*> extMaskFns;             // per object type: the extension's GetRunObjectCollisionMask (null: not found)
+	std::map<int, std::string> extMaskWhy;
+	std::string kpjNote = "extension table not checked";
+	std::string extLastNote = "none";        // what the last \"Make X cast shadows\" on an object found (DebugInfo)
 	double extRecheckMs = 0.25, lastExtMs = 0;         // (light id, 0 = mask / 1 = projection)
 	std::map<int, std::shared_ptr<const lumen::LightImage>> imageCache;   // by image number
 	std::uint64_t imageUid = 0;

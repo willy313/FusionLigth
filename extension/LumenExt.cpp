@@ -869,27 +869,67 @@ constexpr int kExtTile = 16;
 constexpr int kKpxBase = 32;                       // extension objects have hoType >= KPX_BASE
 
 #if defined(_WIN32) && defined(FUSION_INTERNAL_ACCESS)
-// Fusion's table of extension entry points: entry (hoType - KPX_BASE) * stride + offset. Its layout is checked once
-// against Lumen's own entry: that entry's HandleRunObject must be Lumen's own exported HandleRunObject.
-static const kpj* extensionEntry(Extension& e, LumenState& S, short hoType) {
-	if (S.kpjStride == 0) {
-		S.kpjStride = -1;
-		kpj* base = e.rhPtr->rh4.rh4KpxJumps;
-		const FARPROC own = GetProcAddress(::hInstLib, "HandleRunObject");
-		const int mine = e.rdPtr->get_rHo()->hoType - kKpxBase;
-		if (!base) S.kpjNote = "no extension table";
-		else if (!own) S.kpjNote = "Lumen's own entry not found";
-		else if (mine < 0 || mine > 4096) S.kpjNote = "unexpected object type";
-		else {
-			for (int stride = 1; stride <= 2 && S.kpjStride < 0; ++stride)
-				for (int off = 0; off < stride && S.kpjStride < 0; ++off)
-					if ((void*)base[mine * stride + off].HandleRunObject == (void*)own) { S.kpjStride = stride; S.kpjOffset = off; }
-			S.kpjNote = S.kpjStride > 0 ? "extension table checked (" + std::to_string(S.kpjStride) + " per extension)" : "extension table not recognised";
-		}
-		crumb("extension masks: " + S.kpjNote);
+// Finding another extension's GetRunObjectCollisionMask. Fusion keeps a table of every extension's entry points
+// (rh4KpxJumps, one entry per extension, in hoType - KPX_BASE order), but its exact layout is not documented (DarkEdif's
+// kpj struct and the KPJ_ constants disagree). So the layout is not assumed: the table is searched for Lumen's own exported
+// HandleRunObject (which gives Lumen's position), then for other entries holding a real exported HandleRunObject of some
+// loaded DLL (checked against that DLL's exports). The one at the right distance for the object's type is its extension's
+// DLL, whose exported GetRunObjectCollisionMask is then called, as Fusion does. Memory is read only where it is readable.
+static bool readableWord(const void* p) {
+	MEMORY_BASIC_INFORMATION mbi = {};
+	if (!VirtualQuery(p, &mbi, sizeof mbi) || mbi.State != MEM_COMMIT) return false;
+	if (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) return false;
+	return (const char*)p + sizeof(void*) <= (const char*)mbi.BaseAddress + mbi.RegionSize;
+}
+// The module a code pointer belongs to, if it is that module's exported HandleRunObject.
+static HMODULE exportedHandleModule(const void* fn) {
+	HMODULE m = nullptr;
+	if (!fn || !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)fn, &m) || !m) return nullptr;
+	return (const void*)GetProcAddress(m, "HandleRunObject") == fn ? m : nullptr;
+}
+using MaskFn = sMask* (FusionAPI*)(HeaderObject*, LPARAM);
+static MaskFn extensionMaskFunction(Extension& e, LumenState& S, short hoType, std::string& why) {
+	auto cached = S.extMaskFns.find(hoType);
+	if (cached != S.extMaskFns.end()) { if (!cached->second) why = S.extMaskWhy[hoType]; return (MaskFn)cached->second; }
+	auto give = [&](void* fn, const std::string& w) { S.extMaskFns[hoType] = fn; S.extMaskWhy[hoType] = w; why = w; crumb("extension masks: type " + std::to_string(hoType) + ": " + w); return (MaskFn)fn; };
+	const char* base = reinterpret_cast<const char*>(e.rhPtr->rh4.rh4KpxJumps);
+	const void* own = (const void*)GetProcAddress(::hInstLib, "HandleRunObject");
+	const int mine = e.rdPtr->get_rHo()->hoType - kKpxBase, target = hoType - kKpxBase;
+	if (!base) return give(nullptr, "no extension table");
+	if (!own) return give(nullptr, "Lumen's own entry not found");
+	if (mine < 0 || target < 0 || mine > 1000 || target > 1000) return give(nullptr, "unexpected object type");
+	const int W = (int)sizeof(void*);
+	const int span = ((std::max)(mine, target) + 2) * 512;   // entries are far smaller than 512 bytes
+	// every word that is some DLL's exported HandleRunObject: (byte position, module)
+	std::vector<std::pair<int, HMODULE>> found;
+	int ownPos = -1;
+	for (int pos = 0; pos < span; pos += W) {
+		if (!readableWord(base + pos)) break;
+		const void* v = *reinterpret_cast<const void* const*>(base + pos);
+		if (v == own) { if (ownPos < 0) ownPos = pos; continue; }
+		if (HMODULE m = exportedHandleModule(v)) found.push_back({ pos, m });
 	}
-	if (S.kpjStride <= 0 || hoType < kKpxBase) return nullptr;
-	return &e.rhPtr->rh4.rh4KpxJumps[(hoType - kKpxBase) * S.kpjStride + S.kpjOffset];
+	if (ownPos < 0) return give(nullptr, "Lumen's own entry is not in the extension table");
+	S.kpjNote = "extension table: Lumen's entry at byte " + std::to_string(ownPos) + ", other extensions found " + std::to_string(found.size());
+	HMODULE mod = nullptr;
+	if (target == mine) return give(nullptr, "that is Lumen itself");
+	for (const auto& f : found) {                             // the entry at the right distance: stride (pos - ownPos) / (target - mine)
+		const int d = f.first - ownPos, k = target - mine;
+		if (d % k != 0) continue;
+		const int stride = d / k;
+		if (stride < 64 || stride > 512) continue;
+		if (mod && mod != f.second) return give(nullptr, "extension table ambiguous");
+		mod = f.second;
+	}
+	if (!mod && found.size() == 1 && mine == 0) mod = found[0].second;   // only one other extension
+	if (!mod) return give(nullptr, "the object's extension was not found in the extension table");
+	void* fn = (void*)GetProcAddress(mod, "GetRunObjectCollisionMask");
+	if (!fn) return give(nullptr, "the extension has no collision mask");
+	wchar_t name[MAX_PATH] = { 0 };
+	GetModuleFileNameW(mod, name, MAX_PATH);
+	std::wstring wn(name); const size_t slash = wn.find_last_of(L"\\/");
+	if (slash != std::wstring::npos) wn = wn.substr(slash + 1);
+	return give(fn, "mask function of " + std::string(wn.begin(), wn.end()));
 }
 #endif
 
@@ -903,10 +943,9 @@ static const sMask* extensionMask(Extension& e, LumenState& S, RunObject* ro, st
 	if (S.extGuard < 0) { why = "an earlier run stopped while reading an extension mask"; return nullptr; }
 #if defined(_WIN32) && defined(FUSION_INTERNAL_ACCESS)
 	HeaderObject* h = ro->get_rHo();
-	const kpj* j = extensionEntry(e, S, h->hoType);
-	if (!j) { why = S.kpjNote; return nullptr; }
-	if (!j->GetRunObjectCollisionMask) { why = "the extension has no collision mask"; return nullptr; }
-	const sMask* m = j->GetRunObjectCollisionMask(h, 0);   // 0: the obstacle mask, as Fusion asks for it
+	const MaskFn fn = extensionMaskFunction(e, S, h->hoType, why);
+	if (!fn) return nullptr;
+	const sMask* m = fn(h, 0);                              // 0: the obstacle mask, as Fusion asks for it
 	if (!m) why = "the extension returned no mask";
 	return m;
 #else
@@ -1820,17 +1859,23 @@ static bool isOtherExtension(Extension& e, RunObject* ro) {
 	return ro && ro->get_rHo()->hoType >= kKpxBase && ro->get_rHo() != e.rdPtr->get_rHo();   // not Lumen itself
 }
 void Extension::AddShadowCasterObject(RunObject* p0, int p1) {
-	if (!p0) return;
+	if (!p0) { lx->extLastNote = "the action got no object"; return; }
 	const long fixed = Runtime.FixedFromRunObjPtr(p0);
+	HeaderObject* h = p0->get_rHo();
+	const int type = h->hoType, mine = rdPtr->get_rHo()->hoType;
+	const std::string who = "object type " + std::to_string(type) + " (Lumen " + std::to_string(mine) + "), rectangle " +
+		std::to_string(h->get_ImgWidth()) + "x" + std::to_string(h->get_ImgHeight());
 	if (isOtherExtension(*this, p0)) {
 		std::string why;
-		if (extensionMask(*this, *lx, p0, why)) {
+		if (const sMask* m = extensionMask(*this, *lx, p0, why)) {
 			auto& X = lx->extCasters[fixed];
 			if (X.layer != lumenLayer(p1)) { extClear(*lx, X); X.layer = lumenLayer(p1); }
+			lx->extLastNote = who + ": mask " + std::to_string(m->mkWidth) + "x" + std::to_string(m->mkHeight) + " from the extension";
 			return;
 		}
 		lx->lastError = "Extension mask not used (" + why + "): its rectangle casts the shadow";
-	}
+		lx->extLastNote = who + ": " + why + ", using its rectangle";
+	} else lx->extLastNote = who + (type < kKpxBase ? ": a built-in object, not an extension" : ": Lumen itself");
 	lx->engine.addCaster(fixed, lumenLayer(p1));
 }
 void Extension::RemoveShadowCasterObject(RunObject* p0) {
@@ -2059,6 +2104,7 @@ const TCHAR* Extension::DebugInfo() {
 	const LumenGfx* G = S.gfx;
 	std::string gpuText = (G && G->gpuNote == "not used" && !g_gpuHistory.empty()) ? g_gpuHistory : G ? G->gpuNote : "-";
 	std::string extText = S.extCasters.empty() ? std::string("none") : std::to_string(S.extCasters.size()) + " objects";
+	extText += " [last request: " + S.extLastNote + "; " + S.kpjNote + "]";
 	for (const auto& kv : S.extCasters) { extText += "; " + kv.second.note + ", solid cells " + std::to_string(kv.second.solidCells) + " on Lumen layer " + std::to_string(kv.second.layer); break; }
 #if defined(_WIN32) && defined(FUSION_INTERNAL_ACCESS)
 	if (G && G->gpu) {
