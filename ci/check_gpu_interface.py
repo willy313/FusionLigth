@@ -23,6 +23,8 @@ if mask_type:
 need("Texture2D<uint> gMaskTex" in hlsl, "shader obstacle map declaration")
 need("DXGI_FORMAT_R32_FLOAT" in d3d and "Texture2D<float> gHits" in hlsl, "ray texture format (R32_FLOAT)")
 need(re.search(r"c\.rays = \(float\)\(\(L\.hits \|\| f\.raysOnGpu\)", d3d), "lights must keep their ray count when the card casts the rays")
+esc = re.search(r"constexpr float kWallEscape = ([\d.]+)f;", hpp)
+need(esc and re.search(r"static const float WALL_ESCAPE = %s;" % re.escape(esc.group(1)), hlsl), "shader WALL_ESCAPE must equal kWallEscape")
 tile = re.search(r"constexpr int kGpuTile = (\d+);", hpp)
 need(tile and ("static const uint TILE = %s;" % tile.group(1)) in hlsl, "shader TILE must equal kGpuTile")
 maxl = re.search(r"constexpr int kGpuMaxLights = (\d+);", hpp)
