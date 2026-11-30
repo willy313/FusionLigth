@@ -2,6 +2,7 @@
 // Deliberately free of Fusion/DarkEdif types so it can be included anywhere.
 #pragma once
 #include "lumen.hpp"
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <map>
@@ -117,7 +118,24 @@ struct LumenState {
 		bool follow = false; long objFixed = 0; int lastImg = 0;       // "Use object's image": follow it (or a snapshot)
 		int current = -1;                                             // frame shown now
 	};
-	std::map<std::pair<int, int>, ImagePlayer> imagePlayers;         // (light id, 0 = mask / 1 = projection)
+	std::map<std::pair<int, int>, ImagePlayer> imagePlayers;
+	// Other extensions' objects that cast shadows through their collision mask (Fusion's GetRunObjectCollisionMask),
+	// kept as tiles of 16 x 16 grid cells (one bit per cell) so changes are patched tile by tile
+	struct ExtCaster {
+		int layer = 0;
+		int ox = 0, oy = 0, w = 0, h = 0;        // where the mask lies (frame pixels) and its size; a change re-reads it all
+		int gx0 = 0, gy0 = 0, tilesX = 0, tilesY = 0;
+		std::vector<std::array<std::uint64_t, 4>> tiles;   // solid cells per tile
+		int cursor = 0;                          // re-check: next tile
+		bool read = false;                       // read completely once
+		std::string note = "not read yet";
+		long solidCells = 0;
+	};
+	std::map<long, ExtCaster> extCasters;        // by object (Fixed value)
+	int extGuard = 0, animGuard = 0;            // crash guards: 0 not used yet, 1 tried, 2 confirmed, -1 off (crashed before)
+	int kpjStride = 0, kpjOffset = 0;            // Fusion's extension table layout, checked against Lumen's own entry (-1 = not usable)
+	std::string kpjNote = "not checked";
+	double extRecheckMs = 0.25, lastExtMs = 0;         // (light id, 0 = mask / 1 = projection)
 	std::map<int, std::shared_ptr<const lumen::LightImage>> imageCache;   // by image number
 	std::uint64_t imageUid = 0;
 	std::string imageNote = "none";

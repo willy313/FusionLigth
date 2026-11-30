@@ -188,6 +188,9 @@ public:
 	void addBackdropCells(const std::vector<std::pair<int, int>>& cells, const IRect& dirtyWorldRect) { grid_.addCells(kBackdropLayer, cells, dirtyWorldRect); }
 	void clearBackdrops() { grid_.clearLayer(kBackdropLayer); }
 	void removeBackdropCells(const std::vector<std::pair<int, int>>& cells, const IRect& dirtyWorldRect) { grid_.removeCells(kBackdropLayer, cells, dirtyWorldRect); }
+	// Obstacle cells on a Lumen layer (other extensions' collision masks, read tile by tile)
+	void addLayerCells(int layer, const std::vector<std::pair<int, int>>& cells, const IRect& dirtyWorldRect) { grid_.addCells(layer, cells, dirtyWorldRect); }
+	void removeLayerCells(int layer, const std::vector<std::pair<int, int>>& cells, const IRect& dirtyWorldRect) { grid_.removeCells(layer, cells, dirtyWorldRect); }
 	void setBackdropTarget(int layer);
 	int backdropTarget() const { return backdropTarget_; }
 	bool backdropAffects(int layer) const { return backdropTarget_ < 0 || backdropTarget_ == layer; }

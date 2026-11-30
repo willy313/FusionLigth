@@ -108,8 +108,18 @@ static void ensureStateHeader() {
 	enum { NONE, TRIED, OK };
 	int st[M_COUNT] = { NONE }; bool ok[M_COUNT] = { false };
 	int shape = NONE; bool shapeOk = false;
+	int gst[2] = { NONE, NONE }; bool gok[2] = { false, false };
+	static const char* guards[2] = { "ext", "anim" };
 	for (size_t i = 1; i < lines.size(); ++i) {
 		const std::string& l = lines[i];
+		bool done = false;
+		for (int g = 0; g < 2 && !done; ++g) {
+			const std::string n = guards[g];
+			if (l == n + " tried") { gst[g] = TRIED; done = true; }
+			else if (l == n + " ok") { gok[g] = true; done = true; }
+			else if (l == n + " clean") { gst[g] = NONE; done = true; }
+		}
+		if (done) continue;
 		if (l == "shape tried") shape = TRIED;
 		else if (l == "shape ok") shapeOk = true;
 		else if (l == "shape clean") shape = NONE;
@@ -124,6 +134,7 @@ static void ensureStateHeader() {
 	std::string text = "build " + kBuildId + "\n";
 	for (int m = 0; m < M_COUNT; ++m) { if (ok[m]) text += "ok " + std::to_string(m) + "\n"; else if (st[m] == TRIED) text += "tried " + std::to_string(m) + "\n"; }
 	if (shapeOk) text += "shape ok\n"; else if (shape == TRIED) text += "shape tried\n";
+	for (int g = 0; g < 2; ++g) { if (gok[g]) text += std::string(guards[g]) + " ok\n"; else if (gst[g] == TRIED) text += std::string(guards[g]) + " tried\n"; }
 	std::ofstream o(path, std::ios::trunc);
 	if (o) { o << text; diskWrote(text.size()); }
 }
@@ -143,6 +154,24 @@ static void markFailed(const char* name, int m, const std::string& why) {
 	ensureStateHeader();
 	std::ofstream f(methodFile(), std::ios::app);
 	if (f) { const std::string l = std::string(name) + " failed: " + why + "\nclean " + std::to_string(m) + "\n"; f << l; f.flush(); diskWrote(l.size()); }
+}
+// The same guard for other new code that reads Fusion's internals: "ext" (other extensions' collision masks) and "anim"
+// (animation tables for light images). "<name> tried" before the first use, "<name> ok" after it worked, "<name> clean"
+// on a normal end; tried without ok or clean = the app died while using it, and the feature stays off.
+static bool guardDisabled(const char* name) {
+	if (!g_crashMemory) return false;
+	ensureStateHeader();
+	std::ifstream f(methodFile());
+	const std::string t = std::string(name) + " tried", o = std::string(name) + " ok", c = std::string(name) + " clean";
+	std::string line; bool tried = false, ok = false;
+	while (std::getline(f, line)) { if (line == t) tried = true; else if (line == o) ok = true; else if (line == c) tried = false; }
+	return tried && !ok;
+}
+static void markGuard(const char* name, const char* what) {
+	if (!g_crashMemory) return;
+	ensureStateHeader();
+	std::ofstream f(methodFile(), std::ios::app);
+	if (f) { const std::string l = std::string(name) + " " + what + "\n"; f << l; f.flush(); diskWrote(l.size()); }
 }
 static bool shapeDisabledByFile() {
 	if (!g_crashMemory) return false;
@@ -219,6 +248,8 @@ LumenState::~LumenState() {
 	// was closed before the first complete draw, did not crash: say so, or the next start would skip it as if it had.
 	if (strategy >= 0 && !strategyConfirmed && forcedStrategy < 0) markMethod("clean", strategy);
 	if (shapeState == 1) markShape("clean");
+	if (extGuard == 1) markGuard("ext", "clean");
+	if (animGuard == 1) markGuard("anim", "clean");
 	delete gfx;
 }
 
@@ -830,6 +861,176 @@ static std::shared_ptr<const lumen::PixelMask> maskForImage(Extension& e, LumenS
 }
 
 // Whether silhouettes may be used in this run (see shapeDisabledByFile).
+// ------------------------------------------------------------------ other extensions' collision masks
+// An extension object made to cast shadows ("Make X cast shadows", like an Active) gives its collision mask: the one Fusion
+// asks it for in collisions (GetRunObjectCollisionMask, in Fusion's table of extension entry points). Lumen reads it in
+// tiles of 16 x 16 grid cells, so a whole map costs once, and a re-check within a time budget patches tiles that change.
+constexpr int kExtTile = 16;
+constexpr int kKpxBase = 32;                       // extension objects have hoType >= KPX_BASE
+
+#if defined(_WIN32) && defined(FUSION_INTERNAL_ACCESS)
+// Fusion's table of extension entry points: entry (hoType - KPX_BASE) * stride + offset. Its layout is checked once
+// against Lumen's own entry: that entry's HandleRunObject must be Lumen's own exported HandleRunObject.
+static const kpj* extensionEntry(Extension& e, LumenState& S, short hoType) {
+	if (S.kpjStride == 0) {
+		S.kpjStride = -1;
+		kpj* base = e.rhPtr->rh4.rh4KpxJumps;
+		const FARPROC own = GetProcAddress(::hInstLib, "HandleRunObject");
+		const int mine = e.rdPtr->get_rHo()->hoType - kKpxBase;
+		if (!base) S.kpjNote = "no extension table";
+		else if (!own) S.kpjNote = "Lumen's own entry not found";
+		else if (mine < 0 || mine > 4096) S.kpjNote = "unexpected object type";
+		else {
+			for (int stride = 1; stride <= 2 && S.kpjStride < 0; ++stride)
+				for (int off = 0; off < stride && S.kpjStride < 0; ++off)
+					if ((void*)base[mine * stride + off].HandleRunObject == (void*)own) { S.kpjStride = stride; S.kpjOffset = off; }
+			S.kpjNote = S.kpjStride > 0 ? "extension table checked (" + std::to_string(S.kpjStride) + " per extension)" : "extension table not recognised";
+		}
+		crumb("extension masks: " + S.kpjNote);
+	}
+	if (S.kpjStride <= 0 || hoType < kKpxBase) return nullptr;
+	return &e.rhPtr->rh4.rh4KpxJumps[(hoType - kKpxBase) * S.kpjStride + S.kpjOffset];
+}
+#endif
+
+// The object's collision mask, or null and why.
+static const sMask* extensionMask(Extension& e, LumenState& S, RunObject* ro, std::string& why) {
+	if (!ro) { why = "no object"; return nullptr; }
+	if (S.extGuard == 0) {                                  // first use in this run
+		if (guardDisabled("ext")) { S.extGuard = -1; crumb("extension masks: off (an earlier run stopped while reading one)"); }
+		else { S.extGuard = 1; markGuard("ext", "tried"); }
+	}
+	if (S.extGuard < 0) { why = "an earlier run stopped while reading an extension mask"; return nullptr; }
+#if defined(_WIN32) && defined(FUSION_INTERNAL_ACCESS)
+	HeaderObject* h = ro->get_rHo();
+	const kpj* j = extensionEntry(e, S, h->hoType);
+	if (!j) { why = S.kpjNote; return nullptr; }
+	if (!j->GetRunObjectCollisionMask) { why = "the extension has no collision mask"; return nullptr; }
+	const sMask* m = j->GetRunObjectCollisionMask(h, 0);   // 0: the obstacle mask, as Fusion asks for it
+	if (!m) why = "the extension returned no mask";
+	return m;
+#else
+	(void)e; (void)S;
+	if (ro->extMaskMissing) { why = "the extension has no collision mask"; return nullptr; }
+	if (ro->extMask.empty()) { why = "the extension returned no mask"; return nullptr; }
+	return reinterpret_cast<const sMask*>(ro->extMask.data());
+#endif
+}
+
+// Solid cells of one tile, from the mask (a cell is solid when at least half of its pixels are).
+static std::array<std::uint64_t, 4> extTileBits(const LumenState& S, const LumenState::ExtCaster& X, const sMask* m, int stride, int tx, int ty) {
+	std::array<std::uint64_t, 4> bits{};
+	const int C = S.engine.grid().cell();
+	const std::uint8_t* rows = reinterpret_cast<const std::uint8_t*>(m) + sizeof(sMask);
+	for (int cy = 0; cy < kExtTile; ++cy)
+		for (int cx = 0; cx < kExtTile; ++cx) {
+			const int gx = X.gx0 + tx * kExtTile + cx, gy = X.gy0 + ty * kExtTile + cy;
+			int solid = 0, total = 0;
+			for (int py = gy * C; py < (gy + 1) * C; ++py) {
+				const int my = py - X.oy;
+				if (my < 0 || my >= X.h) continue;
+				const std::uint8_t* row = rows + (size_t)my * stride;
+				for (int px = gx * C; px < (gx + 1) * C; ++px) {
+					const int mx = px - X.ox;
+					if (mx < 0 || mx >= X.w) continue;
+					++total;
+					if (lumen::maskBit(row, mx, S.maskLayout) != S.maskInvert) ++solid;
+				}
+			}
+			if (total > 0 && solid * 2 >= total) { const int b = cy * kExtTile + cx; bits[(size_t)(b >> 6)] |= 1ull << (b & 63); }
+		}
+	return bits;
+}
+
+static void extTileCells(const LumenState::ExtCaster& X, int tx, int ty, const std::array<std::uint64_t, 4>& bits, std::vector<std::pair<int, int>>& out) {
+	out.clear();
+	for (int b = 0; b < kExtTile * kExtTile; ++b)
+		if (bits[(size_t)(b >> 6)] & (1ull << (b & 63))) out.push_back({ X.gx0 + tx * kExtTile + (b % kExtTile), X.gy0 + ty * kExtTile + (b / kExtTile) });
+}
+
+static lumen::IRect extTileRect(const LumenState& S, const LumenState::ExtCaster& X, int tx, int ty) {
+	const int C = S.engine.grid().cell();
+	const int l = (X.gx0 + tx * kExtTile) * C, t = (X.gy0 + ty * kExtTile) * C;
+	return lumen::IRect{ l, t, l + kExtTile * C, t + kExtTile * C };
+}
+
+// Takes all of the object's cells out of the obstacle grid (removed, moved, or its mask changed size).
+static void extClear(LumenState& S, LumenState::ExtCaster& X) {
+	std::vector<std::pair<int, int>> cells;
+	for (int ty = 0; ty < X.tilesY; ++ty)
+		for (int tx = 0; tx < X.tilesX; ++tx) {
+			auto& bits = X.tiles[(size_t)ty * X.tilesX + tx];
+			if (!(bits[0] | bits[1] | bits[2] | bits[3])) continue;
+			extTileCells(X, tx, ty, bits, cells);
+			S.engine.removeLayerCells(X.layer, cells, extTileRect(S, X, tx, ty));
+			bits = {};
+		}
+	X.tiles.clear(); X.tilesX = X.tilesY = 0; X.read = false; X.solidCells = 0;
+}
+
+// Once per frame: read new or changed masks, and re-check read ones a little at a time.
+static void updateExtCasters(Extension& e, LumenState& S) {
+	if (S.extCasters.empty()) return;
+	const auto t0 = std::chrono::steady_clock::now();
+	const int C = S.engine.grid().cell();
+	std::vector<std::pair<int, int>> oldCells, newCells;
+	for (auto it = S.extCasters.begin(); it != S.extCasters.end();) {
+		auto& X = it->second;
+		RunObject* ro = e.Runtime.RunObjPtrFromFixed((int)it->first);
+		if (!ro) { extClear(S, X); it = S.extCasters.erase(it); continue; }   // the object is gone
+		std::string why;
+		const sMask* m = extensionMask(e, S, ro, why);
+		if (!m || m->mkWidth <= 0 || m->mkHeight <= 0 || m->mkWidth > 65536 || m->mkHeight > 65536) {
+			if (X.read || !X.tiles.empty()) extClear(S, X);
+			X.note = m ? "mask size not usable" : why;
+			++it; continue;
+		}
+		int stride = (int)m->mkWidthBytes;
+		if (stride < (m->mkWidth + 7) / 8 && stride * 2 >= (m->mkWidth + 15) / 16 * 2) stride *= 2;   // a count of 16-bit words
+		HeaderObject* h = ro->get_rHo();
+		const int ox = h->get_X() - h->get_ImgXSpot(), oy = h->get_Y() - h->get_ImgYSpot();
+		if (!X.read || ox != X.ox || oy != X.oy || m->mkWidth != X.w || m->mkHeight != X.h) {
+			// new, moved, or resized: read everything now
+			extClear(S, X);
+			X.ox = ox; X.oy = oy; X.w = m->mkWidth; X.h = m->mkHeight;
+			X.gx0 = (int)std::floor((double)ox / C); X.gy0 = (int)std::floor((double)oy / C);
+			X.tilesX = (int)std::ceil((double)((ox + X.w) / (double)C - X.gx0) / kExtTile);
+			X.tilesY = (int)std::ceil((double)((oy + X.h) / (double)C - X.gy0) / kExtTile);
+			X.tiles.assign((size_t)X.tilesX * X.tilesY, {});
+			for (int ty = 0; ty < X.tilesY; ++ty)
+				for (int tx = 0; tx < X.tilesX; ++tx) {
+					auto bits = extTileBits(S, X, m, stride, tx, ty);
+					if (!(bits[0] | bits[1] | bits[2] | bits[3])) continue;
+					X.tiles[(size_t)ty * X.tilesX + tx] = bits;
+					extTileCells(X, tx, ty, bits, newCells);
+					S.engine.addLayerCells(X.layer, newCells, extTileRect(S, X, tx, ty));
+					X.solidCells += (long)newCells.size();
+				}
+			X.read = true; X.cursor = 0;
+			X.note = "mask " + std::to_string(X.w) + "x" + std::to_string(X.h) + " from the extension";
+			if (S.extGuard == 1) { S.extGuard = 2; markGuard("ext", "ok"); }
+		} else {
+			// re-check: tiles in turn, within the time budget shared by all such objects
+			const int total = X.tilesX * X.tilesY;
+			for (int n = 0; n < total; ++n) {
+				if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() >= S.extRecheckMs) break;
+				const int t = X.cursor; X.cursor = (X.cursor + 1) % total;
+				const int tx = t % X.tilesX, ty = t / X.tilesX;
+				const auto bits = extTileBits(S, X, m, stride, tx, ty);
+				auto& old = X.tiles[(size_t)t];
+				if (bits == old) continue;
+				extTileCells(X, tx, ty, old, oldCells); extTileCells(X, tx, ty, bits, newCells);
+				const lumen::IRect r = extTileRect(S, X, tx, ty);
+				S.engine.removeLayerCells(X.layer, oldCells, r); S.engine.addLayerCells(X.layer, newCells, r);
+				X.solidCells += (long)newCells.size() - (long)oldCells.size();
+				old = bits;
+			}
+		}
+		++it;
+	}
+	S.lastExtMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
 // ------------------------------------------------------------------ light images (mask, projection)
 // A light image is read from Fusion's image bank (an Active's animation frame), shrunk to 128 x 128 and kept per image
 // number. Alpha channel or transparent colour, whichever the image has.
@@ -889,9 +1090,20 @@ static std::shared_ptr<const lumen::LightImage> lightImageFor(Extension& e, Lume
 // The frames of animation `anim`, direction `dir` of an Active (image numbers), from Fusion's animation tables
 // (object common data -> AnimHeader -> Animation -> AnimDirection). A missing direction takes the nearest one, as Fusion
 // does. False and a reason when the tables cannot be read.
-static bool animationFrames(RunObject* ro, int anim, int dir, std::vector<int>& ids, std::string& why) {
+static bool animationFramesRead(RunObject* ro, int anim, int dir, std::vector<int>& ids, std::string& why);
+static bool animationFrames(LumenState& S, RunObject* ro, int anim, int dir, std::vector<int>& ids, std::string& why) {
 	ids.clear();
 	if (!ro) { why = "no object"; return false; }
+	if (S.animGuard == 0) {
+		if (guardDisabled("anim")) S.animGuard = -1; else { S.animGuard = 1; markGuard("anim", "tried"); }
+	}
+	if (S.animGuard < 0) { why = "an earlier run stopped while reading animation tables"; return false; }
+	struct Ok { LumenState& S; bool* r; ~Ok() { if (*r && S.animGuard == 1) { S.animGuard = 2; markGuard("anim", "ok"); } } };
+	bool result = false; Ok okMark{ S, &result };
+	result = animationFramesRead(ro, anim, dir, ids, why);
+	return result;
+}
+static bool animationFramesRead(RunObject* ro, int anim, int dir, std::vector<int>& ids, std::string& why) {
 #if defined(_WIN32) && defined(FUSION_INTERNAL_ACCESS)
 	HeaderObject* h = ro->get_rHo();
 	if (!h || h->hoType != (short)OBJ::ACTIVE) { why = "not an Active object"; return false; }
@@ -1210,6 +1422,7 @@ REFLAG Extension::LumenHandle() {
 
 	S.engine.updateAttachments([this](long o, float& x, float& y) { return objPos(*this, o, x, y); });
 	updateLightImages(*this, S);
+	updateExtCasters(*this, S);
 	S.engine.updateCasters([this, &S](long o, lumen::CasterInfo& ci) { return objCaster(*this, S, o, ci); });
 	scanBackdrops(*this, S, v);
 
@@ -1591,18 +1804,41 @@ void Extension::RemoveObstacleRect(int p0, int p1, int p2, int p3) {
 		lx->lastError = "Remove shadow at custom rectangle: no rectangle with exactly that position and size";
 }
 void Extension::ClearAllObstacles() { lx->engine.clearAllObstacles(); }
-void Extension::RemoveAllShadowCasterObjects() { lx->engine.clearCasters(); }
+void Extension::RemoveAllShadowCasterObjects() {
+	for (auto& kv : lx->extCasters) extClear(*lx, kv.second);
+	lx->extCasters.clear();
+	lx->engine.clearCasters();
+}
 
 void Extension::SetAmbientColor(int p0, int p1, int p2) { lx->engine.setAmbientColor(rgbFrom(p0, p1, p2)); }
 void Extension::SetLightColor(int p0, int p1, int p2, int p3) {
 	if (!lx->engine.setColor(p0, rgbFrom(p1, p2, p3))) fail(*lx, "Color: no such light", p0);
 }
 
+// Another extension's object (a map, for example) casts shadows through its collision mask; anything else as before.
+static bool isOtherExtension(Extension& e, RunObject* ro) {
+	return ro && ro->get_rHo()->hoType >= kKpxBase && ro->get_rHo() != e.rdPtr->get_rHo();   // not Lumen itself
+}
 void Extension::AddShadowCasterObject(RunObject* p0, int p1) {
-	if (p0) lx->engine.addCaster(Runtime.FixedFromRunObjPtr(p0), lumenLayer(p1));
+	if (!p0) return;
+	const long fixed = Runtime.FixedFromRunObjPtr(p0);
+	if (isOtherExtension(*this, p0)) {
+		std::string why;
+		if (extensionMask(*this, *lx, p0, why)) {
+			auto& X = lx->extCasters[fixed];
+			if (X.layer != lumenLayer(p1)) { extClear(*lx, X); X.layer = lumenLayer(p1); }
+			return;
+		}
+		lx->lastError = "Extension mask not used (" + why + "): its rectangle casts the shadow";
+	}
+	lx->engine.addCaster(fixed, lumenLayer(p1));
 }
 void Extension::RemoveShadowCasterObject(RunObject* p0) {
-	if (p0) lx->engine.removeCaster(Runtime.FixedFromRunObjPtr(p0));
+	if (!p0) return;
+	const long fixed = Runtime.FixedFromRunObjPtr(p0);
+	auto it = lx->extCasters.find(fixed);
+	if (it != lx->extCasters.end()) { extClear(*lx, it->second); lx->extCasters.erase(it); }
+	lx->engine.removeCaster(fixed);
 }
 
 void Extension::SetQuality(int p0) { lx->engine.setDivisor(p0); resetTextures(*lx); lx->maskDirty = true; lx->forceRedraw = true; }
@@ -1655,7 +1891,10 @@ void Extension::RescanBackdrops() { lx->backdropReset = true; }
 // the second and later instances AFTER the rest of the event's actions, so a default changed around an object action only
 // reached the first instance.
 void Extension::SetObjectShadowLayer(RunObject* p0, int p1) {
-	if (p0) lx->engine.setCasterLayer(Runtime.FixedFromRunObjPtr(p0), lumenLayer(p1));
+	if (!p0) return;
+	auto it = lx->extCasters.find(Runtime.FixedFromRunObjPtr(p0));
+	if (it != lx->extCasters.end()) { if (it->second.layer != lumenLayer(p1)) { extClear(*lx, it->second); it->second.layer = lumenLayer(p1); } return; }
+	lx->engine.setCasterLayer(Runtime.FixedFromRunObjPtr(p0), lumenLayer(p1));
 }
 void Extension::SetLightShadowLayer(int p0, int p1) { if (!lx->engine.setLayer(p0, lumenLayer(p1))) fail(*lx, "Lumen layer: no such light", p0); }
 void Extension::SetDefaultLightColor(int p0, int p1, int p2) { lx->defaultColor = rgbFrom(p0, p1, p2); }
@@ -1673,7 +1912,7 @@ static void setImageAnimation(Extension& e, LumenState& S, int kind, int id, Run
 	std::vector<int> ids; std::string why;
 	auto& P = S.imagePlayers[{ id, kind }];
 	P = LumenState::ImagePlayer{};
-	if (!animationFrames(obj, anim, dir, ids, why)) {
+	if (!animationFrames(S, obj, anim, dir, ids, why)) {
 		// tables not readable: follow the object's own image instead (Fusion plays it), and say why
 		S.imageNote = "animation not read (" + why + "): following the object's image instead";
 		S.lastError = S.imageNote;
@@ -1819,6 +2058,8 @@ const TCHAR* Extension::DebugInfo() {
 	const lumen::Stats& st = S.engine.stats();
 	const LumenGfx* G = S.gfx;
 	std::string gpuText = (G && G->gpuNote == "not used" && !g_gpuHistory.empty()) ? g_gpuHistory : G ? G->gpuNote : "-";
+	std::string extText = S.extCasters.empty() ? std::string("none") : std::to_string(S.extCasters.size()) + " objects";
+	for (const auto& kv : S.extCasters) { extText += "; " + kv.second.note + ", solid cells " + std::to_string(kv.second.solidCells) + " on Lumen layer " + std::to_string(kv.second.layer); break; }
 #if defined(_WIN32) && defined(FUSION_INTERNAL_ACCESS)
 	if (G && G->gpu) {
 		char t[160];
@@ -1836,7 +2077,7 @@ const TCHAR* Extension::DebugInfo() {
 		"gpu: %s, direct: %s, color %s, last update %d uploads, write %.2f upload %.2f ms, "
 		"uploads %ld skipped %ld deferred %ld, frame skipping up to %d (skipped %ld, calculation %.2f ms on %d threads, upload cost %.1f ms), "
 		"backdrops %s (%s, %s): tiles %d queued %d, cells %ld, tests %ld, re-check %.3f ms per frame (%ld tiles checked, %ld changed, %.2f us per Fusion test), "
-		"light images: %s (%d playing, %d cached), files: crash fallback %s, log %s (%s), handles %ld draws %ld (last frame %d) frame surface changes %d, display %s (full redraws %ld%s, zone draws %ld, clip at full redraw %s, at zone draw %s, draw %.2f ms, frames [%s]), standard drawing %s (%s, %ld draws, last frame: %ld pixels redrawn by Fusion, %ld of them back to the scene, %d screen zones, %ld pixels), ambient-only scrolls %ld",
+		"extension masks: %s (%.3f ms per frame), light images: %s (%d playing, %d cached), files: crash fallback %s, log %s (%s), handles %ld draws %ld (last frame %d) frame surface changes %d, display %s (full redraws %ld%s, zone draws %ld, clip at full redraw %s, at zone draw %s, draw %.2f ms, frames [%s]), standard drawing %s (%s, %ld draws, last frame: %ld pixels redrawn by Fusion, %ld of them back to the scene, %d screen zones, %ld pixels), ambient-only scrolls %ld",
 		st.lightsTotal, st.lightsVisible, st.lightsRecomputed, st.raysCast, st.raysGpu, st.composes,
 		S.engine.mapWidth(), S.engine.mapHeight(), S.engine.settings().divisor,
 		S.winW, S.winH, S.lastRenderMs, S.lastMaskMs, methodName(S.strategy), S.strategyConfirmed ? " (confirmed)" : "",
@@ -1847,7 +2088,7 @@ const TCHAR* Extension::DebugInfo() {
 		S.lastUploads, S.encodeMs + S.writeMs, S.loadMs,
 		S.uploads, S.uploadsSkipped, S.uploadsDeferred, S.frameSkipMax, S.framesSkipped, S.lastCalcMs, S.engine.threads() + 1, S.avgFullMs,
 		S.backdropObstacles ? "on" : "off", S.backdropStatus.c_str(), S.bdMeaningNote.c_str(), S.scanner.tilesDone(), S.scanner.tilesQueued(),
-		S.scanner.cellsFound(), S.scanner.tests(), S.bdRecheckMs, S.scanner.tilesRechecked(), S.scanner.tilesChanged(), S.bdTestUs, S.imageNote.c_str(), (int)S.imagePlayers.size(), (int)S.imageCache.size(), g_crashMemory ? "on" : "off", g_logFiles ? "on" : "off", ("Lumen-*" + g_fileTag).c_str(), S.handles, S.draws, S.drawsLastFrame, S.frameSurfaceChanges,
+		S.scanner.cellsFound(), S.scanner.tests(), S.bdRecheckMs, S.scanner.tilesRechecked(), S.scanner.tilesChanged(), S.bdTestUs, extText.c_str(), S.lastExtMs, S.imageNote.c_str(), (int)S.imagePlayers.size(), (int)S.imageCache.size(), g_crashMemory ? "on" : "off", g_logFiles ? "on" : "off", ("Lumen-*" + g_fileTag).c_str(), S.handles, S.draws, S.drawsLastFrame, S.frameSurfaceChanges,
 		S.softwareDisplay ? "standard" : "direct3d", S.redisplays, S.alwaysRedisplay ? ", every frame" : ", only on changes", S.zoneDraws, S.clipFull.c_str(), S.clipZone.c_str(), S.drawMs, S.frameTrace.c_str(),
 		!S.softDrawing ? "fusion" : S.softActive ? "lumen (experimental)" : "fusion", G ? G->softNote.c_str() : "-", S.softDraws, G ? G->soft.changedPixels() : 0L, G ? G->soft.restoredPixels() : 0L, S.softZones, S.softZonePixels, S.uniformMoves);
 	// What Lumen costs the machine (last full second), first, after any warning.

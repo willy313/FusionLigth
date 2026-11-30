@@ -38,6 +38,8 @@ struct HeaderObject {
 };
 struct RunObject { HeaderObject ho; int fixed = 0; rCom roc; bool hasRoc = false;
 	std::map<std::pair<int, int>, std::vector<int>> anims;   // (animation, direction) -> image numbers: what Fusion's animation tables hold
+	std::vector<std::uint32_t> extMask;   // an extension object's collision mask (sMask header + rows), as its GetRunObjectCollisionMask returns it
+	bool extMaskMissing = false;          // the extension has no mask function
  HeaderObject* get_rHo() { return &ho; } rCom* get_roc() { return hasRoc ? &roc : nullptr; } };
 struct RunObjectMultiPlatPtr { RunObject* ro; RunObject* operator->() { return ro; } };   // real one is used as rdPtr->get_rHo()
 struct FrameHdr { int Width = 2000, Height = 1500; unsigned Flags = 0; };

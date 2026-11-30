@@ -1,5 +1,6 @@
 #include "Common.hpp"
 #include "LumenGfx.hpp"
+#include "lumen_mask.hpp"
 #include <cmath>
 #include <map>
 #include <vector>
@@ -719,6 +720,70 @@ int main() {
 		x.SetLightMaskAnimation(1, &holder, 0, 0, 10, 1, 0); x.DeleteLight(1); x.LumenHandle();
 		CHECK(x.lx->imagePlayers.empty());                                            // players of deleted lights go
 		CHECK(std::wcsstr(x.DebugInfo(), L"light images: ") != nullptr);
+	}
+	// ---- another extension's object casts shadows through its collision mask (like a Tiled map), patched as it changes
+	{
+		Frame fr; RunHeader r; r.rhFrame = &fr; EDITDATA edx; RunObject so;
+		Extension x(&r, &so, &edx);
+		x.lx->maskLayout = lumen::MASK_LSB; x.lx->maskInvert = false; x.lx->maskCalibrated = true;
+		// a 400 x 300 map at (100, 100): solid where the rectangle (300..320, 150..250) is, one bit per pixel, low bit first
+		const int MW = 400, MH = 300, WB = (MW + 7) / 8;
+		RunObject map = makeObj(0x30001, 100, 100, MW, MH, 0, 0); map.ho.hoType = 40;
+		auto setMask = [&](int x0, int y0, int x1, int y1) {
+			map.extMask.assign((sizeof(sMask) + (size_t)WB * MH) / 4 + 2, 0);
+			sMask* m = reinterpret_cast<sMask*>(map.extMask.data());
+			m->mkWidth = MW; m->mkHeight = MH; m->mkWidthBytes = WB;
+			std::uint8_t* bits = reinterpret_cast<std::uint8_t*>(m) + sizeof(sMask);
+			for (int y = y0 - 100; y < y1 - 100; ++y) for (int xx = x0 - 100; xx < x1 - 100; ++xx) bits[(size_t)y * WB + (xx >> 3)] |= (std::uint8_t)(1u << (xx & 7));
+		};
+		setMask(300, 150, 320, 250);
+		x.Runtime.objects[map.fixed] = &map;
+		x.CreateLight(1, 200, 200, 250, 100, 0);
+		x.AddShadowCasterObject(&map, 0);                                // the same action as for an Active
+		x.LumenHandle();
+		const auto& g = x.lx->engine.grid();
+		CHECK(g.solid(0, 310 / CELL, 200 / CELL) && !g.solid(0, 290 / CELL, 200 / CELL) && !g.solid(0, 330 / CELL, 200 / CELL));
+		CHECK(x.lx->engine.darknessAtWorld(380, 200) == 255 && x.lx->engine.darknessAtWorld(280, 200) < 255);   // shadow behind it
+		CHECK(std::wcsstr(x.DebugInfo(), L"from the extension") != nullptr);
+		setMask(300, 150, 320, 250); { sMask* m = reinterpret_cast<sMask*>(map.extMask.data()); std::uint8_t* bits = reinterpret_cast<std::uint8_t*>(m) + sizeof(sMask);
+			for (int y = 0; y < MH; ++y) for (int xx = 0; xx < MW; ++xx) bits[(size_t)y * WB + (xx >> 3)] &= (std::uint8_t)~(1u << (xx & 7));
+			for (int y = 50; y < 150; ++y) for (int xx = 140; xx < 160; ++xx) bits[(size_t)y * WB + (xx >> 3)] |= (std::uint8_t)(1u << (xx & 7)); }   // the wall moved to x 240..260
+		for (int i = 0; i < 400 && g.solid(0, 310 / CELL, 200 / CELL); ++i) x.LumenHandle();   // the re-check finds it
+		CHECK(!g.solid(0, 310 / CELL, 200 / CELL) && g.solid(0, 250 / CELL, 200 / CELL));
+		map.ho.x = 150; x.LumenHandle();                                // the object moves: read again at its new place
+		CHECK(g.solid(0, 300 / CELL, 200 / CELL) && !g.solid(0, 250 / CELL, 200 / CELL));
+		x.SetObjectShadowLayer(&map, 2); x.LumenHandle();
+		CHECK(!g.solid(0, 300 / CELL, 200 / CELL) && g.solid(2, 300 / CELL, 200 / CELL));
+		x.RemoveShadowCasterObject(&map); x.LumenHandle();
+		CHECK(!g.solid(2, 300 / CELL, 200 / CELL) && x.lx->extCasters.empty());
+		// no mask from the extension: its rectangle casts the shadow, and LastError says why
+		RunObject other = makeObj(0x30002, 500, 500, 40, 40, 0, 0); other.ho.hoType = 41; other.extMaskMissing = true;
+		x.Runtime.objects[other.fixed] = &other;
+		x.AddShadowCasterObject(&other, 0); x.LumenHandle();
+		CHECK(std::wcsstr(x.LastError(), L"has no collision mask") != nullptr && g.solid(0, 520 / CELL, 520 / CELL));
+		x.AddShadowCasterObject(&map, 0); x.LumenHandle(); CHECK(g.solid(0, 300 / CELL, 200 / CELL));
+		x.Runtime.objects.erase(map.fixed); x.LumenHandle();             // the object is destroyed: its cells go
+		CHECK(!g.solid(0, 300 / CELL, 200 / CELL) && x.lx->extCasters.empty());
+	}
+	{   // crash guard: a run that stopped while reading an extension mask -> the next one uses the rectangle and says why
+		const std::string dirG = makeDir("lumen_extguard"); setenv("TMPDIR", dirG.c_str(), 1);
+		Frame fr; RunHeader r; r.rhFrame = &fr; EDITDATA edg; RunObject so;
+		RunObject map = makeObj(0x30003, 100, 100, 8, 8, 0, 0); map.ho.hoType = 40; map.extMask.assign(64, 0);
+		{ sMask* m = reinterpret_cast<sMask*>(map.extMask.data()); m->mkWidth = 8; m->mkHeight = 8; m->mkWidthBytes = 1; }
+		{
+			Extension a(&r, &so, &edg); a.Runtime.objects[map.fixed] = &map;
+			a.AddShadowCasterObject(&map, 0); a.LumenHandle();
+			const std::string st = slurp(dirG + "/Lumen-method.txt");
+			CHECK(st.find("ext tried\n") != std::string::npos && st.find("ext ok\n") != std::string::npos);
+		}
+		{ std::ofstream f(dirG + "/Lumen-method.txt", std::ios::app); f << "ext tried\n"; }   // as if the next run died in there
+		std::string st = slurp(dirG + "/Lumen-method.txt");
+		const std::string hdr = st.substr(0, st.find('\n') + 1);
+		{ std::ofstream f(dirG + "/Lumen-method.txt", std::ios::trunc); f << hdr << "ext tried\n"; }
+		Extension b(&r, &so, &edg); b.Runtime.objects[map.fixed] = &map;
+		b.AddShadowCasterObject(&map, 0);
+		CHECK(std::wcsstr(b.LastError(), L"an earlier run stopped while reading an extension mask") != nullptr && b.lx->extCasters.empty());
+		setenv("TMPDIR", dir1.c_str(), 1);
 	}
 	// ---- hardware report and warnings
 	{
