@@ -673,6 +673,8 @@ static void test_gpu_rays() {
 	cpu.render(V); gpu.render(V);
 	GpuFrame fc, fg; cpu.gpuFrame(fc); gpu.gpuFrame(fg);
 	CHECK(fg.raysOnGpu && !fc.raysOnGpu && gpu.stats().raysCast == 0 && gpu.stats().raysGpu > 0);
+	CHECK(!gpu.colorInUse());
+	{ Light t = *gpu.find(2); t.color = 0xFF2000; gpu.setLight(t); gpu.render(V); CHECK(gpu.colorInUse()); t.color = 0xFFFFFF; gpu.setLight(t); gpu.render(V); }
 	CHECK(fg.maskX == 0 && fg.maskY == 0 && fg.maskW == 1000 / 8 && fg.maskH == 1000 / 8 && fg.maskFull);   // the whole frame
 	CHECK(fg.lights.size() == fc.lights.size() && fg.lights.size() == 4);
 	if (fg.lights.size() != 4 || fc.lights.size() != 4) return;

@@ -747,7 +747,13 @@ bool Engine::render(const View& v) {
 	if (moved_) { dirty_ = true; moved_ = false; }
 	if (!dirty_) return false;
 	uniform_ = visible.empty();
-	if (gpuMode_) { out_.clear(); dirty_ = false; ++stats_.composes; return true; }
+	if (gpuMode_) {
+		// the shader draws the colour; noted here too, for DebugInfo ("color on")
+		bool tint = false;
+		if (tintEnabled_) for (const Light* L : visible) if ((L->color & 0xFFFFFF) != 0xFFFFFF) { tint = true; break; }
+		colorUsed_ = tint || ambientColor_ != 0;
+		out_.clear(); dirty_ = false; ++stats_.composes; return true;
+	}
 
 	// Colour. The overlay can only blend a colour over the scene: result = scene * (1 - a) + C * a. Darkness uses the ambient
 	// colour. A coloured light tints what it lights: on top of the darkness it adds coverage s in the light's colour, where s

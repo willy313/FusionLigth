@@ -322,7 +322,7 @@ private:
 		release(maskSrv_); release(maskTex_);
 		D3D11_TEXTURE2D_DESC td = {};
 		td.Width = (UINT)w; td.Height = (UINT)h; td.MipLevels = 1; td.ArraySize = 1;
-		td.Format = DXGI_FORMAT_R8_UINT; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+		td.Format = DXGI_FORMAT_R16_UINT; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 		if (FAILED(dev_->CreateTexture2D(&td, nullptr, &maskTex_)) || FAILED(dev_->CreateShaderResourceView(maskTex_, nullptr, &maskSrv_))) {
 			err = "obstacle texture not created"; return false;
 		}

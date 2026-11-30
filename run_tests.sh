@@ -22,5 +22,6 @@ $CXX -std=c++17 -O2 -Wall -Wextra -pthread -o /tmp/lumen_core_tests tests/test_c
 echo "extension mock test"
 $CXX -std=c++17 -O1 -Wall -Wextra -pthread -Wno-unused-parameter -DFUSION_INTERNAL_ACCESS -DLUMEN_MOCK_DIRECT $INC -o /tmp/lumen_ext_tests tests/test_ext.cpp extension/LumenExt.cpp core/lumen.cpp
 /tmp/lumen_ext_tests
+python3 ci/check_gpu_interface.py
 python3 ci/test_assemble.py | tail -1
 rm -rf "$GEN"

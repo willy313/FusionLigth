@@ -1,0 +1,27 @@
+"""Checks that the CPU side and the Direct3D 11 side of the GPU method agree on formats. The Windows-only renderer is not
+compiled by the Linux tests, so a mismatch there would only show as a wrong picture in Fusion (it did: the obstacle map
+was sent as 16 bits per cell into an 8-bit texture, so shapes came out stretched and backdrops cast no shadows)."""
+import os, re, sys
+
+root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+rd = lambda p: open(os.path.join(root, p), encoding="utf-8").read()
+hpp, d3d, hlsl = rd("core/lumen_gpu.hpp"), rd("extension/lumen_gpu_d3d11.cpp"), rd("shaders/lumen_gpu.hlsl")
+errs = []
+def need(c, m):
+    if not c: errs.append(m)
+
+mask_type = re.search(r"const std::(uint\d+)_t\* mask = nullptr;", hpp)
+need(mask_type, "GpuFrame::mask type not found")
+if mask_type:
+    bits = int(mask_type.group(1)[4:])
+    body = d3d[d3d.find("bool ensureMask("):]
+    body = body[:body.find("maskFilled_ = false")]
+    need("DXGI_FORMAT_R%d_UINT" % bits in body, "obstacle map is %d bits per cell, but its texture (ensureMask) is not DXGI_FORMAT_R%d_UINT" % (bits, bits))
+    need("(UINT)(f.maskW * %d)" % (bits // 8) in d3d, "obstacle map uploads must use a row pitch of maskW * %d bytes" % (bits // 8))
+need("Texture2D<uint> gMaskTex" in hlsl, "shader obstacle map declaration")
+need("DXGI_FORMAT_R32_FLOAT" in d3d and "Texture2D<float> gHits" in hlsl, "ray texture format (R32_FLOAT)")
+need(re.search(r"c\.rays = \(float\)\(\(L\.hits \|\| f\.raysOnGpu\)", d3d), "lights must keep their ray count when the card casts the rays")
+need("0x8000u" in hpp and "1u << (std::min)(14" in hpp, "layer bits: 15 Lumen layers + backdrops in 16 bits")
+if errs:
+    print("gpu interface FAILED:"); [print(" -", e) for e in errs]; sys.exit(1)
+print("gpu interface ok")
