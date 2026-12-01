@@ -1011,6 +1011,23 @@ static void test_area_light() {
 			e.advanceTime(0.5); show(0, 0);
 		}
 	}
+	{   // a light inside a wall while the grid scrolls keeps its area on that area's own grid (it once read it with the new
+		// grid's width: striped light, and a crash past the end); coming out into another room fades as entering it
+		Engine e(3000, 400, S(2));
+		e.addObstacle(0, { 0, 0, 3000, 40 }); e.addObstacle(0, { 0, 360, 3000, 400 });
+		e.addObstacle(0, { 1000, 0, 1200, 400 });                 // a thick wall: room A (left), room B (right)
+		e.setGpuMode(true);
+		auto at = [&](float x) { Light L = mk(1, x, 200, 40); L.edge = 0; e.setLight(L); e.setArea(1, 0.5f); e.setAreaFill(1, 0.5f, true); };
+		View v{ 0, 0, 800, 400 };
+		auto show = [&](float wx, float wy) { e.render(v); GpuFrame f; e.gpuFrame(f); float c[3]; return gpuRegionValue(f, wx, wy, c); };
+		at(500); show(0, 0); e.advanceTime(1); CHECK(show(300, 200) > 0.45f);
+		at(1100);                                                   // inside the wall
+		for (int k = 0; k <= 12; ++k) { v.camX = 500 + k * 40; e.advanceTime(1.0 / 60); show(0, 0); }   // the grid moves on
+		CHECK(show(900, 200) > 0.45f && show(1300, 200) == 0);    // room A as it was: no stripes
+		at(1400); show(0, 0); e.advanceTime(0.25);                 // out into room B
+		const float in = show(1500, 200), out = show(900, 200);
+		CHECK(in > 0.15f && in < 0.35f && out > 0.15f && out < 0.35f);
+	}
 	{   // casts shadows 0: only the even fill shows (the light itself is not drawn); 1: the fill plus the light
 		auto run = [](bool shadows, float wx, float wy) {
 			Engine e(400, 400, S(2));

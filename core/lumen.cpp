@@ -632,8 +632,9 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 					R.fadeStart = time_; R.fadeDur = L->areaFade; full = true;
 				}
 				R.cur = std::move(fill); changed = true;
-			}
-			R.gx0 = f.arX; R.gy0 = f.arY; R.w = W; R.h = H; R.cell = cell; R.wallsVer = wallsVersion_; R.layer = layer;
+				R.gx0 = f.arX; R.gy0 = f.arY; R.w = W; R.h = H; R.cell = cell;   // (the grid of cur: only with it)
+			} else if (!none) { R.gx0 = f.arX; R.gy0 = f.arY; R.w = W; R.h = H; R.cell = cell; }   // the same fill (none: cur kept on its own grid)
+			R.wallsVer = wallsVersion_; R.layer = layer;
 		}
 		R.seedX = sx; R.seedY = sy;
 		keep[g.id] = std::move(R);
