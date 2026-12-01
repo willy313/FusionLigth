@@ -873,6 +873,8 @@ static void test_global_illumination() {
 		t.setEdge(1, 4); t0.setEdge(1, 4); t.render(V); t0.render(V);   // a shallower depth into walls: bounced light follows it
 		GpuFrame f2, g2; t.gpuFrame(f2); t0.gpuFrame(g2); gpuReferenceGi(f2, gi);
 		CHECK(f2.giDepth == 4 && cov(f2, gi, 300, 290) == cov(g2, none, 300, 290));   // 10 px is deeper than 4
+		t.setGiDepth(12); t.render(V); { GpuFrame f3; t.gpuFrame(f3); CHECK(f3.giDepth == 12); }   // its own depth instead of the lights'
+		t.setGiDepth(-1); t.render(V);
 		CHECK(cov(f2, gi, 300, 302) < cov(g2, none, 300, 302));   // 2 px inside the wall (cells of 8 px end at 304): lit
 	}
 	// walls stop the spreading even where they are thinner than a grid cell

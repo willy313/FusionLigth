@@ -179,6 +179,8 @@ public:
 	void setGlobalIllumination(float strength, float reach);
 	float giStrength() const { return giStrength_; }
 	float giReach() const { return giReach_; }
+	void setGiDepth(float px) { px = px < 0 ? -1.0f : std::min(64.0f, px); if (px != giDepth_) { giDepth_ = px; dirty_ = true; } }   // -1 = as deep as the lights
+	float giDepth() const { return giDepth_; }
 	bool colorInUse() const { return colorUsed_; }   // the last composed lightmap has colour (needs an RGBA texture)
 	void setDivisor(int d);                    // runtime quality change; drops all cached light buffers
 	void setAlign(int a);                      // see Settings::align
@@ -284,7 +286,7 @@ private:
 	uint32_t ambientColor_ = 0;
 	bool colorUsed_ = false;
 	bool tintEnabled_ = true;
-	float giStrength_ = 0, giReach_ = 160;
+	float giStrength_ = 0, giReach_ = 160, giDepth_ = -1;
 	int backdropTarget_ = -1;
 	bool dirty_ = true;
 	bool moved_ = false;       // the lightmap's window moved (scrolling); recomposed unless the picture is uniform

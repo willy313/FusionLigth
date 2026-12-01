@@ -179,11 +179,11 @@ In the order of the action menu.
   - Object: Object (it casts shadows from now on)
   - Integer: Lumen layer (lights and objects on the same Lumen layer interact: the objects cast shadows from those lights)
 
-### Effects
-- *Global effects*
-- **Set global illumination**: Set global illumination to <Strength in %: brightness of the bounced light compared with the light hitting the walls> %, reach <Reach in pixels: how far the bounced light travels> px
+### Global light effects
+- **Set global illumination**: Set global illumination to <Strength in %: brightness of the bounced light compared with the light hitting the walls> %, reach <Reach in pixels: how far the bounced light travels> px, depth into walls <Depth into walls in pixels: how deep the bounced light goes into walls>
   - Float: Strength in %: brightness of the bounced light compared with the light hitting the walls (0 = off, 100 = as bright)
   - Float: Reach in pixels: how far the bounced light travels (16 to 2048, 160 = default)
+  - Float: Depth into walls in pixels: how deep the bounced light goes into walls (-1 = as deep as the lights)
 
 ### Performance
 - **Set lightmap pixel size**: Set lightmap pixel size to <Lightmap pixel size: screen pixels per lighting pixel>
@@ -268,6 +268,7 @@ In the order of the action menu.
 - **Haze**: `LightHaze(Light ID)` returns Float
 - **Global illumination**: `GlobalIllumination()` returns Float
 - **Global illumination reach**: `GlobalIlluminationReach()` returns Float
+- **Global illumination depth into walls**: `GlobalIlluminationDepth()` returns Float
 
 ## Editor properties
 

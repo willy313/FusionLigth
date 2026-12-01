@@ -165,9 +165,10 @@ ACTIONS = [
      [(I, "Light ID"), (F, "Soft shadow: the light's size in pixels (0 = hard, up to 255); softer further from the wall. Direct3D 11 only")], "Lights"),
  Act("SetLightHaze", "Haze", "Set haze of light %0 to %1",
      [(I, "Light ID"), (F, "Haze (0 to 100): a veil of the light's colour over what it lights, like light in dusty or foggy air; shadows stay clear. Direct3D 11 only")], "Lights"),
- Act("SetGlobalIllumination", "Set global illumination", "Set global illumination to %0 %, reach %1 px",
+ Act("SetGlobalIllumination", "Set global illumination", "Set global illumination to %0 %, reach %1 px, depth into walls %2",
      [(F, "Strength in %: brightness of the bounced light compared with the light hitting the walls (0 = off, 100 = as bright)"),
-      (F, "Reach in pixels: how far the bounced light travels (16 to 2048, 160 = default)")], "Effects"),
+      (F, "Reach in pixels: how far the bounced light travels (16 to 2048, 160 = default)"),
+      (F, "Depth into walls in pixels: how deep the bounced light goes into walls (-1 = as deep as the lights)")], "Effects"),
  Act("DebugSceneCheck", "Debug: scene colour check", "Debug: scene colour check %0",
      [(I, "On (1) or off (0): once a second DebugInfo shows what Fusion's screen holds when Lumen draws (size, colours at 5 points)")], "Light debug"),
 ]
@@ -219,7 +220,7 @@ ACTION_MENU = [
    ("Remove shadow casting objects", ["RemoveShadowCasterObject", "RemoveObstacleRect", "---", "RemoveAllShadowCasterObjects", "ClearObstacles"]),
    ("Shadow settings", ["SetShadowShape", "SetObjectShadowLayer"]),
  ]),
- ("Effects", ["(Global effects)", "SetGlobalIllumination"]),
+ ("Global light effects", ["SetGlobalIllumination"]),
  ("Performance", ["SetQuality", "SetMaxRays", "SetShadowPrecision", "SetColoredLights", "SetFrameSkipping", "SetMaxTextureUpdates", "---", "CreateCrashReport", "CreateLogFile"]),
  ("Light debug", ["SetRenderOptions", "ShowBlendTest", "DebugShadowMask", "DebugShadowSource", "DebugBackdropMeaning", "DebugGpuPremultiply", "DebugGpuRays", "DebugStandardDrawing", "DebugSceneCheck", "---", "DebugCrashNow"]),
  "---",
@@ -263,6 +264,7 @@ EXPRESSIONS = [
  Exp("LightHaze", "Haze", "LightHaze(", F, [(I, "Light ID")], "Lights"),
  Exp("GlobalIllumination", "Global illumination", "GlobalIllumination(", F, [], "Effects"),
  Exp("GlobalIlluminationReach", "Global illumination reach", "GlobalIlluminationReach(", F, [], "Effects"),
+ Exp("GlobalIlluminationDepth", "Global illumination depth into walls", "GlobalIlluminationDepth(", F, [], "Effects"),
 ]
 
 # The expression menu, laid out like the action menu ("---" separators, "(Heading)" greyed lines, (name, [...]) submenus).
@@ -287,7 +289,7 @@ EXPRESSION_MENU = [
      "LightLumenLayer", "LightEnabled",
    ]),
  ]),
- ("Effects", ["GlobalIllumination", "GlobalIlluminationReach"]),
+ ("Global light effects", ["GlobalIllumination", "GlobalIlluminationReach", "GlobalIlluminationDepth"]),
  ("Performance", ["RenderMethod", "MemoryUsage"]),
  ("Light debug", ["DebugInfo", "LastError"]),
 ]

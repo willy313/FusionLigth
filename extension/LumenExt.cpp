@@ -2293,7 +2293,8 @@ void Extension::DebugCrashNow() {
 	volatile int* p = nullptr;
 	*p = 0x4C554D4E;                             // a deliberate access violation (tests Create crash report)
 }
-void Extension::SetGlobalIllumination(float p0, float p1) { lx->engine.setGlobalIllumination(p0 / 100.0f, p1 > 0 ? p1 : 160.0f); }
+void Extension::SetGlobalIllumination(float p0, float p1, float p2) { lx->engine.setGlobalIllumination(p0 / 100.0f, p1 > 0 ? p1 : 160.0f); lx->engine.setGiDepth(p2); }
+float Extension::GlobalIlluminationDepth() { return lx->engine.giDepth(); }
 float Extension::GlobalIllumination() { return lx->engine.giStrength() * 100.0f; }
 float Extension::GlobalIlluminationReach() { return lx->engine.giReach(); }
 void Extension::SetLightSoftShadow(int p0, float p1) { if (!lx->engine.setShadowSoftness(p0, p1)) fail(*lx, "Soft shadow: no such light", p0); }
@@ -2418,7 +2419,7 @@ const TCHAR* Extension::DebugInfo() {
 	int effSoft = 0, effHaze = 0;
 	S.engine.forEachEnabledLight([&](const lumen::Light& L) { effSoft += L.shadowSoftness > 0; effHaze += L.haze > 0; });
 	char giText[64] = "off";
-	if (S.engine.giStrength() > 0) std::snprintf(giText, sizeof giText, "%.0f%%, reach %.0f px", S.engine.giStrength() * 100.0f, S.engine.giReach());
+	if (S.engine.giStrength() > 0) std::snprintf(giText, sizeof giText, "%.0f%%, reach %.0f px, depth %.0f", S.engine.giStrength() * 100.0f, S.engine.giReach(), S.engine.giDepth());
 	const lumen::Stats& st = S.engine.stats();
 	const LumenGfx* G = S.gfx;
 	std::string gpuText = (G && G->gpuNote == "not used" && !g_gpuHistory.empty()) ? g_gpuHistory : G ? G->gpuNote : "-";

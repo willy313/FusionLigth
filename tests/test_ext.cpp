@@ -650,7 +650,7 @@ int main() {
 		x.CreateLight(1, 200, 220, 100, 100, 0);
 		for (int i = 0; i < 60; ++i) x.LumenHandle();
 		CHECK(!x.lx->engine.grid().solid(Bd, 710 / CELL, 220 / CELL));     // beyond the light's radius: not read
-		x.SetGlobalIllumination(40, 600);
+		x.SetGlobalIllumination(40, 600, -1);
 		for (int i = 0; i < 400 && !x.lx->engine.grid().solid(Bd, 710 / CELL, 220 / CELL); ++i) x.LumenHandle();
 		CHECK(x.lx->engine.grid().solid(Bd, 710 / CELL, 220 / CELL));      // within radius + reach: read
 		g_backdrops = savedBd; g_maskL = sl; g_maskT = st; g_maskR = sr; g_maskB = sb; g_colMaskFree = sf;
@@ -1017,9 +1017,11 @@ int main() {
 		x.SetLightSoftShadow(12345, 3); CHECK(std::wcsstr(x.LastError(), L"Soft shadow: no such light") != nullptr);
 		// global illumination: 0 to 100 and a reach, read back by the expressions
 		CHECK(x.GlobalIllumination() == 0 && std::wcsstr(x.DebugInfo(), L"global illumination off") != nullptr);
-		x.SetGlobalIllumination(40, 240);
-		CHECK(std::fabs(x.GlobalIllumination() - 40) < 1e-3f && x.GlobalIlluminationReach() == 240 && std::wcsstr(x.DebugInfo(), L"global illumination 40%, reach 240 px") != nullptr);
-		x.SetGlobalIllumination(0, 240);
+		x.SetGlobalIllumination(40, 240, -1);
+		CHECK(std::fabs(x.GlobalIllumination() - 40) < 1e-3f && x.GlobalIlluminationReach() == 240 && x.GlobalIlluminationDepth() == -1 && std::wcsstr(x.DebugInfo(), L"global illumination 40%, reach 240 px, depth -1") != nullptr);
+		x.SetGlobalIllumination(40, 240, 6); CHECK(x.GlobalIlluminationDepth() == 6);
+		x.SetGlobalIllumination(40, 240, -7); CHECK(x.GlobalIlluminationDepth() == -1);
+		x.SetGlobalIllumination(0, 240, -1);
 		x.DeleteLight(77);
 		setenv("TMPDIR", dir1.c_str(), 1);
 	}
