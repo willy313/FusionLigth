@@ -203,7 +203,10 @@ bool Engine::sameShape(const Light& a, const Light& b) {
 	return a.x == b.x && a.y == b.y && a.radius == b.radius && a.brightness == b.brightness &&
 		a.falloff == b.falloff && a.layer == b.layer && a.enabled == b.enabled && a.color == b.color && a.edge == b.edge &&
 		a.shape == b.shape && a.sx == b.sx && a.sy == b.sy && a.rotation == b.rotation && a.softness == b.softness &&
-		a.mask == b.mask && a.proj == b.proj;
+		a.mask == b.mask && a.proj == b.proj &&
+		// the effects: a change has to be drawn too (it was not: an area light showed only once the light moved)
+		a.shadowSoftness == b.shadowSoftness && a.haze == b.haze && a.area == b.area && a.areaFade == b.areaFade &&
+		a.areaShadows == b.areaShadows && a.spill == b.spill;
 }
 
 bool Engine::setLight(const Light& l) {
@@ -567,11 +570,9 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 		f.arRegion = regionCache_; f.arRegionVersion = arRegionVersion_;      // nothing changed: the same fill
 		return;
 	}
-	// compose: per cell rgb = the fills (colour x strength, faded), a = 0 wall (any layer), 1 open, or 2 + the index of the
-	// light whose fill is strongest there when that fill is shaded by its shadows
+	// compose: per cell rgb = the fills (colour x strength, faded), a = 0 wall (any layer), 1 open
 	const std::vector<std::uint8_t>& any = solidFor(-2);
 	auto out = std::make_shared<std::vector<float>>((size_t)W * H * 4, 0.0f);
-	std::vector<float> best((size_t)W * H, 0.0f);
 	for (size_t i = 0; i < any.size(); ++i) (*out)[i * 4 + 3] = any[i] ? 0.0f : 1.0f;
 	for (size_t li = 0; li < f.lights.size(); ++li) {
 		const GpuLight& g = f.lights[li];
@@ -595,7 +596,6 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 				const size_t i = (size_t)y * W + x;
 				float* o = &(*out)[i * 4];
 				o[0] = std::min(1.0f, o[0] + cr * w); o[1] = std::min(1.0f, o[1] + cg * w); o[2] = std::min(1.0f, o[2] + cb * w);
-				if (o[3] > 0 && k * w > best[i]) { best[i] = k * w; o[3] = g.areaShadows && li < 254 ? (float)(li + 2) : 1.0f; }
 			}
 	}
 	regionCache_ = out; regionParams_ = params;

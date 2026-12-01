@@ -244,8 +244,9 @@ Lights > Update light > Light effect > Area light (DX11): strength 0 to 100 perc
 a fade time in seconds and "casts shadows" (1/0). The light also fills the whole enclosed space it is in, however far:
 every open part of the screen (plus 256 px round it) connected to the light, evenly, like a game where only the room
 the player is in is lit. Walls of the light's own Lumen layer and backdrops (when they block it) stop it; outside the
-frame counts as wall. With "casts shadows" 1 the fill is shaded by the light's own shadows (a pillar in the room leaves a
-shadow; walls further than the light's radius do not shadow). When the lit space changes a lot (a door opens, another
+frame counts as wall. "Casts shadows" 1: the light itself keeps its shape and shadows on top of the fill. 0: inside the
+enclosed space the light casts no shadows of its own (its glow reaches round pillars and objects there); walls still
+keep their depth into walls, and other rooms stay dark. When the lit space changes a lot (a door opens, another
 room entered) old and new cross-fade over the fade time (0 = at once); small changes (a shadow caster moving inside the
 room) apply at once. With an area light on, backdrops are read over the whole fill area, not only the lights' reach.
 Found with a flood fill on the processor, done again only when walls change or the light moves to a cell outside the

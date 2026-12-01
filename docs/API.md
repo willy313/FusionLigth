@@ -110,7 +110,7 @@ In the order of the action menu.
   - Integer: Light ID
   - Float: Area light in percent of the light's brightness (0 = off): fills the whole enclosed space the light is in
   - Float: Fade in seconds when the lit space changes, e.g. a door opens (0 = at once)
-  - Integer: Casts shadows (1 = the fill is shaded by the light's shadows, 0 = it lights the whole space evenly)
+  - Integer: Casts shadows (1 = the light keeps its own shadows, 0 = none inside the enclosed space: its glow reaches round everything there)
 - **Light spill (DX11)**: Set light spill of light <Light ID> to <Light spill in percent of the light's brightness> percent
   - Integer: Light ID
   - Float: Light spill in percent of the light's brightness (0 = off): fills the open space within the light's radius, round corners too

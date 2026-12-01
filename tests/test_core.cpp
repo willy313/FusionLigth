@@ -891,14 +891,27 @@ static void test_area_light() {
 		GpuFrame f7; e.gpuFrame(f7);
 		const int i = (int)((150 - f7.originX) / f7.pixel), j = (int)((40 - f7.originY) / f7.pixel);
 		CHECK((int)(gpuReferencePixel(f7, i, j) >> 24) < 160);
-		// casting shadows: the same spot behind that wall (in the light's shadow) stays dark; in its light it is filled
-		e.setAreaFill(1, 0, true); e.render(V);
-		GpuFrame f8; e.gpuFrame(f8);
-		CHECK((int)(gpuReferencePixel(f8, i, j) >> 24) > 230);
-		{ const int i2 = (int)((60 - f8.originX) / f8.pixel), j2 = (int)((300 - f8.originY) / f8.pixel); CHECK((int)(gpuReferencePixel(f8, i2, j2) >> 24) < 160); }
 		// nothing changed: the same fill, not made again
+		e.advanceTime(1); e.render(V); GpuFrame f8; e.gpuFrame(f8);   // (after any fade has finished)
 		GpuFrame f9; e.render(V); e.gpuFrame(f9);
 		CHECK(f9.arRegion == f8.arRegion && f9.arRegionVersion == f8.arRegionVersion);
+		// setting the effect is drawn at once (the light does not have to move)
+		e.setArea(1, 0.2f); CHECK(e.render(V));
+	}
+	{   // casts shadows 0: inside its fill the light casts no shadows of its own (it lights behind the pillar), and
+		// still none into a closed room next door
+		auto run = [](bool shadows, float wx, float wy) {
+			Engine e(400, 400, S(2));
+			e.addObstacle(0, { 200, 0, 216, 400 });                // a wall: the room is 0..200
+			e.addObstacle(0, { 120, 180, 140, 220 });              // a pillar
+			Light L = mk(1, 60, 200, 300); L.edge = 0; L.falloff = 0.5f; e.setLight(L);
+			e.setArea(1, 0.2f); e.setAreaFill(1, 0, shadows); e.setGpuMode(true); e.render(V);
+			GpuFrame f; e.gpuFrame(f);
+			return (int)(gpuReferencePixel(f, (int)((wx - f.originX) / f.pixel), (int)((wy - f.originY) / f.pixel)) >> 24);
+		};
+		CHECK(run(false, 170, 200) < run(true, 170, 200) - 30);       // behind the pillar: lit by the light itself
+		CHECK(run(false, 60, 120) == run(true, 60, 120));             // in its light anyway: the same
+		CHECK(run(false, 300, 200) == 255 && run(true, 300, 200) == 255);   // the room next door: dark either way
 	}
 }
 

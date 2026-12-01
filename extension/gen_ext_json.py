@@ -174,7 +174,7 @@ ACTIONS = [
  Act("SetLightArea", "Area light (DX11)", "Set area light of light %0 to %1 percent, fade %2 s, casts shadows %3",
      [(I, "Light ID"), (F, "Area light in percent of the light's brightness (0 = off): fills the whole enclosed space the light is in"),
       (F, "Fade in seconds when the lit space changes, e.g. a door opens (0 = at once)"),
-      (I, "Casts shadows (1 = the fill is shaded by the light's shadows, 0 = it lights the whole space evenly)")], "Lights"),
+      (I, "Casts shadows (1 = the light keeps its own shadows, 0 = none inside the enclosed space: its glow reaches round everything there)")], "Lights"),
  Act("SetLightSpill", "Light spill (DX11)", "Set light spill of light %0 to %1 percent",
      [(I, "Light ID"), (F, "Light spill in percent of the light's brightness (0 = off): fills the open space within the light's radius, round corners too")], "Lights"),
 ]

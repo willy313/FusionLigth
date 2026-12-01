@@ -39,7 +39,8 @@ struct Light {
 	float haze = 0;              // haze: 0..1, a veil of the light's colour over what it lights (light in the air)
 	float area = 0;              // area light: 0..1 of its brightness, filling the whole enclosed space the light is in
 	float areaFade = 0.3f;       // area light: seconds the fill takes to change when the lit space changes (0 = at once)
-	bool areaShadows = false;    // area light: the fill is shaded by the light's own shadows
+	bool areaShadows = true;     // area light: the light keeps its own shadows inside the fill (false: none there, its glow
+	                             // spreads evenly over the enclosed space, still stopped by the space's walls)
 	float spill = 0;             // light spill: 0..1 of its brightness, filling the open space within its radius by walking
 	std::shared_ptr<const LightImage> mask, proj;   // light images (see LightImage in lumen_gpu.hpp); null = none
 	// Optional attachment to a Fusion object (Fixed value, 0 = none).
