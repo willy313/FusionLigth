@@ -209,6 +209,7 @@ float RegionValue(float2 w, out float3 rgb)
 float LightValue(LightData L, float2 w, out float3 rgb)
 {
 	rgb = float3(1, 1, 1);
+	if (((L.c.z >> 24) & 0xFF) != 0) return 0;   // gpuAreaNoShadow: an area light without shadows, only its fill shows
 	const float2 dv = w - L.a.xy;
 	const float dist = length(dv);
 	if (dist >= L.a.z) return 0;
@@ -259,13 +260,6 @@ float LightValue(LightData L, float2 w, out float3 rgb)
 				vis = v0 + (v1 - v0) * fr;
 			}
 		}
-	}
-	// gpuAreaNoShadow: an area light without shadows casts none inside its fill (c.z bits 24-31: its fill strength)
-	const float nk = (float)((L.c.z >> 24) & 0xFF) / 255.0;
-	if (vis < 1 && nk > 0 && ((uint)gArP.w & 2) != 0 && !InAnyWall(w))
-	{
-		float3 cr;
-		vis = max(vis, min(1.0, RegionValue(w, cr) / nk));
 	}
 	float3 prgb;
 	const float img = LightImages(L, dv, prgb);

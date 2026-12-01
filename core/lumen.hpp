@@ -39,8 +39,8 @@ struct Light {
 	float haze = 0;              // haze: 0..1, a veil of the light's colour over what it lights (light in the air)
 	float area = 0;              // area light: 0..1 of its brightness, filling the whole enclosed space the light is in
 	float areaFade = 0.3f;       // area light: seconds the fill takes to change when the lit space changes (0 = at once)
-	bool areaShadows = true;     // area light: the light keeps its own shadows inside the fill (false: none there, its glow
-	                             // spreads evenly over the enclosed space, still stopped by the space's walls)
+	bool areaShadows = true;     // area light: true = the fill plus the light itself (its shape and shadows); false = only
+	                             // the fill, the light itself is not drawn
 	float spill = 0;             // light spill: 0..1 of its brightness, filling the open space within its radius by walking
 	std::shared_ptr<const LightImage> mask, proj;   // light images (see LightImage in lumen_gpu.hpp); null = none
 	// Optional attachment to a Fusion object (Fixed value, 0 = none).
@@ -315,8 +315,10 @@ private:
 	double time_ = 0;
 	std::uint64_t arRegionVersion_ = 0;
 	// area light caches: wall grids of the fill area (per Lumen layer, and of any layer), and the last composed fill
-	struct GridKey { int x = 0, y = 0, w = 0, h = 0; float cell = 0; std::uint64_t walls = ~0ull; bool operator==(const GridKey& o) const { return x == o.x && y == o.y && w == o.w && h == o.h && cell == o.cell && walls == o.walls; } };
+	struct GridKey { int x = 0, y = 0, w = 0, h = 0; float cell = 0; bool operator==(const GridKey& o) const { return x == o.x && y == o.y && w == o.w && h == o.h && cell == o.cell; } };
 	GridKey solidKey_;
+	std::uint64_t solidWalls_ = ~0ull;               // walls version the wall grids were made for
+	std::vector<IRect> areaDirty_;                   // wall changes (frame pixels) not yet in the wall grids
 	std::unordered_map<int, std::vector<std::uint8_t>> solidCache_;   // key: Lumen layer, or -2 for walls of any layer
 	std::shared_ptr<const std::vector<float>> regionCache_;
 	std::string regionParams_;                       // the lights' settings the cached fill was made with

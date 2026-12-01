@@ -304,12 +304,11 @@ inline float gpuRayAt(const float* hits, int rays, float fpos) {
 	return hits[k];
 }
 
-inline bool gpuInAnyWall(const GpuFrame& f, float wx, float wy);
-inline float gpuRegionValue(const GpuFrame& f, float wx, float wy, float rgb[3]);
 inline float gpuAreaNoShadow(const GpuLight& L);
 // One light's contribution at frame pixel (wx, wy): its brightness there (0..1, after shape, shadow, soft shadow and light
 // images) and its colour (rgb, 0..1, projection included). Shared by the pixel shader and the global illumination seeds.
 inline float gpuLightValue(const GpuFrame& f, const GpuLight& L, float wx, float wy, float rgb[3]) {
+	if (gpuAreaNoShadow(L) > 0) { rgb[0] = rgb[1] = rgb[2] = 1; return 0; }   // an area light without shadows: only its fill shows
 	const float kPi = 3.14159265358979f;
 	const float dx = wx - L.x, dy = wy - L.y, dist = std::sqrt(dx * dx + dy * dy);
 	if (dist >= L.radius) return 0;
@@ -358,12 +357,6 @@ inline float gpuLightValue(const GpuFrame& f, const GpuLight& L, float wx, float
 				vis = v0 + (v1 - v0) * fr;
 			}
 		}
-	}
-	// An area light without shadows: inside its fill (the enclosed space it is in) nothing shadows it; walls keep their
-	// depth into walls as before, and outside the fill its rays decide as usual.
-	if (vis < 1) {
-		const float nk = gpuAreaNoShadow(L);
-		if (nk > 0 && !gpuInAnyWall(f, wx, wy)) { float c[3]; vis = (std::max)(vis, (std::min)(1.0f, gpuRegionValue(f, wx, wy, c) / nk)); }
 	}
 	float prgb[3];
 	const float img = lightImageFactor(L.sp, L.mask, L.proj, dx, dy, prgb);
@@ -616,7 +609,8 @@ inline float gpuRegionValue(const GpuFrame& f, float wx, float wy, float rgb[3])
 	rgb[0] = o[0] / tw / m; rgb[1] = o[1] / tw / m; rgb[2] = o[2] / tw / m;
 	return (std::min)(1.0f, m);
 }
-// An area light without shadows: its fill strength as the card gets it (8 bits), 0 for any other light.
+// An area light without shadows (only its fill shows, the light itself is not drawn): its fill strength as the card gets
+// it (8 bits), 0 for any other light.
 inline float gpuAreaNoShadow(const GpuLight& L) {
 	if (L.area <= 0 || L.areaShadows) return 0;
 	return std::round((std::min)(1.0f, L.area * (std::min)(1.0f, L.brightness)) * 255.0f) / 255.0f;

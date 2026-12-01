@@ -898,20 +898,31 @@ static void test_area_light() {
 		// setting the effect is drawn at once (the light does not have to move)
 		e.setArea(1, 0.2f); CHECK(e.render(V));
 	}
-	{   // casts shadows 0: inside its fill the light casts no shadows of its own (it lights behind the pillar), and
-		// still none into a closed room next door
+	{   // casts shadows 0: only the even fill shows (the light itself is not drawn); 1: the fill plus the light
 		auto run = [](bool shadows, float wx, float wy) {
 			Engine e(400, 400, S(2));
 			e.addObstacle(0, { 200, 0, 216, 400 });                // a wall: the room is 0..200
 			e.addObstacle(0, { 120, 180, 140, 220 });              // a pillar
 			Light L = mk(1, 60, 200, 300); L.edge = 0; L.falloff = 0.5f; e.setLight(L);
-			e.setArea(1, 0.2f); e.setAreaFill(1, 0, shadows); e.setGpuMode(true); e.render(V);
+			e.setArea(1, 0.4f); e.setAreaFill(1, 0, shadows); e.setGpuMode(true); e.render(V);
 			GpuFrame f; e.gpuFrame(f);
 			return (int)(gpuReferencePixel(f, (int)((wx - f.originX) / f.pixel), (int)((wy - f.originY) / f.pixel)) >> 24);
 		};
-		CHECK(run(false, 170, 200) < run(true, 170, 200) - 30);       // behind the pillar: lit by the light itself
-		CHECK(run(false, 60, 120) == run(true, 60, 120));             // in its light anyway: the same
+		CHECK(std::abs(run(false, 170, 200) - run(false, 60, 120)) <= 2);   // even: behind the pillar as in the open
+		CHECK(run(true, 60, 120) < run(false, 60, 120) - 30);            // with the light itself: brighter near it
+		CHECK(run(true, 170, 200) == run(false, 170, 200));             // in the pillar's shadow: the fill alone either way
 		CHECK(run(false, 300, 200) == 255 && run(true, 300, 200) == 255);   // the room next door: dark either way
+	}
+	{   // walls read after the fill was made (far from the light) are drawn at once, and the fill follows them
+		Engine e(400, 400, S(2));
+		Light L = mk(1, 60, 200, 50); L.edge = 0; e.setLight(L);
+		e.setArea(1, 0.5f); e.setAreaFill(1, 0, true); e.setGpuMode(true); e.render(V);
+		GpuFrame f0; e.gpuFrame(f0); float c[3];
+		CHECK(gpuRegionValue(f0, 330, 200, c) > 0.45f);
+		e.addObstacle(0, { 200, 0, 216, 400 });                  // far beyond the light's radius
+		CHECK(e.render(V));                                       // drawn again
+		GpuFrame f1; e.gpuFrame(f1);
+		CHECK(gpuRegionValue(f1, 330, 200, c) == 0 && gpuRegionValue(f1, 100, 200, c) > 0.45f);
 	}
 }
 

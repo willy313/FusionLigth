@@ -480,37 +480,52 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 	const int W = f.arW, H = f.arH;
 	const float cell = f.arCell, C = (float)grid_.cell();
 	const int cw = grid_.cellsWide(), ch = grid_.cellsHigh();
-	const GridKey key{ f.arX, f.arY, W, H, cell, wallsVersion_ };
-	if (!(key == solidKey_)) { solidCache_.clear(); solidKey_ = key; }
+	const GridKey key{ f.arX, f.arY, W, H, cell };
+	if (!(key == solidKey_)) { solidCache_.clear(); solidKey_ = key; areaDirty_.clear(); }
 	// Wall cells of the fill area for one Lumen layer (and backdrops when they block it), or of any layer (-2): any of 4 x 4
 	// points across the cell in a wall; outside the frame counts as wall (there is no way round there).
-	auto solidFor = [&](int layer) -> const std::vector<std::uint8_t>& {
-		auto it = solidCache_.find(layer);
-		if (it != solidCache_.end()) return it->second;
-		std::vector<std::uint8_t>& sv = solidCache_[layer];
-		sv.assign((size_t)W * H, 0);
+	auto sources = [&](int layer) {
 		std::vector<const ObstacleGrid::Count*> src;
 		if (layer == -2) { for (int id : grid_.layerIds()) if (const ObstacleGrid::Count* d = grid_.layerData(id)) src.push_back(d); }
 		else {
 			if (const ObstacleGrid::Count* d = grid_.layerData(layer)) src.push_back(d);
 			if (backdropAffects(layer)) if (const ObstacleGrid::Count* d = grid_.layerData(kBackdropLayer)) src.push_back(d);
 		}
-		int pxs[4], pys[4];
-		for (int y = 0; y < H; ++y) {
-			for (int sy = 0; sy < 4; ++sy) pys[sy] = (int)std::floor(((f.arY + y) + (sy + 0.5f) / 4) * cell / C);
-			for (int x = 0; x < W; ++x) {
-				for (int sx = 0; sx < 4; ++sx) pxs[sx] = (int)std::floor(((f.arX + x) + (sx + 0.5f) / 4) * cell / C);
-				bool hit = false;
-				for (int sy = 0; sy < 4 && !hit; ++sy)
-					for (int sx = 0; sx < 4 && !hit; ++sx) {
-						const int px = pxs[sx], py = pys[sy];
-						if (px < 0 || py < 0 || px >= cw || py >= ch) { hit = layer != -2; continue; }   // outside the frame
-						const size_t i = (size_t)py * cw + px;
-						for (const ObstacleGrid::Count* d : src) if (d[i]) { hit = true; break; }
-					}
-				sv[(size_t)y * W + x] = hit;
+		return src;
+	};
+	// one cell: any of 4 x 4 points across it in a wall; outside the frame counts as wall for a layer (no way round there)
+	auto cellSolid = [&](const std::vector<const ObstacleGrid::Count*>& src, bool anyLayer, int x, int y) {
+		for (int sy = 0; sy < 4; ++sy) {
+			const int py = (int)std::floor(((f.arY + y) + (sy + 0.5f) / 4) * cell / C);
+			for (int sx = 0; sx < 4; ++sx) {
+				const int px = (int)std::floor(((f.arX + x) + (sx + 0.5f) / 4) * cell / C);
+				if (px < 0 || py < 0 || px >= cw || py >= ch) { if (!anyLayer) return true; continue; }
+				const size_t i = (size_t)py * cw + px;
+				for (const ObstacleGrid::Count* d : src) if (d[i]) return true;
 			}
 		}
+		return false;
+	};
+	// walls changed since the wall grids were made: only the cells round the changes are looked at again
+	if (solidWalls_ != wallsVersion_) {
+		for (auto& kv : solidCache_) {
+			const auto src = sources(kv.first);
+			for (const IRect& r : areaDirty_) {
+				const int x0 = std::max(0, (int)std::floor(r.l / cell) - f.arX - 1), x1 = std::min(W, (int)std::ceil(r.r / cell) - f.arX + 1);
+				const int y0 = std::max(0, (int)std::floor(r.t / cell) - f.arY - 1), y1 = std::min(H, (int)std::ceil(r.b / cell) - f.arY + 1);
+				for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) kv.second[(size_t)y * W + x] = cellSolid(src, kv.first == -2, x, y);
+			}
+		}
+		areaDirty_.clear(); solidWalls_ = wallsVersion_;
+	}
+	// wall cells of the fill area for one Lumen layer (and backdrops when they block it), or of any layer (-2)
+	auto solidFor = [&](int layer) -> const std::vector<std::uint8_t>& {
+		auto it = solidCache_.find(layer);
+		if (it != solidCache_.end()) return it->second;
+		std::vector<std::uint8_t>& sv = solidCache_[layer];
+		sv.assign((size_t)W * H, 0);
+		const auto src = sources(layer);
+		for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) sv[(size_t)y * W + x] = cellSolid(src, layer == -2, x, y);
 		return sv;
 	};
 	bool changed = false, fading = false;
@@ -566,7 +581,7 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 	}
 	if (keep.size() != regions_.size()) changed = true;
 	regions_.swap(keep);
-	if (!changed && !fading && regionCache_ && params == regionParams_ && solidKey_ == key && !solidCache_.empty()) {
+	if (!changed && !fading && regionCache_ && params == regionParams_ && !solidCache_.empty()) {
 		f.arRegion = regionCache_; f.arRegionVersion = arRegionVersion_;      // nothing changed: the same fill
 		return;
 	}
@@ -655,6 +670,7 @@ void Engine::resizeFrame(int w, int h, int cell) {
 	if (cell > 0) s_.cell = cell;
 	grid_.reset(w, h, cell);
 	++wallsVersion_;
+	solidCache_.clear(); areaDirty_.clear();
 	for (auto& r : rects_) grid_.addRect(r.first, r.second);   // user rectangles survive a frame resize
 	for (auto& kv : casters_) { kv.second.has = false; kv.second.usesCells = false; kv.second.cells.clear(); }
 	for (auto& kv : caches_) kv.second.valid = false;
@@ -942,7 +958,11 @@ bool Engine::render(const View& v) {
 	// Obstacle changes invalidate only the lights whose box they touch (same layer).
 	const auto dirtyRects = grid_.takeDirty();
 	if (gpuMode_) for (auto& dr : dirtyRects) gpuDirty_.push_back(dr.rect);   // patched into the GPU mask in gpuFrame
-	if (!dirtyRects.empty()) ++wallsVersion_;
+	if (!dirtyRects.empty()) {
+		++wallsVersion_;
+		// area lights fill the whole enclosed space: any wall change is drawn, not only those near a light
+		if (!regions_.empty()) { dirty_ = true; for (auto& dr : dirtyRects) areaDirty_.push_back(dr.rect); }
+	}
 	if (!dirtyRects.empty()) {
 		const float C = (float)grid_.cell();
 		for (auto& kv : caches_) {
