@@ -319,7 +319,6 @@ void Engine::gpuFrame(GpuFrame& f) {
 	// reach (walls just outside the window bounce light into it); one spreading step per cell of reach, brightness down to
 	// about 5% at the reach.
 	f.giStrength = giStrength_;
-	f.giWallColours = giStrength_ > 0 ? giWallColours_ : 0.0f;
 	if (giStrength_ > 0) {
 		// a long reach uses bigger cells (at most 48 steps), so the light always fades out fully within the steps
 		f.giReach = giReach_; f.giCell = std::max(std::max(8.0f, 4.0f * d), giReach_ / 48.0f);

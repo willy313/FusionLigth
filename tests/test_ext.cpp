@@ -1018,11 +1018,7 @@ int main() {
 		// global illumination: 0 to 100 and a reach, read back by the expressions
 		CHECK(x.GlobalIllumination() == 0 && std::wcsstr(x.DebugInfo(), L"global illumination off") != nullptr);
 		x.SetGlobalIllumination(40, 240);
-		CHECK(std::fabs(x.GlobalIllumination() - 40) < 1e-3f && x.GlobalIlluminationReach() == 240 && std::wcsstr(x.DebugInfo(), L"global illumination 40%, reach 240 px, wall colours 100%") != nullptr);
-		x.SetGiWallColours(0); CHECK(x.lx->engine.giWallColours() == 0 && std::wcsstr(x.DebugInfo(), L"wall colours 0%") != nullptr);
-		x.SetGiWallColours(250); CHECK(std::fabs(x.GlobalIlluminationWallColours() - 250) < 1e-3f);
-		x.SetGiWallColours(9999); CHECK(std::fabs(x.GlobalIlluminationWallColours() - 400) < 1e-3f);
-		x.SetGiWallColours(100);
+		CHECK(std::fabs(x.GlobalIllumination() - 40) < 1e-3f && x.GlobalIlluminationReach() == 240 && std::wcsstr(x.DebugInfo(), L"global illumination 40%, reach 240 px") != nullptr);
 		x.SetGlobalIllumination(0, 240);
 		x.DeleteLight(77);
 		setenv("TMPDIR", dir1.c_str(), 1);

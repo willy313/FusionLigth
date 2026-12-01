@@ -170,8 +170,6 @@ ACTIONS = [
       (F, "Reach in pixels: how far the bounced light travels (16 to 2048, 160 = default)")], "Effects"),
  Act("DebugSceneCheck", "Debug: scene colour check", "Debug: scene colour check %0",
      [(I, "On (1) or off (0): once a second DebugInfo shows what Fusion's screen holds when Lumen draws (size, colours at 5 points)")], "Light debug"),
- Act("SetGiWallColours", "Set global illumination wall colours", "Set global illumination wall colours to %0 %",
-     [(F, "Wall colour strength in % (0 = off, 100 = natural, up to 400 = more saturated and stronger)")], "Effects"),
 ]
 
 # Not in the menu: the retired ones, and "Set light radius" (replaced by Set light shape and size > Circle; still works in
@@ -221,7 +219,7 @@ ACTION_MENU = [
    ("Remove shadow casting objects", ["RemoveShadowCasterObject", "RemoveObstacleRect", "---", "RemoveAllShadowCasterObjects", "ClearObstacles"]),
    ("Shadow settings", ["SetShadowShape", "SetObjectShadowLayer"]),
  ]),
- ("Effects", ["(Global effects)", "SetGlobalIllumination", "SetGiWallColours"]),
+ ("Effects", ["(Global effects)", "SetGlobalIllumination"]),
  ("Performance", ["SetQuality", "SetMaxRays", "SetShadowPrecision", "SetColoredLights", "SetFrameSkipping", "SetMaxTextureUpdates", "---", "CreateCrashReport", "CreateLogFile"]),
  ("Light debug", ["SetRenderOptions", "ShowBlendTest", "DebugShadowMask", "DebugShadowSource", "DebugBackdropMeaning", "DebugGpuPremultiply", "DebugGpuRays", "DebugStandardDrawing", "DebugSceneCheck", "---", "DebugCrashNow"]),
  "---",
@@ -265,7 +263,6 @@ EXPRESSIONS = [
  Exp("LightHaze", "Haze", "LightHaze(", F, [(I, "Light ID")], "Lights"),
  Exp("GlobalIllumination", "Global illumination", "GlobalIllumination(", F, [], "Effects"),
  Exp("GlobalIlluminationReach", "Global illumination reach", "GlobalIlluminationReach(", F, [], "Effects"),
- Exp("GlobalIlluminationWallColours", "Global illumination wall colours", "GlobalIlluminationWallColours(", F, [], "Effects"),
 ]
 
 # The expression menu, laid out like the action menu ("---" separators, "(Heading)" greyed lines, (name, [...]) submenus).
@@ -290,7 +287,7 @@ EXPRESSION_MENU = [
      "LightLumenLayer", "LightEnabled",
    ]),
  ]),
- ("Effects", ["GlobalIllumination", "GlobalIlluminationReach", "GlobalIlluminationWallColours"]),
+ ("Effects", ["GlobalIllumination", "GlobalIlluminationReach"]),
  ("Performance", ["RenderMethod", "MemoryUsage"]),
  ("Light debug", ["DebugInfo", "LastError"]),
 ]
