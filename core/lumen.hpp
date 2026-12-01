@@ -317,6 +317,12 @@ private:
 		int gx0 = 0, gy0 = 0, w = 0, h = 0;          // grid of `cur` (absolute cells of `cell` pixels)
 		float cell = 0;
 		std::vector<std::uint8_t> cur;               // 1 = filled
+		// the area the light was in before it entered this one (a door opening: the space before it opened), fading
+		// out while cur fades in: from fadeStart over fadeDur seconds (fadeStart < 0: no fade)
+		std::vector<std::uint8_t> old;
+		int ogx0 = 0, ogy0 = 0, ow = 0, oh = 0;
+		double fadeStart = -1; float fadeDur = 0;
+		bool wasIn(int gx, int gy) const { return !old.empty() && gx >= ogx0 && gy >= ogy0 && gx < ogx0 + ow && gy < ogy0 + oh && old[(size_t)(gy - ogy0) * ow + (gx - ogx0)]; }
 		std::uint64_t wallsVer = ~0ull;
 		int seedX = -(1 << 30), seedY = -(1 << 30), layer = -1;
 		bool isIn(int gx, int gy) const { return !cur.empty() && gx >= gx0 && gy >= gy0 && gx < gx0 + w && gy < gy0 + h && cur[(size_t)(gy - gy0) * w + (gx - gx0)]; }
@@ -336,9 +342,9 @@ private:
 	std::unordered_map<int, std::vector<std::uint8_t>> solidCache_;   // key: Lumen layer, or -2 for walls of any layer
 	std::shared_ptr<const std::vector<float>> regionCache_;
 	// fades, per cell, done by the graphics card: what each cell fades from (rgba, as regionCache_) and when (start
-	// seconds, 1 / fade seconds; 0 = not fading); a cell that changes while a fade runs joins it in step (syncStart_)
+	// seconds, 1 / fade seconds; 0 = not fading), made from the lights' areas (AreaRegion::old, cur, fadeStart)
 	std::shared_ptr<const std::vector<float>> regionFrom_, regionTime_;
-	double syncStart_ = -1e9, fadeUntil_ = -1e9; float syncDur_ = 0;
+	double fadeUntil_ = -1e9;
 	std::vector<IRect> areaObst_;
 	std::vector<IRect> freshReads_;                  // backdrop tiles read for the first time this frame (see addBackdropCells)                    // obstacle changes (not walls just read) since the wall grids were made
 	std::string regionParams_;                       // the lights' settings the cached fill was made with

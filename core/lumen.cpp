@@ -529,6 +529,15 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 		for (const auto& b : wallBoxes) if (x >= b[0] && y >= b[1] && x < b[2] && y < b[3]) return true;
 		return false;
 	};
+	std::vector<std::array<int, 4>> readBoxes;          // cells round walls read for the first time (no change: space only now known)
+	for (const IRect& r : areaDirty_)
+		if (std::find(areaObst_.begin(), areaObst_.end(), r) == areaObst_.end())
+			readBoxes.push_back({ (int)std::floor(r.l / cell) - f.arX - 2, (int)std::floor(r.t / cell) - f.arY - 2,
+			                      (int)std::ceil(r.r / cell) - f.arX + 2, (int)std::ceil(r.b / cell) - f.arY + 2 });
+	auto nearRead = [&](int x, int y) {
+		for (const auto& b : readBoxes) if (x >= b[0] && y >= b[1] && x < b[2] && y < b[3]) return true;
+		return false;
+	};
 	// walls changed since the wall grids were made: only the cells round the changes are looked at again
 	if (solidWalls_ != wallsVersion_) {
 		for (auto& kv : solidCache_) {
@@ -597,12 +606,31 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 					}
 				}
 			}
-			const bool emptyBoth = R.cur.empty() && std::find(fill.begin(), fill.end(), (std::uint8_t)1) == fill.end();
-			if (!emptyBoth && (fill != R.cur || !sameGrid)) {   // (no fill before or now: nothing to draw, no fade to start)
+			// (no fill now (the light inside a wall): it keeps the area it was in, so coming out is no new area)
+			const bool none = std::find(fill.begin(), fill.end(), (std::uint8_t)1) == fill.end();
+			if (!none && (fill != R.cur || !sameGrid)) {
+				long diff = 0, count = 0;
+				bool overlap = false;                   // the same area as before (they share space)
 				for (int y = 0; y < H; ++y)
-					for (int x = 0; x < W; ++x)
-						if ((fill[(size_t)y * W + x] != 0) != R.isIn(f.arX + x, f.arY + y)) grow(x, y, x + 1, y + 1);
+					for (int x = 0; x < W; ++x) {
+						const bool now = fill[(size_t)y * W + x] != 0, before = R.isIn(f.arX + x, f.arY + y);
+						count += now;
+						if (now && before) overlap = true;
+						if (now == before) continue;
+						grow(x, y, x + 1, y + 1);
+						// (a door: space that opened away from the wall change itself, not just read, inside the old grid)
+						const int ax = f.arX + x, ay = f.arY + y;
+						if (!wallBoxes.empty() && ax >= R.gx0 && ay >= R.gy0 && ax < R.gx0 + R.w && ay < R.gy0 + R.h && !nearWallChange(x, y) && !nearRead(x, y)) ++diff;
+					}
 				if (!sameGrid || R.cur.empty()) full = true;
+				// the light entered another area (or a door opened, or it is new): the area before fades out while the new
+				// one fades in, every time. Anything else (space just read, scrolled in, a caster moving) is part of the
+				// area as it is (in step with its fade, if it is fading).
+				const bool entered = R.cur.empty() || (count > 0 && !overlap) || diff > std::max(16L, count / 50);
+				if (entered && L && L->areaFade > 0) {
+					R.old = std::move(R.cur); R.ogx0 = R.gx0; R.ogy0 = R.gy0; R.ow = R.w; R.oh = R.h;
+					R.fadeStart = time_; R.fadeDur = L->areaFade; full = true;
+				}
 				R.cur = std::move(fill); changed = true;
 			}
 			R.gx0 = f.arX; R.gy0 = f.arY; R.w = W; R.h = H; R.cell = cell; R.wallsVer = wallsVersion_; R.layer = layer;
@@ -619,92 +647,49 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 		f.arNow = (float)time_; f.arFading = time_ < fadeUntil_;
 	};
 	if (!changed && !wallsMoved && regionCache_ && regionKey_ == key && params == regionParams_ && !solidCache_.empty()) { finish(); return; }   // the same fill
-	const bool paramsChanged = !regionParams_.empty() && params != regionParams_;
 	if (params != regionParams_ || !regionCache_ || !(regionKey_ == key)) full = true;
 	if (!full && !(bx1 > bx0 && by1 > by0)) { finish(); return; }
-	// compose: per cell rgb = the fills (colour x strength), a = 0 wall (any layer), 1 open
-	// (all of it, or only the changed box on a copy of the last one)
+	// compose, per cell: the light it ends at (rgb = the areas, colour x strength; a = 0 wall (any layer), 1 open, 255
+	// inside an area that hides the light outside it), what it fades from (the areas the lights were in before) and
+	// when (the fading light's start, 1 / seconds; 0 0 = not fading). (all of it, or only the changed box on a copy)
 	const std::vector<std::uint8_t>& any = solidFor(-2);
 	if (full) { bx0 = 0; by0 = 0; bx1 = W; by1 = H; }
-	auto out = full ? std::make_shared<std::vector<float>>((size_t)W * H * 4, 0.0f) : std::make_shared<std::vector<float>>(*regionCache_);
-	for (int y = by0; y < by1; ++y)
-		for (int x = bx0; x < bx1; ++x) { float* o = &(*out)[((size_t)y * W + x) * 4]; o[0] = o[1] = o[2] = 0; o[3] = any[(size_t)y * W + x] ? 0.0f : 1.0f; }
-	// (a = 1 + 254 x how much of the cell is inside a fill that hides the light outside it, 0 for walls)
-	float fade = 0;                                    // the area lights' fade time (the longest)
-	for (size_t li = 0; li < f.lights.size(); ++li) {
-		const GpuLight& g = f.lights[li];
+	const bool copy = !full && regionFrom_ && regionTime_;
+	auto out = copy ? std::make_shared<std::vector<float>>(*regionCache_) : std::make_shared<std::vector<float>>((size_t)W * H * 4, 0.0f);
+	auto from = copy ? std::make_shared<std::vector<float>>(*regionFrom_) : std::make_shared<std::vector<float>>((size_t)W * H * 4, 0.0f);
+	auto when = copy ? std::make_shared<std::vector<float>>(*regionTime_) : std::make_shared<std::vector<float>>((size_t)W * H * 2, 0.0f);
+	if (!copy) { bx0 = 0; by0 = 0; bx1 = W; by1 = H; }
+	struct Lit { const AreaRegion* R; float r, g, b; bool hide; };
+	std::vector<Lit> lit;
+	fadeUntil_ = -1e9;
+	for (const GpuLight& g : f.lights) {
 		if (g.area <= 0) continue;
-		if (const Light* L = find(g.id)) fade = std::max(fade, L->areaFade);
 		auto it = regions_.find(g.id);
 		if (it == regions_.end()) continue;
 		AreaRegion& R = it->second;
+		if (R.fadeStart >= 0 && time_ >= R.fadeStart + R.fadeDur) { R.old.clear(); R.old.shrink_to_fit(); R.fadeStart = -1; }   // over
+		if (R.fadeStart >= 0) fadeUntil_ = std::max(fadeUntil_, R.fadeStart + R.fadeDur);
 		const float k = g.area * std::min(1.0f, g.brightness);
-		const float cr = ((g.color >> 16) & 0xFF) / 255.0f * k, cg = ((g.color >> 8) & 0xFF) / 255.0f * k, cb = (g.color & 0xFF) / 255.0f * k;
-		for (int y = by0; y < by1; ++y)
-			for (int x = bx0; x < bx1; ++x) {
-				if (!R.isIn(f.arX + x, f.arY + y)) continue;
-				float* o = &(*out)[((size_t)y * W + x) * 4];
-				o[0] = std::min(1.0f, o[0] + cr); o[1] = std::min(1.0f, o[1] + cg); o[2] = std::min(1.0f, o[2] + cb);
-				if (g.areaHide && o[3] > 0) o[3] = 255.0f;
-			}
+		lit.push_back({ &R, ((g.color >> 16) & 0xFF) / 255.0f * k, ((g.color >> 8) & 0xFF) / 255.0f * k, (g.color & 0xFF) / 255.0f * k, g.areaHide });
 	}
-	// fades, per cell: a cell whose light changed fades from what it showed to its new light over the fade time,
-	// except right round an obstacle change (a shadow caster moving: at once) or when the light's settings changed.
-	// A cell changing while a fade runs joins that fade (in step with it); else a new fade starts now. Space coming into
-	// the grid as it scrolls shows as it is (no fade; in step with a fade running): only space that opens up (just read,
-	// a door, a new room) fades.
-	const bool old = regionCache_ && regionKey_.cell == cell && regionFrom_ && regionTime_;
-	const GridKey ok = regionKey_;
-	auto from = std::make_shared<std::vector<float>>(), when = std::make_shared<std::vector<float>>();
-	if (!full && old) { *from = *regionFrom_; *when = *regionTime_; }
-	else { from->assign((size_t)W * H * 4, 0.0f); when->assign((size_t)W * H * 2, 0.0f); }
-	const float now = (float)time_;
-	double S = -1;
-	for (int y = 0; y < H; ++y) {
-		if (!full && (y < by0 || y >= by1)) continue;
-		for (int x = 0; x < W; ++x) {
+	for (int y = by0; y < by1; ++y)
+		for (int x = bx0; x < bx1; ++x) {
 			const size_t i = (size_t)y * W + x;
-			float* nt = &(*out)[i * 4]; float* nf = &(*from)[i * 4]; float* nw = &(*when)[i * 2];
-			const bool inBox = x >= bx0 && x < bx1 && y >= by0 && y < by1;
-			// the cell before: its light, what it faded from, and when (on the old grid)
-			const float *ot = nullptr, *of = nullptr, *ow = nullptr;
-			if (old) {
-				const int sx = f.arX + x - ok.x, sy = f.arY + y - ok.y;
-				if (sx >= 0 && sy >= 0 && sx < ok.w && sy < ok.h) {
-					const size_t j = (size_t)sy * ok.w + sx;
-					ot = &(*regionCache_)[j * 4]; of = &(*regionFrom_)[j * 4]; ow = &(*regionTime_)[j * 2];
-				} else if (full) {                        // came in with the scroll: as it is, or in step with a fade running
-					const bool lit = nt[3] >= 0.5f && nt[0] + nt[1] + nt[2] > 0;
-					if (lit && time_ < syncStart_ + syncDur_ && syncDur_ > 0) {
-						nf[0] = nf[1] = nf[2] = 0; nf[3] = std::max(1.0f, nt[3]); nw[0] = (float)syncStart_; nw[1] = 1.0f / syncDur_;
-					} else { for (int m = 0; m < 4; ++m) nf[m] = nt[m]; nw[0] = nw[1] = 0; }
-					continue;
-				}
+			float* o = &(*out)[i * 4]; float* p = &(*from)[i * 4]; float* w = &(*when)[i * 2];
+			const bool wall = any[i] != 0;
+			float to3 = wall ? 0.0f : 1.0f, from3 = to3;
+			o[0] = o[1] = o[2] = 0; p[0] = p[1] = p[2] = 0; w[0] = w[1] = 0;
+			const int ax = f.arX + x, ay = f.arY + y;
+			for (const Lit& l : lit) {
+				const bool inN = l.R->isIn(ax, ay), fading = l.R->fadeStart >= 0;
+				const bool inFrom = fading ? l.R->wasIn(ax, ay) : inN;
+				if (inN) { o[0] += l.r; o[1] += l.g; o[2] += l.b; if (l.hide && !wall) to3 = 255; }
+				if (inFrom) { p[0] += l.r; p[1] += l.g; p[2] += l.b; if (l.hide && !wall) from3 = 255; }
+				if (fading && inN != inFrom && (float)l.R->fadeStart >= w[0]) { w[0] = (float)l.R->fadeStart; w[1] = 1.0f / l.R->fadeDur; }
 			}
-			if (!inBox) continue;
-			static const float dark[4] = { 0, 0, 0, 1 }, none[2] = { 0, 0 };
-			if (!ot) { ot = dark; of = dark; ow = none; }   // nothing before: from dark
-			if (full) { for (int m = 0; m < 4; ++m) nf[m] = of[m]; nw[0] = ow[0]; nw[1] = ow[1]; }
-			const bool same = std::fabs(ot[0] - nt[0]) < 0.002f && std::fabs(ot[1] - nt[1]) < 0.002f && std::fabs(ot[2] - nt[2]) < 0.002f &&
-			                  ((ot[3] < 0.5f) == (nt[3] < 0.5f)) && std::fabs(std::max(1.0f, ot[3]) - std::max(1.0f, nt[3])) < 0.5f;
-			if (same) continue;
-			const bool wasLit = ot[0] + ot[1] + ot[2] > 0, isLit = nt[0] + nt[1] + nt[2] > 0;
-			if (paramsChanged || fade <= 0 || (!wasLit && !isLit) || nearWallChange(x, y)) {   // at once
-				for (int m = 0; m < 4; ++m) nf[m] = nt[m];
-				nw[0] = nw[1] = 0; continue;
-			}
-			// from what it shows now (a fade in progress as far as it got)
-			const float k = ot[3] < 0.5f ? 1.0f : gpuRegionFadeK(ow[0], ow[1], now);
-			for (int m = 0; m < 3; ++m) nf[m] = ot[3] < 0.5f ? 0.0f : of[m] + (ot[m] - of[m]) * k;
-			nf[3] = ot[3] < 0.5f ? 1.0f : std::max(1.0f, of[3] + (ot[3] - of[3]) * k);
-			if (S < 0) {
-				if (time_ < syncStart_ + syncDur_) S = syncStart_;   // a fade running: in step with it
-				else { S = time_; syncStart_ = time_; syncDur_ = fade; }
-			}
-			nw[0] = (float)S; nw[1] = 1.0f / fade;
-			fadeUntil_ = std::max(fadeUntil_, S + fade);
+			for (int m = 0; m < 3; ++m) { o[m] = std::min(1.0f, o[m]); p[m] = std::min(1.0f, p[m]); }
+			o[3] = to3; p[3] = from3;
 		}
-	}
 	regionCache_ = out; regionFrom_ = from; regionTime_ = when; regionParams_ = params; regionKey_ = key;
 	++arRegionVersion_;
 	finish();
