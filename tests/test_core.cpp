@@ -942,6 +942,22 @@ static void test_area_light() {
 		Engine fresh(400, 400, S(2)); scene(fresh, 120);
 		GpuFrame ff; fresh.gpuFrame(ff);
 		CHECK(ff.arRegion && f1.arRegion && *ff.arRegion == *f1.arRegion);
+		// in a small room, a caster moving every frame never starts a fade (only the cells round it change)
+		Engine sm(400, 400, S(2));
+		sm.addObstacle(0, { 0, 120, 120, 128 }); sm.addObstacle(0, { 120, 0, 128, 128 });   // a 120 x 120 room in the corner
+		sm.addObstacle(0, { 30, 40, 46, 88 });                    // the caster (2 x 6 cells)
+		{ Light L = mk(1, 20, 20, 50); L.edge = 0; sm.setLight(L); }
+		sm.setArea(1, 0.5f); sm.setAreaFill(1, 0.5f, true); sm.setGpuMode(true); sm.render(V);
+		{ GpuFrame t0; sm.gpuFrame(t0); }                          // the fill appears (fading in)
+		sm.advanceTime(1); sm.render(V); GpuFrame s0; sm.gpuFrame(s0);
+		int px = 30, partial = 0;
+		for (int i = 0; i < 10; ++i) {                            // jumping 5 cells each frame: about 60 cells change
+			sm.removeObstacle(0, { px, 40, px + 16, 88 }); px = px == 30 ? 70 : 30; sm.addObstacle(0, { px, 40, px + 16, 88 });
+			sm.advanceTime(1.0 / 60); sm.render(V);
+			GpuFrame s1; sm.gpuFrame(s1); partial += s1.arBoxW > 0;
+			float c[3]; CHECK(gpuRegionValue(s1, 100, 100, c) > 0.45f);   // the room stays fully lit: no fade restarted
+		}
+		CHECK(partial >= 9);
 	}
 	{   // hide lights not in the fill: a light in the room next door goes dark; the lit room and its walls keep theirs
 		auto run = [](bool hide, float wx, float wy) {

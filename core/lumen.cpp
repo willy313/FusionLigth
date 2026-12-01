@@ -1,4 +1,5 @@
 #include "lumen.hpp"
+#include <array>
 #include <chrono>
 #include <algorithm>
 #include <atomic>
@@ -512,6 +513,14 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 	int bx0 = W, by0 = H, bx1 = 0, by1 = 0;
 	auto grow = [&](int x0, int y0, int x1, int y1) { bx0 = std::min(bx0, std::max(0, x0)); by0 = std::min(by0, std::max(0, y0)); bx1 = std::max(bx1, std::min(W, x1)); by1 = std::max(by1, std::min(H, y1)); };
 	bool full = false;
+	std::vector<std::array<int, 4>> wallBoxes;          // cells round this frame's wall changes (x0, y0, x1, y1)
+	for (const IRect& r : areaDirty_)
+		wallBoxes.push_back({ (int)std::floor(r.l / cell) - f.arX - 2, (int)std::floor(r.t / cell) - f.arY - 2,
+		                      (int)std::ceil(r.r / cell) - f.arX + 2, (int)std::ceil(r.b / cell) - f.arY + 2 });
+	auto nearWallChange = [&](int x, int y) {
+		for (const auto& b : wallBoxes) if (x >= b[0] && y >= b[1] && x < b[2] && y < b[3]) return true;
+		return false;
+	};
 	// walls changed since the wall grids were made: only the cells round the changes are looked at again
 	if (solidWalls_ != wallsVersion_) {
 		for (auto& kv : solidCache_) {
@@ -574,7 +583,9 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 					for (int x = 0; x < W; ++x) {
 						const bool now = fill[(size_t)y * W + x] != 0, before = R.isIn(f.arX + x, f.arY + y);
 						count += now;
-						if (now != before) { grow(x, y, x + 1, y + 1); if (sameGrid || (f.arX + x >= R.gx0 && f.arY + y >= R.gy0 && f.arX + x < R.gx0 + R.w && f.arY + y < R.gy0 + R.h)) ++diff; }
+						// a change counts towards a fade only away from the wall change itself: a caster moving in the room
+						// changes the cells round it (no fade); a door opening fills a whole room further away (fade)
+						if (now != before) { grow(x, y, x + 1, y + 1); if ((sameGrid || (f.arX + x >= R.gx0 && f.arY + y >= R.gy0 && f.arX + x < R.gx0 + R.w && f.arY + y < R.gy0 + R.h)) && !nearWallChange(x, y)) ++diff; }
 					}
 				if (!sameGrid) full = true;
 				if (R.cur.empty()) {                     // a new fill: in from nothing over the fade time
