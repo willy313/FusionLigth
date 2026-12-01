@@ -552,15 +552,27 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 		if (g.area <= 0) continue;
 		const Light* L = find(g.id);
 		char pk[160];
-		std::snprintf(pk, sizeof pk, "%d:%zu:%.4f:%.4f:%06x:%d:%d;", g.id, li, g.area, g.brightness, (unsigned)g.color, g.areaShadows ? 1 : 0, g.areaHide ? 1 : 0);
+		std::snprintf(pk, sizeof pk, "%d:%.4f:%.4f:%06x:%d:%d;", g.id, g.area, g.brightness, (unsigned)g.color, g.areaShadows ? 1 : 0, g.areaHide ? 1 : 0);
 		params += pk;
 		AreaRegion R; { auto it = regions_.find(g.id); if (it != regions_.end()) R = std::move(it->second); }
-		const int sx = (int)std::floor(g.x / cell) - f.arX, sy = (int)std::floor(g.y / cell) - f.arY;
+		int sx = (int)std::floor(g.x / cell) - f.arX, sy = (int)std::floor(g.y / cell) - f.arY;
 		const int layer = L ? L->layer : 0;
+		if (R.cur.empty() && !areaWallsReady_) { keep[g.id] = std::move(R); continue; }   // a new fill waits for the walls
+		{   // a light close to a wall can sit in a cell that counts as wall (any wall pixel in it): start from the nearest
+			// open cell up to 2 cells away instead (else there would be no fill at all)
+			const std::vector<std::uint8_t>& solid = solidFor(layer);
+			auto openAt = [&](int x, int y) { return x >= 0 && y >= 0 && x < W && y < H && !solid[(size_t)y * W + x]; };
+			if (!openAt(sx, sy)) {
+				int best = 1 << 30, bx = sx, by = sy;
+				for (int dy = -2; dy <= 2; ++dy)
+					for (int dx = -2; dx <= 2; ++dx)
+						if (openAt(sx + dx, sy + dy) && dx * dx + dy * dy < best) { best = dx * dx + dy * dy; bx = sx + dx; by = sy + dy; }
+				sx = bx; sy = by;
+			}
+		}
 		const bool sameGrid = R.cell == cell && R.gx0 == f.arX && R.gy0 == f.arY && R.w == W && R.h == H;
 		const bool seedInside = R.isIn(f.arX + sx, f.arY + sy);
-		if (R.cur.empty() && !areaWallsReady_) { keep[g.id] = std::move(R); continue; }   // a new fill waits for the walls
-		if (!(sameGrid && R.wallsVer == wallsVersion_ && R.layer == layer && seedInside)) {
+		if (!(sameGrid && R.wallsVer == wallsVersion_ && R.layer == layer && (seedInside || (R.cur.empty() && R.seedX == sx && R.seedY == sy)))) {
 			const std::vector<std::uint8_t>& solid = solidFor(layer);
 			std::vector<std::uint8_t> fill((size_t)W * H, 0);
 			if (sx >= 0 && sy >= 0 && sx < W && sy < H && !solid[(size_t)sy * W + sx]) {
@@ -577,7 +589,8 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 					}
 				}
 			}
-			if (fill != R.cur || !sameGrid) {
+			const bool emptyBoth = R.cur.empty() && std::find(fill.begin(), fill.end(), (std::uint8_t)1) == fill.end();
+			if (!emptyBoth && (fill != R.cur || !sameGrid)) {   // (no fill before or now: nothing to draw, no fade to start)
 				long diff = 0, count = 0;
 				for (int y = 0; y < H; ++y)
 					for (int x = 0; x < W; ++x) {

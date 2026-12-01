@@ -958,6 +958,22 @@ static void test_area_light() {
 			float c[3]; CHECK(gpuRegionValue(s1, 100, 100, c) > 0.45f);   // the room stays fully lit: no fade restarted
 		}
 		CHECK(partial >= 9);
+		// a light right against a wall (its cell counts as wall): the fill starts beside it, and stays put frame after frame
+		Engine wl(400, 400, S(2));
+		wl.addObstacle(0, { 200, 0, 216, 400 });
+		{ Light L = mk(1, 198, 200, 50); L.edge = 0; wl.setLight(L); }   // 2 px from the wall: its 8 px cell touches it
+		wl.setArea(1, 0.5f); wl.setAreaFill(1, 0, true); wl.setGpuMode(true); wl.render(V);
+		GpuFrame w0; wl.gpuFrame(w0); float c[3];
+		CHECK(gpuRegionValue(w0, 100, 200, c) > 0.45f && gpuRegionValue(w0, 300, 200, c) == 0);
+		std::uint64_t ver = w0.arRegionVersion;
+		for (int i = 0; i < 5; ++i) { wl.advanceTime(1.0 / 60); wl.render(V); GpuFrame w1; wl.gpuFrame(w1); CHECK(w1.arRegionVersion == ver); }
+		// and a light inside a wall (no open cell near): no fill, and nothing made again frame after frame
+		Engine in(400, 400, S(2));
+		in.addObstacle(0, { 100, 100, 300, 300 });
+		{ Light L = mk(1, 200, 200, 50); L.edge = 0; in.setLight(L); }
+		in.setArea(1, 0.5f); in.setAreaFill(1, 0.3f, true); in.setGpuMode(true); in.render(V);
+		GpuFrame n0; in.gpuFrame(n0);
+		for (int i = 0; i < 5; ++i) { in.advanceTime(1.0 / 60); in.render(V); GpuFrame n1; in.gpuFrame(n1); CHECK(n1.arRegionVersion == n0.arRegionVersion); }
 	}
 	{   // hide lights not in the fill: a light in the room next door goes dark; the lit room and its walls keep theirs
 		auto run = [](bool hide, float wx, float wy) {

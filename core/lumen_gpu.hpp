@@ -694,7 +694,7 @@ inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const Gp
 		}
 	}
 	auto fillAt = [&](float px, float py, float c[3]) {   // light spill and area light, the brighter one's colour
-		float c1[3], c2[3];
+		float c1[3] = { 1, 1, 1 }, c2[3] = { 1, 1, 1 };
 		const float v1 = area && !area->empty() ? gpuAreaValue(f, *area, px, py, c1) : 0.0f, v2 = gpuRegionValue(f, px, py, c2);
 		const float* cc = v1 >= v2 ? c1 : c2;
 		c[0] = cc[0]; c[1] = cc[1]; c[2] = cc[2];

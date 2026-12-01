@@ -311,9 +311,9 @@ private:
 		int ogx0 = 0, ogy0 = 0, ow = 0, oh = 0;      // grid of `old`
 		double fadeStart = -1;                       // < 0: not fading
 		std::uint64_t wallsVer = ~0ull;
-		int seedX = -1 << 30, seedY = -1 << 30, layer = -1;
-		bool wasIn(int gx, int gy) const { return gx >= ogx0 && gy >= ogy0 && gx < ogx0 + ow && gy < ogy0 + oh && old[(size_t)(gy - ogy0) * ow + (gx - ogx0)]; }
-		bool isIn(int gx, int gy) const { return gx >= gx0 && gy >= gy0 && gx < gx0 + w && gy < gy0 + h && cur[(size_t)(gy - gy0) * w + (gx - gx0)]; }
+		int seedX = -(1 << 30), seedY = -(1 << 30), layer = -1;
+		bool wasIn(int gx, int gy) const { return !old.empty() && gx >= ogx0 && gy >= ogy0 && gx < ogx0 + ow && gy < ogy0 + oh && old[(size_t)(gy - ogy0) * ow + (gx - ogx0)]; }
+		bool isIn(int gx, int gy) const { return !cur.empty() && gx >= gx0 && gy >= gy0 && gx < gx0 + w && gy < gy0 + h && cur[(size_t)(gy - gy0) * w + (gx - gx0)]; }
 	};
 	std::unordered_map<int, AreaRegion> regions_;
 	std::uint64_t wallsVersion_ = 0;                 // counts obstacle changes (area regions are filled again after one)
