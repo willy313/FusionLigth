@@ -175,6 +175,10 @@ public:
 	uint32_t ambientColor() const { return ambientColor_; }
 	void setTintEnabled(bool on);               // false: light colours are ignored (cheaper recompose); ambient colour stays
 	bool tintEnabled() const { return tintEnabled_; }
+	// Global illumination (Direct3D 11 graphics card shading only): strength 0..1 (0 = off), reach in pixels.
+	void setGlobalIllumination(float strength, float reach);
+	float giStrength() const { return giStrength_; }
+	float giReach() const { return giReach_; }
 	bool colorInUse() const { return colorUsed_; }   // the last composed lightmap has colour (needs an RGBA texture)
 	void setDivisor(int d);                    // runtime quality change; drops all cached light buffers
 	void setAlign(int a);                      // see Settings::align
@@ -280,6 +284,7 @@ private:
 	uint32_t ambientColor_ = 0;
 	bool colorUsed_ = false;
 	bool tintEnabled_ = true;
+	float giStrength_ = 0, giReach_ = 160;
 	int backdropTarget_ = -1;
 	bool dirty_ = true;
 	bool moved_ = false;       // the lightmap's window moved (scrolling); recomposed unless the picture is uniform

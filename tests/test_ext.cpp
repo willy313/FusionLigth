@@ -998,6 +998,11 @@ int main() {
 		CHECK(std::fabs(x.LightSoftShadow(77) - 24) < 1e-4f && std::fabs(x.LightHaze(77) - 35) < 1e-3f);
 		CHECK(std::wcsstr(x.DebugInfo(), L"effects: soft shadow on 1 lights, haze on 1") != nullptr);
 		x.SetLightSoftShadow(12345, 3); CHECK(std::wcsstr(x.LastError(), L"Soft shadow: no such light") != nullptr);
+		// global illumination: 0 to 100 and a reach, read back by the expressions
+		CHECK(x.GlobalIllumination() == 0 && std::wcsstr(x.DebugInfo(), L"global illumination off") != nullptr);
+		x.SetGlobalIllumination(40, 240);
+		CHECK(std::fabs(x.GlobalIllumination() - 40) < 1e-3f && x.GlobalIlluminationReach() == 240 && std::wcsstr(x.DebugInfo(), L"global illumination 40%, reach 240 px") != nullptr);
+		x.SetGlobalIllumination(0, 240);
 		x.DeleteLight(77);
 		setenv("TMPDIR", dir1.c_str(), 1);
 	}

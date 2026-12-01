@@ -35,10 +35,18 @@ Texture2D<uint> gMaskTex : register(t1);  // 16 bits per cell: bit k = Lumen lay
 Texture2D<uint2> gTiles : register(t2);   // per 32 x 32 pixel tile: first entry in gIndex, number of lights
 Buffer<uint> gIndex : register(t3);       // light numbers (16-bit), tile after tile
 Texture2DArray<float4> gImages : register(t4);   // light images, 128 x 128, one slice per image (masks and projections) (see gpuBuildTiles in core/lumen_gpu.hpp)
+Texture2D<float4> gGi : register(t5);     // global illumination grid (PSMain: the result; GIStepPS: the previous step)
 static const uint TILE = 32;              // kGpuTile in core/lumen_gpu.hpp
 
 static const float PI = 3.14159265358979;
 static const float NOHIT = 1e30;
+
+// Global illumination (see gpuReferenceGi in core/lumen_gpu.hpp)
+cbuffer GI : register(b3)
+{
+	int4 gGiRect;   // first cell x, y (in cells of gGiP.x pixels from the frame's corner), width, height
+	float4 gGiP;    // cell size in pixels, strength (0 = off), brightness kept per step, per diagonal step
+};
 
 // Ray pass: which rows of the ray texture to recast (one instance per row) and the texture's size.
 cbuffer Rays : register(b2)
@@ -145,6 +153,87 @@ bool InWall(float2 w, uint bits)
 	return (gMaskTex.Load(int3(c, 0)) & (bits & 0xFFFF)) != 0;
 }
 
+// gpuLightValue in core/lumen_gpu.hpp: one light's brightness at frame pixel w (shape, shadow, soft shadow, light images)
+// and its colour (projection included).
+float LightValue(LightData L, float2 w, out float3 rgb)
+{
+	rgb = float3(1, 1, 1);
+	const float2 dv = w - L.a.xy;
+	const float dist = length(dv);
+	if (dist >= L.a.z) return 0;
+	const float shapeV = LightShape(L, dv, dist);
+	if (shapeV <= 0) return 0;
+	float vis = 1;
+	const int rays = (int)L.b.z;
+	if (rays > 0)
+	{
+		const float fpos = (atan2(dv.y, dv.x) + PI) * rays / (2 * PI);
+		const int row = (int)L.b.w;
+		const float tolEmpty = gSoft, tolSolid = max(gSoft, L.b.y);
+		const float shadowSoft = (float)(L.c.x >> 24);
+		if (shadowSoft > 0)
+		{
+			// soft shadow: see gpuReferencePixel
+			const float perRad = rays / (2 * PI);
+			const float W = min(0.6, 2 * shadowSoft / max(dist, 1.0));
+			float hb = NOHIT;
+			[loop] for (int t = -3; t <= 3; ++t) { const float h = RayAt(row, rays, fpos + t / 3.0 * W * perRad); if (h < dist && h < hb) hb = h; }
+			if (hb < NOHIT)
+			{
+				const float pen = min(W, shadowSoft * (dist - hb) / (max(hb, gCell) * dist));
+				const float tol = InWall(w, L.c.y) ? tolSolid : tolEmpty;
+				float sum = 0;
+				[loop] for (int u = 0; u < 8; ++u)
+				{
+					const float o = (u + 0.5) / 8 * 2 - 1;
+					const float h = RayAt(row, rays, fpos + o * pen * perRad);
+					sum += saturate((h + tol - dist) / gSoft);
+				}
+				vis = sum / 8;
+			}
+		}
+		else
+		{
+			int k0 = (int)fpos;
+			const float fr = fpos - (float)k0;
+			if (k0 >= rays) k0 -= rays; else if (k0 < 0) k0 += rays;
+			const int k1 = (k0 + 1 == rays) ? 0 : k0 + 1;
+			const float h0 = gHits.Load(int3(k0, row, 0)), h1 = gHits.Load(int3(k1, row, 0));
+			if (dist <= min(h0, h1) + tolEmpty - gSoft) vis = 1;
+			else if (dist >= max(h0, h1) + tolSolid) vis = 0;
+			else
+			{
+				const float tol = InWall(w, L.c.y) ? tolSolid : tolEmpty;
+				const float v0 = saturate((h0 + tol - dist) / gSoft), v1 = saturate((h1 + tol - dist) / gSoft);
+				vis = v0 + (v1 - v0) * fr;
+			}
+		}
+	}
+	float3 prgb;
+	const float img = LightImages(L, dv, prgb);
+	const float v = saturate(L.a.w * shapeV * vis * img);
+	rgb = float3((L.c.x >> 16) & 0xFF, (L.c.x >> 8) & 0xFF, L.c.x & 0xFF) / 255.0 * prgb;
+	return v;
+}
+
+// gpuGiSample: bilinear sample of the global illumination grid at frame pixel w; wall cells count as dark.
+float4 GiSample(float2 w)
+{
+	const float u = w.x / gGiP.x - gGiRect.x - 0.5, v = w.y / gGiP.x - gGiRect.y - 0.5;
+	const int x0 = (int)floor(u), y0 = (int)floor(v);
+	const float ax = u - x0, ay = v - y0;
+	float4 o = float4(0, 0, 0, 0);
+	[unroll] for (int k = 0; k < 4; ++k)
+	{
+		const int x = x0 + (k & 1), y = y0 + (k >> 1);
+		const float wt = ((k & 1) ? ax : 1 - ax) * ((k >> 1) ? ay : 1 - ay);
+		if (x < 0 || y < 0 || x >= gGiRect.z || y >= gGiRect.w) continue;
+		const float4 c = gGi.Load(int3(x, y, 0));
+		if (c.a > 0) o += wt * c;
+	}
+	return o;
+}
+
 float4 PSMain(float4 pos : SV_Position) : SV_Target
 {
 	const float2 w = gOrigin + (floor(pos.xy) + 0.5) * gPixel;
@@ -154,62 +243,10 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 	[loop] for (uint q = 0; q < se.y; ++q)
 	{
 		const LightData L = gLights[gIndex.Load((int)(se.x + q))];
-		const float2 dv = w - L.a.xy;
-		const float dist = length(dv);
-		if (dist >= L.a.z) continue;
-		const float shapeV = LightShape(L, dv, dist);
-		if (shapeV <= 0) continue;
-		float vis = 1;
-		const int rays = (int)L.b.z;
-		if (rays > 0)
-		{
-			const float fpos = (atan2(dv.y, dv.x) + PI) * rays / (2 * PI);
-			const int row = (int)L.b.w;
-			const float tolEmpty = gSoft, tolSolid = max(gSoft, L.b.y);
-			const float shadowSoft = (float)(L.c.x >> 24);
-			if (shadowSoft > 0)
-			{
-				// soft shadow: see gpuReferencePixel
-				const float perRad = rays / (2 * PI);
-				const float W = min(0.6, 2 * shadowSoft / max(dist, 1.0));
-				float hb = NOHIT;
-				[loop] for (int t = -3; t <= 3; ++t) { const float h = RayAt(row, rays, fpos + t / 3.0 * W * perRad); if (h < dist && h < hb) hb = h; }
-				if (hb < NOHIT)
-				{
-					const float pen = min(W, shadowSoft * (dist - hb) / (max(hb, gCell) * dist));
-					const float tol = InWall(w, L.c.y) ? tolSolid : tolEmpty;
-					float sum = 0;
-					[loop] for (int u = 0; u < 8; ++u)
-					{
-						const float o = (u + 0.5) / 8 * 2 - 1;
-						const float h = RayAt(row, rays, fpos + o * pen * perRad);
-						sum += saturate((h + tol - dist) / gSoft);
-					}
-					vis = sum / 8;
-				}
-			}
-			else
-			{
-				int k0 = (int)fpos;
-				const float fr = fpos - (float)k0;
-				if (k0 >= rays) k0 -= rays; else if (k0 < 0) k0 += rays;
-				const int k1 = (k0 + 1 == rays) ? 0 : k0 + 1;
-				const float h0 = gHits.Load(int3(k0, row, 0)), h1 = gHits.Load(int3(k1, row, 0));
-				if (dist <= min(h0, h1) + tolEmpty - gSoft) vis = 1;
-				else if (dist >= max(h0, h1) + tolSolid) vis = 0;
-				else
-				{
-					const float tol = InWall(w, L.c.y) ? tolSolid : tolEmpty;
-					const float v0 = saturate((h0 + tol - dist) / gSoft), v1 = saturate((h1 + tol - dist) / gSoft);
-					vis = v0 + (v1 - v0) * fr;
-				}
-			}
-		}
-		float3 prgb;
-		const float img = LightImages(L, dv, prgb);
-		const float v = saturate(L.a.w * shapeV * vis * img);
+		float3 rgb;
+		const float v = LightValue(L, w, rgb);
+		if (v <= 0) continue;
 		lit += v;
-		const float3 rgb = float3((L.c.x >> 16) & 0xFF, (L.c.x >> 8) & 0xFF, L.c.x & 0xFF) / 255.0 * prgb;
 		if (gTint != 0 && (rgb.r < 1 || rgb.g < 1 || rgb.b < 1))
 		{
 			const float wt = 1 - min(rgb.r, min(rgb.g, rgb.b)), vw = v * wt;
@@ -217,6 +254,18 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 		}
 		const float haze = (float)((L.c.y >> 16) & 0xFF) / 255.0;
 		if (haze > 0) { const float hv = haze * v; hw += hv; hc += hv * rgb; }   // haze: lit parts only
+	}
+	if (gGiP.y > 0)
+	{
+		// bounced light (global illumination): added like one more light, in its colour
+		const float4 g = GiSample(w);
+		if (g.a > 0)
+		{
+			const float v = min(1.0, gGiP.y * g.a);
+			const float3 rgb = g.rgb / g.a;
+			lit += v;
+			if (gTint != 0 && (rgb.r < 1 || rgb.g < 1 || rgb.b < 1)) { const float wt = 1 - min(rgb.r, min(rgb.g, rgb.b)), vw = v * wt; tw += vw; tc += vw * rgb; }
+		}
 	}
 	const float a = 1 - min(1.0, gAmbient + lit);
 	float3 col = gAmbientColor;
@@ -236,6 +285,63 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 	}
 	if (gPremultiply != 0) col *= cov;
 	return float4(col, cov);
+}
+
+
+// ---------------------------------------------------------------------------------------------------- global illumination
+// gpuGiSolid / gpuGiSeed / gpuGiStep in core/lumen_gpu.hpp, line for line. The seed pass draws one pixel per grid cell;
+// the step pass runs giSteps times, reading the previous step (gGi) and writing the next.
+bool GiSolid(int gx, int gy)
+{
+	[unroll] for (int sy = 0; sy < 4; ++sy)
+		[unroll] for (int sx = 0; sx < 4; ++sx)
+		{
+			const float2 p = float2(gx + (sx + 0.5) / 4, gy + (sy + 0.5) / 4) * gGiP.x;
+			const int2 c = int2(floor(p / gCell)) - gMask.xy;
+			if (c.x >= 0 && c.y >= 0 && c.x < gMask.z && c.y < gMask.w && gMaskTex.Load(int3(c, 0)) != 0) return true;
+		}
+	return false;
+}
+
+float4 GISeedPS(float4 pos : SV_Position) : SV_Target
+{
+	const int gx = gGiRect.x + (int)pos.x, gy = gGiRect.y + (int)pos.y;
+	if (GiSolid(gx, gy)) return float4(0, 0, 0, -1);
+	if (!GiSolid(gx - 1, gy) && !GiSolid(gx + 1, gy) && !GiSolid(gx, gy - 1) && !GiSolid(gx, gy + 1)) return float4(0, 0, 0, 0);
+	const float2 w = (float2(gx, gy) + 0.5) * gGiP.x;
+	float sum = 0;
+	float3 c = float3(0, 0, 0);
+	[loop] for (uint q = 0; q < gLightCount; ++q)
+	{
+		float3 rgb;
+		const float v = LightValue(gLights[q], w, rgb);
+		if (v <= 0) continue;
+		sum += v; c += v * rgb;
+	}
+	if (sum <= 0) return float4(0, 0, 0, 0);
+	const float k = min(1.0, sum) / sum;
+	return float4(c * k, sum * k);
+}
+
+float4 GIStepPS(float4 pos : SV_Position) : SV_Target
+{
+	const int2 p = int2(pos.xy);
+	const float4 c = gGi.Load(int3(p, 0));
+	if (c.a < 0) return c;
+	float4 best = c;
+	[unroll] for (int dy = -1; dy <= 1; ++dy)
+		[unroll] for (int dx = -1; dx <= 1; ++dx)
+		{
+			if (dx == 0 && dy == 0) continue;
+			const int2 n = p + int2(dx, dy);
+			if (n.x < 0 || n.y < 0 || n.x >= gGiRect.z || n.y >= gGiRect.w) continue;
+			const float4 nb = gGi.Load(int3(n, 0));
+			if (nb.a <= 0) continue;
+			if (dx != 0 && dy != 0 && gGi.Load(int3(n.x, p.y, 0)).a < 0 && gGi.Load(int3(p.x, n.y, 0)).a < 0) continue;
+			const float k = (dx != 0 && dy != 0) ? gGiP.w : gGiP.z;
+			if (nb.a * k > best.a) best = nb * k;
+		}
+	return best;
 }
 
 // ---------------------------------------------------------------------------------------------------- ray pass

@@ -179,6 +179,12 @@ In the order of the action menu.
   - Object: Object (it casts shadows from now on)
   - Integer: Lumen layer (lights and objects on the same Lumen layer interact: the objects cast shadows from those lights)
 
+### Effects
+- *Global effects*
+- **Set global illumination**: Set global illumination to <Global illumination>, reach <Reach in pixels: how far the bounced light travels from the wall>
+  - Float: Global illumination (0 to 100; 0 = off): light that hits walls lights the space around them, so lit rooms fill with soft light and light comes round corners. Direct3D 11 only
+  - Float: Reach in pixels: how far the bounced light travels from the wall (16 to 1024; 160 = default)
+
 ### Performance
 - **Set lightmap pixel size**: Set lightmap pixel size to <Lightmap pixel size: screen pixels per lighting pixel>
   - Integer: Lightmap pixel size: screen pixels per lighting pixel (1 = sharpest and slowest, 2 = balanced, 4 or more = faster and softer; up to 16)
@@ -258,6 +264,8 @@ In the order of the action menu.
 - **Memory usage**: `MemoryUsage$()` returns Text
 - **Soft shadow**: `LightSoftShadow(Light ID)` returns Float
 - **Haze**: `LightHaze(Light ID)` returns Float
+- **Global illumination**: `GlobalIllumination()` returns Float
+- **Global illumination reach**: `GlobalIlluminationReach()` returns Float
 
 ## Editor properties
 

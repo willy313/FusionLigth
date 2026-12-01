@@ -137,7 +137,7 @@ const KINDS = { actions: "Actions", conditions: "Conditions", expressions: "Expr
 const NEWNAME = { actions: "New action", conditions: "New condition", expressions: "New expression" };
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
 const clone = o => JSON.parse(JSON.stringify(o));
-const KEY = "lumen-menu-editor-v2-" + (() => { let h = 0; const s = JSON.stringify(DATA); for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return h; })();
+const KEY = "lumen-menu-editor-v3-" + (() => { let h = 0; const s = JSON.stringify(DATA); for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return h; })();
 let uid = 1;
 const nid = () => "n" + (uid++);
 
@@ -150,7 +150,9 @@ function fromSpec(list) {
   });
 }
 function freshMenus() { const m = {}; for (const k of ["actions", "conditions", "expressions"]) m[k] = fromSpec(DATA.menus[k]); return m; }
-function freshHidden() { return { actions: (DATA.hidden.actions || []).slice(), conditions: [], expressions: [] }; }
+// Entries already hidden in the extension (replaced or retired) are left out of the editor altogether.
+const RETIRED = { actions: new Set(DATA.hidden.actions || []), conditions: new Set(), expressions: new Set() };
+function freshHidden() { return { actions: [], conditions: [], expressions: [] }; }
 function fresh() {
   return { tab: "actions", sel: null, open: [], cur: { actions: clone(DATA.actions), conditions: clone(DATA.conditions), expressions: clone(DATA.expressions), props: clone(DATA.props) },
     menus: freshMenus(), hidden: freshHidden(), notes: {}, general: "", textMode: false, uid: 0 };
@@ -229,7 +231,7 @@ function parseText(text, k) {
       if (m[1] && m[1] !== it[m[2]].label) renames.push([m[2], m[1]]);
     } else { const label = m ? m[1] : s; parent.items.push({ id: nid(), t: "new", label, note: oldNew[label] ? oldNew[label].note : "" }); }
   });
-  return { menu: root.items, renames, missing: st.cur[k].map(x => x.fn).filter(f => !seen.has(f)) };
+  return { menu: root.items, renames, missing: st.cur[k].map(x => x.fn).filter(f => !seen.has(f) && !RETIRED[k].has(f)) };
 }
 const layoutText = k => toText(st.menus[k], k).join("\n");
 const origLayoutText = k => { const m = st.menus[k]; st.menus[k] = ORIG.menus[k]; const t = layoutText(k); st.menus[k] = m; return t; };
@@ -268,7 +270,7 @@ function renderMenus() {
   st.open.forEach((id, i) => { const n = list.find(x => x.id === id); list = n.items; html += panelHTML(k, list, i + 1, id); });
   const hid = st.hidden[k];
   view.innerHTML = "<div class=scroll><div class=stage id=stage>" + html + "</div></div>" +
-    "<div class='fm static' data-list=hidden><div class=cap>Not in the menu" + (k === "actions" ? " (still work in old events)" : "") + ": drag here to take out, or from here into the menu</div>" +
+    "<div class='fm static' data-list=hidden><div class=cap>Not in the menu: drag entries here to take them out, or from here back into the menu</div>" +
     (hid.length ? hid.map(fn => { const x = byFn(k)[fn]; return "<div class=mi draggable=true tabindex=0 data-hidden='" + esc(fn) + "'><span class=lab>" + esc(x ? x.label : fn) + "</span></div>"; }).join("") : "<div class=empty-sub>Nothing</div>") + "</div>";
   place();
   const w = warnings(k); document.getElementById("warn").innerHTML = w.map(s => "<p class=warn>" + esc(s) + "</p>").join("");
@@ -364,6 +366,7 @@ function changesText() {
   for (const k of ["actions", "conditions", "expressions"]) {
     const o = origFn(k);
     for (const x of st.cur[k]) {
+      if (RETIRED[k].has(x.fn)) continue;
       const a = o[x.fn], lines = [];
       if (a.label !== x.label) lines.push("  menu name: \"" + a.label + "\" -> \"" + x.label + "\"");
       if (a.title !== x.title) lines.push("  " + (k === "expressions" ? "expression name" : "event text") + ": \"" + a.title + "\" -> \"" + x.title + "\"");

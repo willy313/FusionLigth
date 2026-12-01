@@ -146,6 +146,13 @@ struct GpuFrame {
 	std::uint32_t ambientColor = 0;      // 0xRRGGBB, the colour of the darkness
 	bool tint = true;                    // coloured lights tint
 	bool premultiply = false;            // output colour multiplied by coverage (Direct3D 11 surfaces may expect it)
+	// Global illumination: light that hits walls lights the open space around them, up to giReach pixels, never through a
+	// wall. Worked out on a coarse grid of giCell pixels over the output plus a margin of giReach (see gpuReferenceGi).
+	float giStrength = 0;                // 0 = off, 1 = bounced light as bright as the light hitting the wall
+	float giReach = 0, giCell = 8;       // pixels
+	int giX = 0, giY = 0, giW = 0, giH = 0;   // the grid: first cell (in giCell units from the frame's corner) and size
+	int giSteps = 0;                     // spreading steps, one cell each
+	float giDecay = 1;                   // brightness kept per step (diagonal steps: giDecay ^ sqrt 2)
 	// obstacle mask: 16 bits per grid cell, bit k = Lumen layer k (layers above 14 share bit 14), bit 15 = backdrops
 	int maskX = 0, maskY = 0, maskW = 0, maskH = 0;   // in cells
 	// Fills w x h cells from (x, y), relative to maskX / maskY, into out (row-major, w per row). Set by the engine, valid
@@ -278,75 +285,175 @@ inline float gpuRayAt(const float* hits, int rays, float fpos) {
 	return hits[k];
 }
 
+// One light's contribution at frame pixel (wx, wy): its brightness there (0..1, after shape, shadow, soft shadow and light
+// images) and its colour (rgb, 0..1, projection included). Shared by the pixel shader and the global illumination seeds.
+inline float gpuLightValue(const GpuFrame& f, const GpuLight& L, float wx, float wy, float rgb[3]) {
+	const float kPi = 3.14159265358979f;
+	const float dx = wx - L.x, dy = wy - L.y, dist = std::sqrt(dx * dx + dy * dy);
+	if (dist >= L.radius) return 0;
+	const float shape = lightShapeFactor(L.sp, dx, dy, dist);
+	if (shape <= 0) return 0;                       // outside the light's shape (a cone's sides, an ellipse's rim)
+	float vis = 1;
+	if (L.rays > 0) {
+		const float fpos = (std::atan2(dy, dx) + kPi) * L.rays / (2 * kPi);
+		const float tolEmpty = f.soft, tolSolid = (std::max)(f.soft, L.edge);
+		auto inWall = [&]() {
+			const int cx = (int)std::floor(wx / f.cell) - f.maskX, cy = (int)std::floor(wy / f.cell) - f.maskY;
+			return (f.maskAt(cx, cy) & L.solidMask) != 0;
+		};
+		if (L.shadowSoft > 0) {
+			// Soft shadow: a light of this size seen from the pixel. First the nearest wall in front of the pixel within
+			// a window around its direction; then the penumbra's width at the pixel's distance (similar triangles:
+			// size * (distance - wall) / (wall * distance), in radians), and the share of rays across it that reach
+			// the pixel. Sharp where a shadow touches its wall, softer further away.
+			const float perRad = L.rays / (2 * kPi);
+			const float W = (std::min)(0.6f, 2 * L.shadowSoft / (std::max)(dist, 1.0f));
+			float hb = kGpuNoHit;
+			for (int t = -3; t <= 3; ++t) { const float h = gpuRayAt(L.hits, L.rays, fpos + t / 3.0f * W * perRad); if (h < dist && h < hb) hb = h; }
+			if (hb < kGpuNoHit) {
+				const float pen = (std::min)(W, L.shadowSoft * (dist - hb) / ((std::max)(hb, f.cell) * dist));
+				const float tol = inWall() ? tolSolid : tolEmpty;
+				float sum = 0;
+				for (int t = 0; t < 8; ++t) {
+					const float o = (t + 0.5f) / 8 * 2 - 1;
+					const float h = gpuRayAt(L.hits, L.rays, fpos + o * pen * perRad);
+					sum += (std::min)(1.0f, (std::max)(0.0f, (h + tol - dist) / f.soft));
+				}
+				vis = sum / 8;
+			}
+		} else {
+			int k0 = (int)fpos;
+			const float fr = fpos - (float)k0;
+			if (k0 >= L.rays) k0 -= L.rays; else if (k0 < 0) k0 += L.rays;
+			const int k1 = k0 + 1 == L.rays ? 0 : k0 + 1;
+			const float h0 = L.hits[k0], h1 = L.hits[k1];
+			if (dist <= (std::min)(h0, h1) + tolEmpty - f.soft) vis = 1;
+			else if (dist >= (std::max)(h0, h1) + tolSolid) vis = 0;
+			else {
+				const float tol = inWall() ? tolSolid : tolEmpty;
+				const float v0 = (std::min)(1.0f, (std::max)(0.0f, (h0 + tol - dist) / f.soft));
+				const float v1 = (std::min)(1.0f, (std::max)(0.0f, (h1 + tol - dist) / f.soft));
+				vis = v0 + (v1 - v0) * fr;
+			}
+		}
+	}
+	float prgb[3];
+	const float img = lightImageFactor(L.sp, L.mask, L.proj, dx, dy, prgb);
+	const float v = (std::min)(1.0f, (std::max)(0.0f, L.brightness * shape * vis * img));
+	rgb[0] = ((L.color >> 16) & 0xFF) / 255.0f * prgb[0]; rgb[1] = ((L.color >> 8) & 0xFF) / 255.0f * prgb[1]; rgb[2] = (L.color & 0xFF) / 255.0f * prgb[2];
+	return v;
+}
+
+// ---- global illumination (the shader's GISeedPS / GIStepPS and the sampling in PSMain mirror these)
+// A grid cell is a wall when any of 4 x 4 points across it is in a wall of any layer (so thin walls stop bounced light).
+inline bool gpuGiSolid(const GpuFrame& f, int gx, int gy) {
+	for (int sy = 0; sy < 4; ++sy)
+		for (int sx = 0; sx < 4; ++sx) {
+			const float wx = (gx + (sx + 0.5f) / 4) * f.giCell, wy = (gy + (sy + 0.5f) / 4) * f.giCell;
+			if (f.maskAt((int)std::floor(wx / f.cell) - f.maskX, (int)std::floor(wy / f.cell) - f.maskY) != 0) return true;
+		}
+	return false;
+}
+// Seed of grid cell (x, y): a wall cell is marked a < 0; an open cell next to a wall takes the direct light there (that
+// is the light the wall bounces back); other cells start dark. rgb = colour times brightness, a = brightness (at most 1).
+inline void gpuGiSeed(const GpuFrame& f, int x, int y, float o[4]) {
+	const int gx = f.giX + x, gy = f.giY + y;
+	o[0] = o[1] = o[2] = o[3] = 0;
+	if (gpuGiSolid(f, gx, gy)) { o[3] = -1; return; }
+	if (!gpuGiSolid(f, gx - 1, gy) && !gpuGiSolid(f, gx + 1, gy) && !gpuGiSolid(f, gx, gy - 1) && !gpuGiSolid(f, gx, gy + 1)) return;
+	const float wx = (gx + 0.5f) * f.giCell, wy = (gy + 0.5f) * f.giCell;
+	float sum = 0, r = 0, g = 0, b = 0;
+	const std::uint32_t n = (std::uint32_t)(std::min)((size_t)kGpuMaxLights, f.lights.size());
+	for (std::uint32_t q = 0; q < n; ++q) {
+		float rgb[3];
+		const float v = gpuLightValue(f, f.lights[q], wx, wy, rgb);
+		if (v <= 0) continue;
+		sum += v; r += v * rgb[0]; g += v * rgb[1]; b += v * rgb[2];
+	}
+	if (sum <= 0) return;
+	const float k = (std::min)(1.0f, sum) / sum;
+	o[0] = r * k; o[1] = g * k; o[2] = b * k; o[3] = sum * k;
+}
+// One spreading step: each open cell keeps the brightest of itself and its 8 neighbours (dimmed by one step; a diagonal
+// only between two cells that are not both walls), so light flows one cell per step around walls, never through them.
+inline void gpuGiStep(const GpuFrame& f, const std::vector<float>& in, std::vector<float>& out) {
+	out = in;
+	const float dd = std::pow(f.giDecay, 1.41421356f);
+	auto at = [&](int x, int y) { return &in[((size_t)y * f.giW + x) * 4]; };
+	for (int y = 0; y < f.giH; ++y)
+		for (int x = 0; x < f.giW; ++x) {
+			const float* c = at(x, y);
+			if (c[3] < 0) continue;
+			float best[4] = { c[0], c[1], c[2], c[3] };
+			for (int dy = -1; dy <= 1; ++dy)
+				for (int dx = -1; dx <= 1; ++dx) {
+					if (!dx && !dy) continue;
+					const int nx = x + dx, ny = y + dy;
+					if (nx < 0 || ny < 0 || nx >= f.giW || ny >= f.giH) continue;
+					const float* nb = at(nx, ny);
+					if (nb[3] <= 0) continue;
+					if (dx && dy && at(nx, y)[3] < 0 && at(x, ny)[3] < 0) continue;   // no slipping between diagonal walls
+					const float k = (dx && dy) ? dd : f.giDecay;
+					if (nb[3] * k > best[3]) { best[0] = nb[0] * k; best[1] = nb[1] * k; best[2] = nb[2] * k; best[3] = nb[3] * k; }
+				}
+			float* o = &out[((size_t)y * f.giW + x) * 4];
+			o[0] = best[0]; o[1] = best[1]; o[2] = best[2]; o[3] = best[3];
+		}
+}
+// The whole grid: seeds, then giSteps steps. Empty when global illumination is off.
+inline void gpuReferenceGi(const GpuFrame& f, std::vector<float>& gi) {
+	gi.clear();
+	if (f.giStrength <= 0 || f.giW <= 0 || f.giH <= 0) return;
+	gi.assign((size_t)f.giW * f.giH * 4, 0.0f);
+	for (int y = 0; y < f.giH; ++y) for (int x = 0; x < f.giW; ++x) gpuGiSeed(f, x, y, &gi[((size_t)y * f.giW + x) * 4]);
+	std::vector<float> next;
+	for (int s = 0; s < f.giSteps; ++s) { gpuGiStep(f, gi, next); gi.swap(next); }
+}
+// Bilinear sample of the grid at frame pixel (wx, wy); wall cells count as dark.
+inline void gpuGiSample(const GpuFrame& f, const std::vector<float>& gi, float wx, float wy, float o[4]) {
+	const float u = wx / f.giCell - f.giX - 0.5f, v = wy / f.giCell - f.giY - 0.5f;
+	const int x0 = (int)std::floor(u), y0 = (int)std::floor(v);
+	const float ax = u - x0, ay = v - y0;
+	o[0] = o[1] = o[2] = o[3] = 0;
+	for (int k = 0; k < 4; ++k) {
+		const int x = x0 + (k & 1), y = y0 + (k >> 1);
+		const float w = ((k & 1) ? ax : 1 - ax) * ((k >> 1) ? ay : 1 - ay);
+		if (x < 0 || y < 0 || x >= f.giW || y >= f.giH) continue;
+		const float* c = &gi[((size_t)y * f.giW + x) * 4];
+		if (c[3] <= 0) continue;
+		for (int m = 0; m < 4; ++m) o[m] += w * c[m];
+	}
+}
+
 // The pixel shader, in C++: lightmap pixel (i, j) as ARGB (alpha = coverage). Mirrors Engine::computeLight and the colour
 // composition in Engine::render, in floating point.
 // With tiles (as the shader uses them) only the tile's lights are visited; without, every light.
-inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const GpuTiles* tiles = nullptr) {
-	const float kPi = 3.14159265358979f;
+inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const GpuTiles* tiles = nullptr, const std::vector<float>* gi = nullptr) {
 	const float wx = f.originX + (i + 0.5f) * f.pixel, wy = f.originY + (j + 0.5f) * f.pixel;
 	float lit = 0, tw = 0, tr = 0, tg = 0, tb = 0, hw = 0, hzr = 0, hzg = 0, hzb = 0;
 	std::uint32_t first = 0, count = (std::uint32_t)(std::min)((size_t)kGpuMaxLights, f.lights.size());
 	if (tiles) { const size_t ti = (size_t)(j / kGpuTile) * tiles->tilesX + (i / kGpuTile); first = tiles->ranges[ti * 2]; count = tiles->ranges[ti * 2 + 1]; }
 	for (std::uint32_t q = 0; q < count; ++q) {
 		const GpuLight& L = f.lights[tiles ? tiles->indices[first + q] : q];
-		const float dx = wx - L.x, dy = wy - L.y, dist = std::sqrt(dx * dx + dy * dy);
-		if (dist >= L.radius) continue;
-		const float shape = lightShapeFactor(L.sp, dx, dy, dist);
-		if (shape <= 0) continue;                       // outside the light's shape (a cone's sides, an ellipse's rim)
-		float vis = 1;
-		if (L.rays > 0) {
-			const float fpos = (std::atan2(dy, dx) + kPi) * L.rays / (2 * kPi);
-			const float tolEmpty = f.soft, tolSolid = (std::max)(f.soft, L.edge);
-			auto inWall = [&]() {
-				const int cx = (int)std::floor(wx / f.cell) - f.maskX, cy = (int)std::floor(wy / f.cell) - f.maskY;
-				return (f.maskAt(cx, cy) & L.solidMask) != 0;
-			};
-			if (L.shadowSoft > 0) {
-				// Soft shadow: a light of this size seen from the pixel. First the nearest wall in front of the pixel within
-				// a window around its direction; then the penumbra's width at the pixel's distance (similar triangles:
-				// size * (distance - wall) / (wall * distance), in radians), and the share of rays across it that reach
-				// the pixel. Sharp where a shadow touches its wall, softer further away.
-				const float perRad = L.rays / (2 * kPi);
-				const float W = (std::min)(0.6f, 2 * L.shadowSoft / (std::max)(dist, 1.0f));
-				float hb = kGpuNoHit;
-				for (int t = -3; t <= 3; ++t) { const float h = gpuRayAt(L.hits, L.rays, fpos + t / 3.0f * W * perRad); if (h < dist && h < hb) hb = h; }
-				if (hb < kGpuNoHit) {
-					const float pen = (std::min)(W, L.shadowSoft * (dist - hb) / ((std::max)(hb, f.cell) * dist));
-					const float tol = inWall() ? tolSolid : tolEmpty;
-					float sum = 0;
-					for (int t = 0; t < 8; ++t) {
-						const float o = (t + 0.5f) / 8 * 2 - 1;
-						const float h = gpuRayAt(L.hits, L.rays, fpos + o * pen * perRad);
-						sum += (std::min)(1.0f, (std::max)(0.0f, (h + tol - dist) / f.soft));
-					}
-					vis = sum / 8;
-				}
-			} else {
-				int k0 = (int)fpos;
-				const float fr = fpos - (float)k0;
-				if (k0 >= L.rays) k0 -= L.rays; else if (k0 < 0) k0 += L.rays;
-				const int k1 = k0 + 1 == L.rays ? 0 : k0 + 1;
-				const float h0 = L.hits[k0], h1 = L.hits[k1];
-				if (dist <= (std::min)(h0, h1) + tolEmpty - f.soft) vis = 1;
-				else if (dist >= (std::max)(h0, h1) + tolSolid) vis = 0;
-				else {
-					const float tol = inWall() ? tolSolid : tolEmpty;
-					const float v0 = (std::min)(1.0f, (std::max)(0.0f, (h0 + tol - dist) / f.soft));
-					const float v1 = (std::min)(1.0f, (std::max)(0.0f, (h1 + tol - dist) / f.soft));
-					vis = v0 + (v1 - v0) * fr;
-				}
-			}
-		}
-		float prgb[3];
-		const float img = lightImageFactor(L.sp, L.mask, L.proj, dx, dy, prgb);
-		const float v = (std::min)(1.0f, (std::max)(0.0f, L.brightness * shape * vis * img));
+		float rgb[3];
+		const float v = gpuLightValue(f, L, wx, wy, rgb);
+		if (v <= 0) continue;
+		const float r = rgb[0], g = rgb[1], b = rgb[2];
 		lit += v;
-		const float r = ((L.color >> 16) & 0xFF) / 255.0f * prgb[0], g = ((L.color >> 8) & 0xFF) / 255.0f * prgb[1], b = (L.color & 0xFF) / 255.0f * prgb[2];
 		if (f.tint && (r < 1 || g < 1 || b < 1)) {
 			const float w = 1 - (std::min)(r, (std::min)(g, b)), vw = v * w;
 			tw += vw; tr += vw * r; tg += vw * g; tb += vw * b;
 		}
 		if (L.haze > 0) { const float hv = L.haze * v; hw += hv; hzr += hv * r; hzg += hv * g; hzb += hv * b; }   // haze: lit parts only
+	}
+	if (gi && !gi->empty() && f.giStrength > 0) {   // bounced light: added like one more light, in its colour
+		float s4[4];
+		gpuGiSample(f, *gi, wx, wy, s4);
+		if (s4[3] > 0) {
+			const float v = (std::min)(1.0f, f.giStrength * s4[3]), r = s4[0] / s4[3], g = s4[1] / s4[3], b = s4[2] / s4[3];
+			lit += v;
+			if (f.tint && (r < 1 || g < 1 || b < 1)) { const float w = 1 - (std::min)(r, (std::min)(g, b)), vw = v * w; tw += vw; tr += vw * r; tg += vw * g; tb += vw * b; }
+		}
 	}
 	const float a = 1 - (std::min)(1.0f, f.ambient + lit);
 	float cr = ((f.ambientColor >> 16) & 0xFF) / 255.0f, cg = ((f.ambientColor >> 8) & 0xFF) / 255.0f, cb = (f.ambientColor & 0xFF) / 255.0f;

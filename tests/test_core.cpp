@@ -815,6 +815,43 @@ static void test_light_shapes() {
 }
 
 // Light images: a mask (black blocks, transparent passes) and a projection (tints), turning with the light.
+static void test_global_illumination() {
+	// A wall from the top down to y 300 with a gap below; the light is left of it. Right of the wall, near the gap, no
+	// direct light arrives, but light bounced off the wall's lit side comes round its end. A closed room gets none.
+	auto build = [](Engine& e, float strength) {
+		e.addObstacle(0, { 200, 0, 216, 300 });
+		e.addObstacle(0, { 296, 16, 384, 24 }); e.addObstacle(0, { 296, 96, 384, 104 });   // a closed room: 296..384 x 16..104
+		e.addObstacle(0, { 296, 16, 304, 104 }); e.addObstacle(0, { 376, 16, 384, 104 });
+		Light L = mk(1, 100, 150, 320); L.edge = 0; L.falloff = 0.5f; e.setLight(L);
+		e.setGlobalIllumination(strength, 200);
+		e.setGpuMode(true); e.render(V);
+	};
+	Engine off(400, 400, S(2)), on(400, 400, S(2));
+	build(off, 0); build(on, 0.8f);
+	GpuFrame f0, f1; off.gpuFrame(f0); on.gpuFrame(f1);
+	CHECK(f0.giStrength == 0 && f0.giW == 0 && f1.giStrength > 0.79f && f1.giW > 0 && f1.giSteps == 200 / 8 && f1.giCell == 8);
+	CHECK(f1.giX * f1.giCell <= f1.originX - 200 && (f1.giX + f1.giW) * f1.giCell >= f1.originX + f1.width * f1.pixel + 200);
+	std::vector<float> gi0, gi1; gpuReferenceGi(f0, gi0); gpuReferenceGi(f1, gi1);
+	CHECK(gi0.empty() && gi1.size() == (size_t)f1.giW * f1.giH * 4);
+	auto cov = [](const GpuFrame& f, const std::vector<float>& gi, float wx, float wy) {
+		const int i = (int)((wx - f.originX) / f.pixel), j = (int)((wy - f.originY) / f.pixel);
+		return (int)(gpuReferencePixel(f, i, j, nullptr, gi.empty() ? nullptr : &gi) >> 24);
+	};
+	CHECK(cov(f0, gi0, 260, 280) == 255);                    // in the wall's shadow: no direct light
+	CHECK(cov(f1, gi1, 260, 280) < 235);                     // bounced light came round the end of the wall
+	CHECK(cov(f1, gi1, 340, 60) == 255 && cov(f0, gi0, 340, 60) == 255);   // nothing gets into the closed room
+	CHECK(cov(f1, gi1, 150, 150) <= cov(f0, gi0, 150, 150)); // in the light it only adds
+	CHECK(cov(f1, gi1, 392, 130) >= 248);                    // about the reach round the corner: faded out
+	// walls stop the spreading even where they are thinner than a grid cell
+	{
+		Engine t(400, 400, S(2));
+		t.addObstacle(0, { 200, 0, 202, 400 });             // 2 px thick, from top to bottom
+		Light L = mk(1, 100, 200, 320); L.edge = 0; t.setLight(L); t.setGlobalIllumination(1, 200); t.setGpuMode(true); t.render(V);
+		GpuFrame f; t.gpuFrame(f); std::vector<float> gi; gpuReferenceGi(f, gi);
+		CHECK(cov(f, gi, 250, 200) == 255);
+	}
+}
+
 static void test_light_effects() {
 	// Soft shadow and haze, in the graphics card's shading (gpuReferencePixel; the shader mirrors it line for line).
 	auto frameFor = [](float soft, float haze, GpuFrame& f, Engine& e) {
@@ -1159,7 +1196,7 @@ int main() {
 	test_light_inside_caster(); test_culling_and_cache(); test_selective_invalidation();
 	test_upsert_and_limits(); test_brightness_sum_clamps(); test_attachment(); test_dynamic_caster();
 	test_clear_obstacles_and_resize(); test_divisors(); test_set_divisor(); test_huge_radius(); test_shaped_casters(); test_resize_changes_cell();
-	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_backdrop_recheck(); test_align(); test_mask_decoders(); test_direct_writers(); test_gpu_matches_cpu(); test_uniform_scroll(); test_soft_compositor(); test_gpu_tiles_edges(); test_gpu_rays(); test_light_shapes(); test_light_images(); test_light_effects();
+	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_backdrop_recheck(); test_align(); test_mask_decoders(); test_direct_writers(); test_gpu_matches_cpu(); test_uniform_scroll(); test_soft_compositor(); test_gpu_tiles_edges(); test_gpu_rays(); test_light_shapes(); test_light_images(); test_light_effects(); test_global_illumination();
 	std::printf("%d checks, %d failed\n", g_checks, g_fail);
 	bench();
 	return g_fail ? 1 : 0;

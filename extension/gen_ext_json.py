@@ -165,6 +165,9 @@ ACTIONS = [
      [(I, "Light ID"), (F, "Soft shadow: the light's size in pixels (0 = hard shadows, up to 255). Shadows are sharp where they touch their wall and softer further away. Direct3D 11 only")], "Lights"),
  Act("SetLightHaze", "Haze", "Set haze of light %0 to %1",
      [(I, "Light ID"), (F, "Haze (0 to 100): a veil of the light's colour over what it lights, like light in dusty or foggy air; shadows stay clear. Direct3D 11 only")], "Lights"),
+ Act("SetGlobalIllumination", "Set global illumination", "Set global illumination to %0, reach %1",
+     [(F, "Global illumination (0 to 100; 0 = off): light that hits walls lights the space around them, so lit rooms fill with soft light and light comes round corners. Direct3D 11 only"),
+      (F, "Reach in pixels: how far the bounced light travels from the wall (16 to 1024; 160 = default)")], "Effects"),
 ]
 
 # Not in the menu: the retired ones, and "Set light radius" (replaced by Set light shape and size > Circle; still works in
@@ -214,6 +217,7 @@ ACTION_MENU = [
    ("Remove shadow casting objects", ["RemoveShadowCasterObject", "RemoveObstacleRect", "---", "RemoveAllShadowCasterObjects", "ClearObstacles"]),
    ("Shadow settings", ["SetShadowShape", "SetObjectShadowLayer"]),
  ]),
+ ("Effects", ["(Global effects)", "SetGlobalIllumination"]),
  ("Performance", ["SetQuality", "SetMaxRays", "SetShadowPrecision", "SetColoredLights", "SetFrameSkipping", "SetMaxTextureUpdates", "---", "CreateCrashReport", "CreateLogFile"]),
  ("Light debug", ["SetRenderOptions", "ShowBlendTest", "DebugShadowMask", "DebugShadowSource", "DebugBackdropMeaning", "DebugGpuPremultiply", "DebugGpuRays", "DebugStandardDrawing", "---", "DebugCrashNow"]),
  "---",
@@ -255,6 +259,8 @@ EXPRESSIONS = [
  Exp("MemoryUsage", "Memory usage", "MemoryUsage$(", T, [], "Performance"),
  Exp("LightSoftShadow", "Soft shadow", "LightSoftShadow(", F, [(I, "Light ID")], "Lights"),
  Exp("LightHaze", "Haze", "LightHaze(", F, [(I, "Light ID")], "Lights"),
+ Exp("GlobalIllumination", "Global illumination", "GlobalIllumination(", F, [], "Effects"),
+ Exp("GlobalIlluminationReach", "Global illumination reach", "GlobalIlluminationReach(", F, [], "Effects"),
 ]
 
 # The expression menu, laid out like the action menu ("---" separators, "(Heading)" greyed lines, (name, [...]) submenus).
@@ -279,6 +285,7 @@ EXPRESSION_MENU = [
      "LightLumenLayer", "LightEnabled",
    ]),
  ]),
+ ("Effects", ["GlobalIllumination", "GlobalIlluminationReach"]),
  ("Performance", ["RenderMethod", "MemoryUsage"]),
  ("Light debug", ["DebugInfo", "LastError"]),
 ]
