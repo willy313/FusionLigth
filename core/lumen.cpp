@@ -506,6 +506,10 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 		}
 		return false;
 	};
+	// the cells whose fill changed (sent alone to the graphics card when nothing else did)
+	int bx0 = W, by0 = H, bx1 = 0, by1 = 0;
+	auto grow = [&](int x0, int y0, int x1, int y1) { bx0 = std::min(bx0, std::max(0, x0)); by0 = std::min(by0, std::max(0, y0)); bx1 = std::max(bx1, std::min(W, x1)); by1 = std::max(by1, std::min(H, y1)); };
+	bool full = false;
 	// walls changed since the wall grids were made: only the cells round the changes are looked at again
 	if (solidWalls_ != wallsVersion_) {
 		for (auto& kv : solidCache_) {
@@ -514,6 +518,7 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 				const int x0 = std::max(0, (int)std::floor(r.l / cell) - f.arX - 1), x1 = std::min(W, (int)std::ceil(r.r / cell) - f.arX + 1);
 				const int y0 = std::max(0, (int)std::floor(r.t / cell) - f.arY - 1), y1 = std::min(H, (int)std::ceil(r.b / cell) - f.arY + 1);
 				for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) kv.second[(size_t)y * W + x] = cellSolid(src, kv.first == -2, x, y);
+				if (kv.first == -2) grow(x0, y0, x1, y1);
 			}
 		}
 		areaDirty_.clear(); solidWalls_ = wallsVersion_;
@@ -543,6 +548,7 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 		const int layer = L ? L->layer : 0;
 		const bool sameGrid = R.cell == cell && R.gx0 == f.arX && R.gy0 == f.arY && R.w == W && R.h == H;
 		const bool seedInside = R.isIn(f.arX + sx, f.arY + sy);
+		if (R.cur.empty() && !areaWallsReady_) { keep[g.id] = std::move(R); continue; }   // a new fill waits for the walls
 		if (!(sameGrid && R.wallsVer == wallsVersion_ && R.layer == layer && seedInside)) {
 			const std::vector<std::uint8_t>& solid = solidFor(layer);
 			std::vector<std::uint8_t> fill((size_t)W * H, 0);
@@ -566,10 +572,14 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 					for (int x = 0; x < W; ++x) {
 						const bool now = fill[(size_t)y * W + x] != 0, before = R.isIn(f.arX + x, f.arY + y);
 						count += now;
-						diff += now != before && (sameGrid || (f.arX + x >= R.gx0 && f.arY + y >= R.gy0 && f.arX + x < R.gx0 + R.w && f.arY + y < R.gy0 + R.h));
+						if (now != before) { grow(x, y, x + 1, y + 1); if (sameGrid || (f.arX + x >= R.gx0 && f.arY + y >= R.gy0 && f.arX + x < R.gx0 + R.w && f.arY + y < R.gy0 + R.h)) ++diff; }
 					}
-				if (!R.cur.empty() && diff > std::max(16L, count / 50) && L && L->areaFade > 0) {   // fade from the old space to the new
-					R.old = std::move(R.cur); R.ogx0 = R.gx0; R.ogy0 = R.gy0; R.ow = R.w; R.oh = R.h; R.fadeStart = time_;
+				if (!sameGrid) full = true;
+				if (R.cur.empty()) {                     // a new fill: in from nothing over the fade time
+					full = true;
+					if (L && L->areaFade > 0) { R.old.assign((size_t)W * H, 0); R.ogx0 = f.arX; R.ogy0 = f.arY; R.ow = W; R.oh = H; R.fadeStart = time_; }
+				} else if (diff > std::max(16L, count / 50) && L && L->areaFade > 0) {   // fade from the old space to the new
+					R.old = std::move(R.cur); R.ogx0 = R.gx0; R.ogy0 = R.gy0; R.ow = R.w; R.oh = R.h; R.fadeStart = time_; full = true;
 				}
 				R.cur = std::move(fill); changed = true;
 			}
@@ -579,16 +589,22 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 		if (R.fadeStart >= 0) fading = true;
 		keep[g.id] = std::move(R);
 	}
-	if (keep.size() != regions_.size()) changed = true;
+	if (keep.size() != regions_.size()) { changed = true; full = true; }
 	regions_.swap(keep);
-	if (!changed && !fading && regionCache_ && params == regionParams_ && !solidCache_.empty()) {
+	const bool wallsMoved = bx1 > bx0 && by1 > by0;
+	if (!changed && !fading && !wallsMoved && regionCache_ && params == regionParams_ && !solidCache_.empty()) {
 		f.arRegion = regionCache_; f.arRegionVersion = arRegionVersion_;      // nothing changed: the same fill
 		return;
 	}
+	if (fading || params != regionParams_ || !regionCache_ || regionCache_->size() != (size_t)W * H * 4) full = true;
+	if (!full && !(bx1 > bx0 && by1 > by0)) { f.arRegion = regionCache_; f.arRegionVersion = arRegionVersion_; return; }
 	// compose: per cell rgb = the fills (colour x strength, faded), a = 0 wall (any layer), 1 open
+	// (all of it, or only the changed box on a copy of the last one)
 	const std::vector<std::uint8_t>& any = solidFor(-2);
-	auto out = std::make_shared<std::vector<float>>((size_t)W * H * 4, 0.0f);
-	for (size_t i = 0; i < any.size(); ++i) (*out)[i * 4 + 3] = any[i] ? 0.0f : 1.0f;
+	if (full) { bx0 = 0; by0 = 0; bx1 = W; by1 = H; }
+	auto out = full ? std::make_shared<std::vector<float>>((size_t)W * H * 4, 0.0f) : std::make_shared<std::vector<float>>(*regionCache_);
+	for (int y = by0; y < by1; ++y)
+		for (int x = bx0; x < bx1; ++x) { float* o = &(*out)[((size_t)y * W + x) * 4]; o[0] = o[1] = o[2] = 0; o[3] = any[(size_t)y * W + x] ? 0.0f : 1.0f; }
 	for (size_t li = 0; li < f.lights.size(); ++li) {
 		const GpuLight& g = f.lights[li];
 		if (g.area <= 0) continue;
@@ -604,8 +620,8 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 		}
 		const float k = g.area * std::min(1.0f, g.brightness);
 		const float cr = ((g.color >> 16) & 0xFF) / 255.0f * k, cg = ((g.color >> 8) & 0xFF) / 255.0f * k, cb = (g.color & 0xFF) / 255.0f * k;
-		for (int y = 0; y < H; ++y)
-			for (int x = 0; x < W; ++x) {
+		for (int y = by0; y < by1; ++y)
+			for (int x = bx0; x < bx1; ++x) {
 				const float w = (R.isIn(f.arX + x, f.arY + y) ? t : 0.0f) + (R.fadeStart >= 0 && R.wasIn(f.arX + x, f.arY + y) ? 1 - t : 0.0f);
 				if (w <= 0) continue;
 				const size_t i = (size_t)y * W + x;
@@ -616,6 +632,7 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 	regionCache_ = out; regionParams_ = params;
 	++arRegionVersion_;
 	f.arRegion = regionCache_; f.arRegionVersion = arRegionVersion_;
+	if (full) f.arBoxW = -1; else { f.arBoxX = bx0; f.arBoxY = by0; f.arBoxW = bx1 - bx0; f.arBoxH = by1 - by0; }
 }
 
 Engine::Memory Engine::memory() const {

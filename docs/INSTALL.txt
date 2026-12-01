@@ -246,7 +246,9 @@ every open part of the screen (plus 256 px round it) connected to the light, eve
 the player is in is lit. Walls of the light's own Lumen layer and backdrops (when they block it) stop it; outside the
 frame counts as wall. "Casts shadows" 1: the fill plus the light itself, with its shape and shadows on top. 0: only the
 even fill; the light itself is not drawn. Walls read later (as Lumen reads the screen, or a caster moves) are drawn at
-once and the fill follows them; only the grid cells round a wall change are looked at again. When the lit space changes a lot (a door opens, another
+once and the fill follows them; only the grid cells round a wall change are looked at again, and only those are sent to
+the graphics card. A new area light's fill waits until the backdrops round the window are read, then fades in (over its
+fade time), so it never shows through walls not read yet. When the lit space changes a lot (a door opens, another
 room entered) old and new cross-fade over the fade time (0 = at once); small changes (a shadow caster moving inside the
 room) apply at once. With an area light on, backdrops are read over the whole fill area, not only the lights' reach.
 Found with a flood fill on the processor, done again only when walls change or the light moves to a cell outside the

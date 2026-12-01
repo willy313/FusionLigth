@@ -173,7 +173,7 @@ public:
 		return std::string(rayOk_ ? "ray pass ready" : "ray pass not available") + ", light rows recast on the card " + std::to_string(raysCast_) +
 			", light images sent " + std::to_string(imageUploads_) + (imagesDropped_ ? ", images left out (over " + std::to_string(kImageSlots) + " in one pass) " + std::to_string(imagesDropped_) : std::string()) +
 			", obstacle map sent whole " + std::to_string(maskFullUploads_) + " times, in pieces " + std::to_string(maskPartial_) +
-			", area lights " + (!arOk_ ? std::string("not available") : arSteps_ ? std::to_string(arW_) + "x" + std::to_string(arH_) + " grid, " + std::to_string(arSteps_) + " steps" : std::string("none")) + (regUploads_ ? ", enclosed space fill sent " + std::to_string(regUploads_) + " times" : std::string()) +
+			", area lights " + (!arOk_ ? std::string("not available") : arSteps_ ? std::to_string(arW_) + "x" + std::to_string(arH_) + " grid, " + std::to_string(arSteps_) + " steps" : std::string("none")) + (regUploads_ ? ", enclosed space fill sent " + std::to_string(regUploads_) + " times (" + std::to_string(regPartial_) + " in pieces)" : std::string()) +
 			", global illumination " + (!giOk_ ? std::string("not available") : giSteps_ ? std::to_string(giW_) + "x" + std::to_string(giH_) + " grid, " + std::to_string(giSteps_) + " steps" : std::string("off"));
 	}
 
@@ -426,14 +426,19 @@ public:
 				regW_ = f.arW; regH_ = f.arH; regVersion_ = ~0ull;
 			}
 			if (regTex_ && regVersion_ != f.arRegionVersion) {
-				regBytes_.resize((size_t)f.arW * f.arH);
+				// only the changed cells when this is the very next version of the fill we hold (a caster moving in the room)
+				const bool part = f.arBoxW > 0 && regVersion_ + 1 == f.arRegionVersion;
+				const int bx = part ? f.arBoxX : 0, by = part ? f.arBoxY : 0, bw = part ? f.arBoxW : f.arW, bh = part ? f.arBoxH : f.arH;
+				regBytes_.resize((size_t)bw * bh);
 				auto q = [](float x) { return (std::uint32_t)(std::min)(255.0f, (std::max)(0.0f, x * 255.0f + 0.5f)); };
-				for (size_t i = 0; i < regBytes_.size(); ++i) {
-					const float* c = &(*f.arRegion)[i * 4];   // alpha: 0 wall, 1 open
-					regBytes_[i] = q(c[0]) | (q(c[1]) << 8) | (q(c[2]) << 16) | (q(c[3]) << 24);
-				}
-				ctx_->UpdateSubresource(regTex_, 0, nullptr, regBytes_.data(), (UINT)(f.arW * 4), 0);
-				passBytes_ += regBytes_.size() * 4; regVersion_ = f.arRegionVersion; ++regUploads_;
+				for (int y = 0; y < bh; ++y)
+					for (int x = 0; x < bw; ++x) {
+						const float* c = &(*f.arRegion)[((size_t)(by + y) * f.arW + (bx + x)) * 4];   // alpha: 0 wall, 1 open
+						regBytes_[(size_t)y * bw + x] = q(c[0]) | (q(c[1]) << 8) | (q(c[2]) << 16) | (q(c[3]) << 24);
+					}
+				D3D11_BOX box = { (UINT)bx, (UINT)by, 0, (UINT)(bx + bw), (UINT)(by + bh), 1 };
+				ctx_->UpdateSubresource(regTex_, 0, part ? &box : nullptr, regBytes_.data(), (UINT)(bw * 4), 0);
+				passBytes_ += regBytes_.size() * 4; regVersion_ = f.arRegionVersion; ++regUploads_; if (part) ++regPartial_;
 			}
 			regResult = regSrv_;
 		}
@@ -627,7 +632,7 @@ private:
 	ID3D11Texture2D* arTex_[2] = { nullptr, nullptr }; ID3D11ShaderResourceView* arSrv_[2] = { nullptr, nullptr }; ID3D11RenderTargetView* arRtv_[2] = { nullptr, nullptr };
 	bool arOk_ = false; int arW_ = 0, arH_ = 0, arTexW_ = 0, arTexH_ = 0, arSteps_ = 0;
 	ID3D11Texture2D* regTex_ = nullptr; ID3D11ShaderResourceView* regSrv_ = nullptr; int regW_ = 0, regH_ = 0;   // mode 1 fill
-	std::uint64_t regVersion_ = ~0ull; std::vector<std::uint32_t> regBytes_; long regUploads_ = 0;
+	std::uint64_t regVersion_ = ~0ull; std::vector<std::uint32_t> regBytes_; long regUploads_ = 0, regPartial_ = 0;
 	ID3D11Texture2D* giTex_[2] = { nullptr, nullptr }; ID3D11ShaderResourceView* giSrv_[2] = { nullptr, nullptr }; ID3D11RenderTargetView* giRtv_[2] = { nullptr, nullptr };
 	bool giOk_ = false; int giW_ = 0, giH_ = 0, giTexW_ = 0, giTexH_ = 0, giSteps_ = 0;
 	ID3D11Texture2D* maskTex_ = nullptr; ID3D11ShaderResourceView* maskSrv_ = nullptr; int maskW_ = 0, maskH_ = 0;

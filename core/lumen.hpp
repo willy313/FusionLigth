@@ -169,6 +169,9 @@ public:
 	bool setAreaFill(int id, float fadeSeconds, bool shadows);   // area light: fade time, fill shaded by the light's shadows
 	bool setSpill(int id, float amount);        // light spill, 0..1
 	void advanceTime(double seconds);           // the game's clock, for fades (the extension calls it every frame)
+	// Area lights: whether the walls round the window have all been read (the extension's backdrop reading). A new area
+	// light's fill waits for it, so it never shows through walls that are not read yet.
+	void setAreaWallsReady(bool ready) { if (ready != areaWallsReady_) { areaWallsReady_ = ready; if (ready && !regions_.empty()) dirty_ = true; } }
 	bool setMask(int id, std::shared_ptr<const LightImage> image);        // null removes it
 	bool setProjection(int id, std::shared_ptr<const LightImage> image);
 	bool setLayer(int id, int layer);
@@ -319,6 +322,7 @@ private:
 	GridKey solidKey_;
 	std::uint64_t solidWalls_ = ~0ull;               // walls version the wall grids were made for
 	std::vector<IRect> areaDirty_;                   // wall changes (frame pixels) not yet in the wall grids
+	bool areaWallsReady_ = true;
 	std::unordered_map<int, std::vector<std::uint8_t>> solidCache_;   // key: Lumen layer, or -2 for walls of any layer
 	std::shared_ptr<const std::vector<float>> regionCache_;
 	std::string regionParams_;                       // the lights' settings the cached fill was made with

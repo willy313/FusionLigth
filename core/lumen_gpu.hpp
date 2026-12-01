@@ -168,6 +168,8 @@ struct GpuFrame {
 	// arRegionVersion changes whenever it changes (kept by the engine, shared, never copied).
 	std::shared_ptr<const std::vector<float>> arRegion;
 	std::uint64_t arRegionVersion = 0;
+	// the cells that changed since the previous version (arRegionVersion - 1); arBoxW < 0 = all of it
+	int arBoxX = 0, arBoxY = 0, arBoxW = -1, arBoxH = 0;
 	float giDepth = 0;                   // how deep bounced light reaches into walls: the lights' depth into walls (the largest)
 	// obstacle mask: 16 bits per grid cell, bit k = Lumen layer k (layers above 14 share bit 14), bit 15 = backdrops
 	int maskX = 0, maskY = 0, maskW = 0, maskH = 0;   // in cells

@@ -1689,6 +1689,7 @@ REFLAG Extension::LumenHandle() {
 	updateExtCasters(*this, S);
 	S.engine.updateCasters([this, &S](long o, lumen::CasterInfo& ci) { return objCaster(*this, S, o, ci); });
 	scanBackdrops(*this, S, v);
+	S.engine.setAreaWallsReady(!S.backdropObstacles || S.scanner.idle());   // a new area light's fill waits for the walls
 
 	// Light calculation frame skipping: right after an expensive update (calculation + upload), up to frameSkipMax frames
 	// neither recalculate nor upload, as long as the last upload still covers the window. Pending changes are kept by the
