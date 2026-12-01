@@ -878,9 +878,12 @@ static void test_area_light() {
 		GpuFrame f3; e.gpuFrame(f3);
 		const float half = gpuRegionValue(f3, 300, 200, c);
 		CHECK(half > 0.15f && half < 0.35f);                      // half way
+		CHECK(f3.arRegionVersion == f2.arRegionVersion && f3.arRegion == f2.arRegion);   // fading: the fill is not made or sent again
+		CHECK(f2.arRegionPrev && f3.arRegionPrev == f2.arRegionPrev && f3.arPrevVersion == f2.arPrevVersion && f3.arFadeT > f2.arFadeT);   // only the fade position moves
 		e.advanceTime(0.3); e.render(V);
 		GpuFrame f4; e.gpuFrame(f4);
 		CHECK(gpuRegionValue(f4, 300, 200, c) > 0.45f && gpuRegionValue(f4, 180, 380, c) > 0.45f);   // both rooms lit
+		CHECK(!f4.arRegionPrev && f4.arFadeT == 1);              // the fade is over: its start is dropped
 		// a fade time of 0: at once; and a small change (a caster moving in the room) never fades
 		e.setAreaFill(1, 0, false); e.addObstacle(0, { 200, 180, 216, 220 }); e.render(V);
 		GpuFrame f5; e.gpuFrame(f5);
@@ -899,6 +902,21 @@ static void test_area_light() {
 		CHECK(f9.arRegion == f8.arRegion && f9.arRegionVersion == f8.arRegionVersion);
 		// setting the effect is drawn at once (the light does not have to move)
 		e.setArea(1, 0.2f); CHECK(e.render(V));
+	}
+	{   // the area grid snaps to blocks of cells: scrolling a little keeps the same grid, so the fill and walls are not made again
+		Engine e(400, 400, S(2));
+		e.addObstacle(0, { 200, 0, 216, 400 });
+		Light L = mk(1, 60, 200, 50); L.edge = 0; e.setLight(L);
+		e.setArea(1, 0.5f); e.setAreaFill(1, 0, true); e.setGpuMode(true);
+		View v = V; e.render(v); GpuFrame f0; e.gpuFrame(f0);
+		CHECK(f0.arX % kAreaBlock == 0 && f0.arY % kAreaBlock == 0 && f0.arW % kAreaBlock == 0 && f0.arH % kAreaBlock == 0);
+		int same = 0;
+		for (int k = 1; k <= 8; ++k) {
+			v.camX = k * 4; e.advanceTime(1.0 / 60); e.render(v);
+			GpuFrame f1; e.gpuFrame(f1);
+			same += f1.arX == f0.arX && f1.arW == f0.arW && f1.arRegionVersion == f0.arRegionVersion;
+		}
+		CHECK(same >= 7);
 	}
 	{   // casts shadows 0: only the even fill shows (the light itself is not drawn); 1: the fill plus the light
 		auto run = [](bool shadows, float wx, float wy) {

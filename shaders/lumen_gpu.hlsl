@@ -54,10 +54,12 @@ cbuffer GI : register(b3)
 cbuffer Area : register(b4)
 {
 	int4 gArRect;   // first cell x, y (in cells of gArP.x pixels), width, height
-	float4 gArP;    // cell size in pixels, fade length in pixels, depth into walls, flags: 1 = spill grid, 2 = area fill, 4 = hide outside it
+	float4 gArP;    // cell size in pixels, fade length in pixels, depth into walls, flags: 1 = spill grid, 2 = area fill, 4 = hide outside it, 8 = cross-fade
+	float4 gArQ;    // x: how far the cross-fade from gRegionPrev to gRegion is (0..1)
 };
 Texture2D<float4> gArea : register(t6);   // area light grid (PSMain: the result; AreaStepPS / AreaBlurPS: the previous step)
 Texture2D<float4> gRegion : register(t7); // area lights: the fill per cell (rgb); a x 255 = 0 wall, 1 + 254 x hiding cover (made on the processor)
+Texture2D<float4> gRegionPrev : register(t8); // the fill as shown when the cross-fade started (flag 8)
 
 // Ray pass: which rows of the ray texture to recast (one instance per row) and the texture's size.
 cbuffer Rays : register(b2)
@@ -178,6 +180,14 @@ float4 GiWeights(float t)
 	return float4((1 - t) * (1 - t) * (1 - t) / 6, (3 * t3 - 6 * t2 + 4) / 6, (-3 * t3 + 3 * t2 + 3 * t + 1) / 6, t3 / 6);
 }
 
+// gpuRegionCell: one cell of the fill as shown (during a cross-fade, the start blended into it).
+float4 RegionCell(int x, int y)
+{
+	const float4 c = gRegion.Load(int3(x, y, 0));
+	if (((uint)gArP.w & 8) == 0) return c;
+	return lerp(gRegionPrev.Load(int3(x, y, 0)), c, gArQ.x);
+}
+
 // gpuRegionValue: the area light fill at frame pixel w (brightness; rgb its colour).
 float RegionValue(float2 w, out float3 rgb)
 {
@@ -192,7 +202,7 @@ float RegionValue(float2 w, out float3 rgb)
 		{
 			const int x = x0 - 1 + i, y = y0 - 1 + j;
 			if (x < 0 || y < 0 || x >= gArRect.z || y >= gArRect.w) continue;
-			const float4 c = gRegion.Load(int3(x, y, 0));
+			const float4 c = RegionCell(x, y);
 			if (c.a * 255 < 0.5) continue;
 			const float wt = wx[i] * wy[j];
 			tw += wt; o += wt * c.rgb;
@@ -216,7 +226,7 @@ float RegionCover(float2 w)
 		{
 			const int x = x0 - 1 + i, y = y0 - 1 + j;
 			if (x < 0 || y < 0 || x >= gArRect.z || y >= gArRect.w) continue;
-			const float a = gRegion.Load(int3(x, y, 0)).a * 255;
+			const float a = RegionCell(x, y).a * 255;
 			if (a < 0.5) continue;
 			const float wt = wx[i] * wy[j];
 			tw += wt; o += wt * (a - 1) / 254.0;

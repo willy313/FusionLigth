@@ -267,7 +267,7 @@ bool Engine::setAreaFill(int id, float fadeSeconds, bool shadows, bool hideOutsi
 bool Engine::setSpill(int id, float amount) { LUMEN_EDIT(id, n.spill = std::max(0.0f, std::min(1.0f, amount))) }
 void Engine::advanceTime(double seconds) {
 	time_ += std::max(0.0, seconds);
-	for (const auto& kv : regions_) if (kv.second.fadeStart >= 0) { dirty_ = true; break; }   // a fade in progress: draw again
+	if (regionPrev_) dirty_ = true;                   // a fade in progress: draw again (the card blends; nothing is sent)
 }
 bool Engine::setArea(int id, float amount) { LUMEN_EDIT(id, n.area = std::max(0.0f, std::min(1.0f, amount))) }
 bool Engine::setHaze(int id, float amount) { LUMEN_EDIT(id, n.haze = std::max(0.0f, std::min(1.0f, amount))) }
@@ -382,9 +382,11 @@ void Engine::gpuFrame(GpuFrame& f) {
 		f.arRegion.reset();
 		if (margin > 0) {
 			f.arCell = std::max(std::max(8.0f, 4.0f * d), maxR / 48.0f);
-			f.arX = (int)std::floor((f.originX - margin) / f.arCell); f.arY = (int)std::floor((f.originY - margin) / f.arCell);
-			f.arW = (int)std::ceil((f.originX + gw_ * d + margin) / f.arCell) - f.arX;
-			f.arH = (int)std::ceil((f.originY + gh_ * d + margin) / f.arCell) - f.arY;
+			// snapped to blocks of kAreaBlock cells: scrolling inside a block keeps the grid (and everything made on it)
+			const int B = kAreaBlock;
+			f.arX = floorDiv((int)std::floor((f.originX - margin) / f.arCell), B) * B; f.arY = floorDiv((int)std::floor((f.originY - margin) / f.arCell), B) * B;
+			f.arW = ceilDiv((int)std::ceil((f.originX + gw_ * d + margin) / f.arCell) - f.arX, B) * B;
+			f.arH = ceilDiv((int)std::ceil((f.originY + gh_ * d + margin) / f.arCell) - f.arY, B) * B;
 			f.arSteps = maxR > 0 ? std::min(64, (int)std::ceil(maxR / f.arCell) + 2) : 0;
 			f.arFade = std::max(32.0f, 2 * f.arCell);
 			f.arDepth = depth;
@@ -392,7 +394,7 @@ void Engine::gpuFrame(GpuFrame& f) {
 		f.arHide = false;
 		for (const GpuLight& g : f.lights) if (g.area > 0 && g.areaHide) f.arHide = true;
 		if (region) fillAreaRegions(f);
-		else { regions_.clear(); regionCache_.reset(); }
+		else { regions_.clear(); regionCache_.reset(); regionPrev_.reset(); }
 	}
 	// Bounced light goes as deep into walls as the lights do ("depth into walls"); with lights of different depths, the
 	// largest (it is one light made of all of them).
@@ -544,7 +546,8 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 		for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) sv[(size_t)y * W + x] = cellSolid(src, layer == -2, x, y);
 		return sv;
 	};
-	bool changed = false, fading = false;
+	bool changed = false;
+	float startFade = -1;                             // > 0: a fade of that many seconds starts now
 	std::unordered_map<int, AreaRegion> keep;
 	std::string params;
 	for (size_t li = 0; li < f.lights.size(); ++li) {
@@ -603,27 +606,50 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 				if (!sameGrid) full = true;
 				if (R.cur.empty()) {                     // a new fill: in from nothing over the fade time
 					full = true;
-					if (L && L->areaFade > 0) { R.old.assign((size_t)W * H, 0); R.ogx0 = f.arX; R.ogy0 = f.arY; R.ow = W; R.oh = H; R.fadeStart = time_; }
+					if (L && L->areaFade > 0) startFade = std::max(startFade, L->areaFade);
 				} else if (diff > std::max(16L, count / 50) && L && L->areaFade > 0) {   // fade from the old space to the new
-					R.old = std::move(R.cur); R.ogx0 = R.gx0; R.ogy0 = R.gy0; R.ow = R.w; R.oh = R.h; R.fadeStart = time_; full = true;
+					startFade = std::max(startFade, L->areaFade);
 				}
 				R.cur = std::move(fill); changed = true;
 			}
 			R.gx0 = f.arX; R.gy0 = f.arY; R.w = W; R.h = H; R.cell = cell; R.wallsVer = wallsVersion_; R.layer = layer;
 		}
 		R.seedX = sx; R.seedY = sy;
-		if (R.fadeStart >= 0) fading = true;
 		keep[g.id] = std::move(R);
 	}
 	if (keep.size() != regions_.size()) { changed = true; full = true; }
 	regions_.swap(keep);
 	const bool wallsMoved = bx1 > bx0 && by1 > by0;
-	if (!changed && !fading && !wallsMoved && regionCache_ && params == regionParams_ && !solidCache_.empty()) {
-		f.arRegion = regionCache_; f.arRegionVersion = arRegionVersion_;      // nothing changed: the same fill
-		return;
+	// the fade: how far it is now (the graphics card blends regionPrev_ into the fill by this)
+	auto finish = [&]() {
+		float t = 1;
+		if (regionPrev_) {
+			t = fadeDur_ > 0 ? (float)std::min(1.0, (time_ - fadeStart_) / fadeDur_) : 1.0f;
+			if (t >= 1 || regionPrev_->size() != (size_t)W * H * 4) { regionPrev_.reset(); t = 1; }
+		}
+		f.arRegion = regionCache_; f.arRegionVersion = arRegionVersion_;
+		f.arRegionPrev = regionPrev_; f.arPrevVersion = arPrevVersion_; f.arFadeT = t;
+	};
+	if (!changed && !wallsMoved && regionCache_ && params == regionParams_ && !solidCache_.empty()) { finish(); return; }   // the same fill
+	if (params != regionParams_ || !regionCache_ || regionCache_->size() != (size_t)W * H * 4) full = true;
+	if (!full && !(bx1 > bx0 && by1 > by0)) { finish(); return; }
+	if (startFade > 0) {
+		// what is shown now becomes the start of the fade: the fill (or the fade in progress, blended as far as it got)
+		auto snap = std::make_shared<std::vector<float>>();
+		if (regionCache_ && regionCache_->size() == (size_t)W * H * 4) {
+			*snap = *regionCache_;
+			if (regionPrev_ && regionPrev_->size() == snap->size()) {
+				const float t = fadeDur_ > 0 ? (float)std::min(1.0, (time_ - fadeStart_) / fadeDur_) : 1.0f;
+				for (size_t i = 0; i < snap->size(); ++i) (*snap)[i] = (*regionPrev_)[i] + ((*snap)[i] - (*regionPrev_)[i]) * t;
+			}
+		} else {                                       // nothing shown yet: dark, walls as they are
+			const std::vector<std::uint8_t>& any0 = solidFor(-2);
+			snap->assign((size_t)W * H * 4, 0.0f);
+			for (size_t i = 0; i < any0.size(); ++i) (*snap)[i * 4 + 3] = any0[i] ? 0.0f : 1.0f;
+		}
+		for (size_t i = 0; i < snap->size(); i += 4) if ((*snap)[i + 3] > 0) (*snap)[i + 3] = std::max(1.0f, (*snap)[i + 3]);
+		regionPrev_ = snap; ++arPrevVersion_; fadeStart_ = time_; fadeDur_ = startFade;
 	}
-	if (fading || params != regionParams_ || !regionCache_ || regionCache_->size() != (size_t)W * H * 4) full = true;
-	if (!full && !(bx1 > bx0 && by1 > by0)) { f.arRegion = regionCache_; f.arRegionVersion = arRegionVersion_; return; }
 	// compose: per cell rgb = the fills (colour x strength, faded), a = 0 wall (any layer), 1 open
 	// (all of it, or only the changed box on a copy of the last one)
 	const std::vector<std::uint8_t>& any = solidFor(-2);
@@ -639,18 +665,13 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 		if (it == regions_.end()) continue;
 		AreaRegion& R = it->second;
 		const Light* L = find(g.id);
-		float t = 1;
-		if (R.fadeStart >= 0) {
-			const float fade = L ? L->areaFade : 0;
-			t = fade > 0 ? (float)std::min(1.0, (time_ - R.fadeStart) / fade) : 1.0f;
-			if (t >= 1) { R.fadeStart = -1; R.old.clear(); R.ow = R.oh = 0; }
-		}
+		(void)L;
 		const float k = g.area * std::min(1.0f, g.brightness);
 		const float cr = ((g.color >> 16) & 0xFF) / 255.0f * k, cg = ((g.color >> 8) & 0xFF) / 255.0f * k, cb = (g.color & 0xFF) / 255.0f * k;
 		for (int y = by0; y < by1; ++y)
 			for (int x = bx0; x < bx1; ++x) {
-				const float w = (R.isIn(f.arX + x, f.arY + y) ? t : 0.0f) + (R.fadeStart >= 0 && R.wasIn(f.arX + x, f.arY + y) ? 1 - t : 0.0f);
-				if (w <= 0) continue;
+				if (!R.isIn(f.arX + x, f.arY + y)) continue;
+				const float w = 1;
 				const size_t i = (size_t)y * W + x;
 				float* o = &(*out)[i * 4];
 				o[0] = std::min(1.0f, o[0] + cr * w); o[1] = std::min(1.0f, o[1] + cg * w); o[2] = std::min(1.0f, o[2] + cb * w);
@@ -659,7 +680,7 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 	}
 	regionCache_ = out; regionParams_ = params;
 	++arRegionVersion_;
-	f.arRegion = regionCache_; f.arRegionVersion = arRegionVersion_;
+	finish();
 	if (full) f.arBoxW = -1; else { f.arBoxX = bx0; f.arBoxY = by0; f.arBoxW = bx1 - bx0; f.arBoxH = by1 - by0; }
 }
 

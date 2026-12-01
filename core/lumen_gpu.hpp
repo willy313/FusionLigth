@@ -172,6 +172,11 @@ struct GpuFrame {
 	// the cells that changed since the previous version (arRegionVersion - 1); arBoxW < 0 = all of it
 	int arBoxX = 0, arBoxY = 0, arBoxW = -1, arBoxH = 0;
 	bool arHide = false;                 // some area light hides the light outside its fill (gpuRegionCover)
+	// the cross-fade: the fill as shown when the fade started (same size as arRegion; null = no fade), blended into
+	// arRegion by arFadeT (0..1); the renderer sends it once per fade (arPrevVersion), then only arFadeT changes
+	std::shared_ptr<const std::vector<float>> arRegionPrev;
+	std::uint64_t arPrevVersion = 0;
+	float arFadeT = 1;
 	float giDepth = 0;                   // how deep bounced light reaches into walls: the lights' depth into walls (the largest)
 	// obstacle mask: 16 bits per grid cell, bit k = Lumen layer k (layers above 14 share bit 14), bit 15 = backdrops
 	int maskX = 0, maskY = 0, maskW = 0, maskH = 0;   // in cells
@@ -578,7 +583,8 @@ inline void gpuAreaStep(const GpuFrame& f, const std::vector<float>& in, std::ve
 		}
 }
 constexpr int kAreaBlurPasses = 2;
-constexpr float kAreaRegionMargin = 256.0f;   // mode 1 fills this far beyond the window (scrolling shows no edge)
+constexpr float kAreaRegionMargin = 256.0f;
+constexpr int kAreaBlock = 32;                 // area grids snap to blocks of this many cells (see Engine::gpuFrame)   // mode 1 fills this far beyond the window (scrolling shows no edge)
 inline void gpuReferenceArea(const GpuFrame& f, std::vector<float>& g) {
 	g.clear();
 	if (f.arW <= 0 || f.arH <= 0) return;
@@ -587,6 +593,15 @@ inline void gpuReferenceArea(const GpuFrame& f, std::vector<float>& g) {
 	std::vector<float> next;
 	for (int s = 0; s < f.arSteps; ++s) { gpuAreaStep(f, g, next); g.swap(next); }
 	for (int s = 0; s < kAreaBlurPasses; ++s) { gpuGridBlur(f.arW, f.arH, g, next); g.swap(next); }
+}
+// One cell of the area fill as shown: the fill, or during a cross-fade the start blended into it by arFadeT.
+inline void gpuRegionCell(const GpuFrame& f, int x, int y, float c[4]) {
+	const size_t i = ((size_t)y * f.arW + x) * 4;
+	const std::vector<float>& R = *f.arRegion;
+	if (f.arRegionPrev && f.arFadeT < 1 && f.arRegionPrev->size() == R.size()) {
+		const std::vector<float>& P = *f.arRegionPrev;
+		for (int m = 0; m < 4; ++m) c[m] = P[i + m] + (R[i + m] - P[i + m]) * f.arFadeT;
+	} else for (int m = 0; m < 4; ++m) c[m] = R[i + m];
 }
 // Area lights: the fill at frame pixel (wx, wy) from arRegion, cubic over the open cells (walls left out).
 inline float gpuRegionValue(const GpuFrame& f, float wx, float wy, float rgb[3]) {
@@ -602,7 +617,7 @@ inline float gpuRegionValue(const GpuFrame& f, float wx, float wy, float rgb[3])
 		for (int i = 0; i < 4; ++i) {
 			const int x = x0 - 1 + i, y = y0 - 1 + j;
 			if (x < 0 || y < 0 || x >= f.arW || y >= f.arH) continue;
-			const float* c = &R[((size_t)y * f.arW + x) * 4];
+			float c[4]; gpuRegionCell(f, x, y, c);
 			if (c[3] < 0.5f) continue;                // a wall cell
 			const float w = wxs[i] * wys[j];
 			tw += w; o[0] += w * c[0]; o[1] += w * c[1]; o[2] += w * c[2];
@@ -627,7 +642,8 @@ inline float gpuRegionCover(const GpuFrame& f, float wx, float wy) {
 		for (int i = 0; i < 4; ++i) {
 			const int x = x0 - 1 + i, y = y0 - 1 + j;
 			if (x < 0 || y < 0 || x >= f.arW || y >= f.arH) continue;
-			const float a = R[((size_t)y * f.arW + x) * 4 + 3];
+			float c[4]; gpuRegionCell(f, x, y, c);
+			const float a = c[3];
 			if (a < 0.5f) continue;
 			const float w = wxs[i] * wys[j];
 			tw += w; o += w * (a - 1) / 254.0f;

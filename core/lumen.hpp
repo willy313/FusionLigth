@@ -307,12 +307,9 @@ private:
 	struct AreaRegion {
 		int gx0 = 0, gy0 = 0, w = 0, h = 0;          // grid of `cur` (absolute cells of `cell` pixels)
 		float cell = 0;
-		std::vector<std::uint8_t> cur, old;          // 1 = filled
-		int ogx0 = 0, ogy0 = 0, ow = 0, oh = 0;      // grid of `old`
-		double fadeStart = -1;                       // < 0: not fading
+		std::vector<std::uint8_t> cur;               // 1 = filled
 		std::uint64_t wallsVer = ~0ull;
 		int seedX = -(1 << 30), seedY = -(1 << 30), layer = -1;
-		bool wasIn(int gx, int gy) const { return !old.empty() && gx >= ogx0 && gy >= ogy0 && gx < ogx0 + ow && gy < ogy0 + oh && old[(size_t)(gy - ogy0) * ow + (gx - ogx0)]; }
 		bool isIn(int gx, int gy) const { return !cur.empty() && gx >= gx0 && gy >= gy0 && gx < gx0 + w && gy < gy0 + h && cur[(size_t)(gy - gy0) * w + (gx - gx0)]; }
 	};
 	std::unordered_map<int, AreaRegion> regions_;
@@ -327,6 +324,10 @@ private:
 	bool areaWallsReady_ = true;
 	std::unordered_map<int, std::vector<std::uint8_t>> solidCache_;   // key: Lumen layer, or -2 for walls of any layer
 	std::shared_ptr<const std::vector<float>> regionCache_;
+	// the cross-fade, done by the graphics card: the fill as shown when the fade started, blended into regionCache_
+	std::shared_ptr<const std::vector<float>> regionPrev_;
+	std::uint64_t arPrevVersion_ = 0;
+	double fadeStart_ = 0; float fadeDur_ = 0;
 	std::string regionParams_;                       // the lights' settings the cached fill was made with
 	void fillAreaRegions(GpuFrame& f);
 	bool moved_ = false;       // the lightmap's window moved (scrolling); recomposed unless the picture is uniform
