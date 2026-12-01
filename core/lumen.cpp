@@ -481,6 +481,21 @@ void Engine::fillGpuMask(int cx, int cy, int w, int h, std::uint16_t* out) const
 // grid or the light's cell change; a change that moves more than a few cells (another room entered, a door opened) fades
 // over the light's fade time, smaller ones (a shadow caster moving inside the room) apply at once. The wall grids and the
 // composed fill are kept and reused while nothing changes.
+// An area fill (4 floats per cell) moved from grid a to grid b (the same cell size): cells b has that a had are copied,
+// the others are taken from `rest` (on grid b) or, without it, dark open space.
+static std::shared_ptr<std::vector<float>> moveAreaGrid(const std::vector<float>& src, int ax, int ay, int aw, int ah,
+                                                        int bx, int by, int bw, int bh, const std::vector<float>* rest) {
+	auto out = std::make_shared<std::vector<float>>((size_t)bw * bh * 4, 0.0f);
+	for (int y = 0; y < bh; ++y)
+		for (int x = 0; x < bw; ++x) {
+			float* o = &(*out)[((size_t)y * bw + x) * 4];
+			const int sx = bx + x - ax, sy = by + y - ay;
+			const float* c = sx >= 0 && sy >= 0 && sx < aw && sy < ah ? &src[((size_t)sy * aw + sx) * 4] : rest ? &(*rest)[((size_t)y * bw + x) * 4] : nullptr;
+			if (c) { o[0] = c[0]; o[1] = c[1]; o[2] = c[2]; o[3] = c[3]; } else o[3] = 1;
+		}
+	return out;
+}
+
 void Engine::fillAreaRegions(GpuFrame& f) {
 	const int W = f.arW, H = f.arH;
 	const float cell = f.arCell, C = (float)grid_.cell();
@@ -499,7 +514,12 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 		return src;
 	};
 	// one cell: any of 4 x 4 points across it in a wall; outside the frame counts as wall for a layer (no way round there)
-	auto cellSolid = [&](const std::vector<const ObstacleGrid::Count*>& src, bool anyLayer, int x, int y) {
+	auto cellSolid = [&](const std::vector<const ObstacleGrid::Count*>& src, bool anyLayer, bool backdrops, int x, int y) {
+		if (backdrops && areaUnread_) {              // backdrop walls not read here yet: closed (the fill grows in once read)
+			const int px0 = (int)std::floor((f.arX + x) * cell), py0 = (int)std::floor((f.arY + y) * cell);
+			const int px1 = (int)std::ceil((f.arX + x + 1) * cell) - 1, py1 = (int)std::ceil((f.arY + y + 1) * cell) - 1;
+			if (areaUnread_(px0, py0) || areaUnread_(px1, py0) || areaUnread_(px0, py1) || areaUnread_(px1, py1)) return true;
+		}
 		for (int sy = 0; sy < 4; ++sy) {
 			const int py = (int)std::floor(((f.arY + y) + (sy + 0.5f) / 4) * cell / C);
 			for (int sx = 0; sx < 4; ++sx) {
@@ -530,7 +550,7 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 			for (const IRect& r : areaDirty_) {
 				const int x0 = std::max(0, (int)std::floor(r.l / cell) - f.arX - 1), x1 = std::min(W, (int)std::ceil(r.r / cell) - f.arX + 1);
 				const int y0 = std::max(0, (int)std::floor(r.t / cell) - f.arY - 1), y1 = std::min(H, (int)std::ceil(r.b / cell) - f.arY + 1);
-				for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) kv.second[(size_t)y * W + x] = cellSolid(src, kv.first == -2, x, y);
+				for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) kv.second[(size_t)y * W + x] = cellSolid(src, kv.first == -2, kv.first == -2 || backdropAffects(kv.first), x, y);
 				if (kv.first == -2) grow(x0, y0, x1, y1);
 			}
 		}
@@ -543,7 +563,7 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 		std::vector<std::uint8_t>& sv = solidCache_[layer];
 		sv.assign((size_t)W * H, 0);
 		const auto src = sources(layer);
-		for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) sv[(size_t)y * W + x] = cellSolid(src, layer == -2, x, y);
+		for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) sv[(size_t)y * W + x] = cellSolid(src, layer == -2, layer == -2 || backdropAffects(layer), x, y);
 		return sv;
 	};
 	bool changed = false;
@@ -625,30 +645,36 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 		float t = 1;
 		if (regionPrev_) {
 			t = fadeDur_ > 0 ? (float)std::min(1.0, (time_ - fadeStart_) / fadeDur_) : 1.0f;
-			if (t >= 1 || regionPrev_->size() != (size_t)W * H * 4) { regionPrev_.reset(); t = 1; }
+			if (t >= 1 || prevKey_.cell != cell || !regionCache_ || regionCache_->size() != (size_t)W * H * 4) { regionPrev_.reset(); t = 1; }
+			else if (!(prevKey_ == key)) {             // the grid moved (scrolled into the next block): the fade's start moves with it
+				regionPrev_ = moveAreaGrid(*regionPrev_, prevKey_.x, prevKey_.y, prevKey_.w, prevKey_.h, f.arX, f.arY, W, H, regionCache_.get());
+				prevKey_ = key; ++arPrevVersion_;
+			}
 		}
 		f.arRegion = regionCache_; f.arRegionVersion = arRegionVersion_;
 		f.arRegionPrev = regionPrev_; f.arPrevVersion = arPrevVersion_; f.arFadeT = t;
 	};
-	if (!changed && !wallsMoved && regionCache_ && params == regionParams_ && !solidCache_.empty()) { finish(); return; }   // the same fill
-	if (params != regionParams_ || !regionCache_ || regionCache_->size() != (size_t)W * H * 4) full = true;
+	if (!changed && !wallsMoved && regionCache_ && regionKey_ == key && params == regionParams_ && !solidCache_.empty()) { finish(); return; }   // the same fill
+	if (params != regionParams_ || !regionCache_ || !(regionKey_ == key)) full = true;
 	if (!full && !(bx1 > bx0 && by1 > by0)) { finish(); return; }
 	if (startFade > 0) {
 		// what is shown now becomes the start of the fade: the fill (or the fade in progress, blended as far as it got)
-		auto snap = std::make_shared<std::vector<float>>();
-		if (regionCache_ && regionCache_->size() == (size_t)W * H * 4) {
-			*snap = *regionCache_;
-			if (regionPrev_ && regionPrev_->size() == snap->size()) {
+		std::shared_ptr<std::vector<float>> snap;
+		if (regionCache_ && regionKey_.cell == cell) {   // (on this frame's grid: it may have moved since)
+			snap = moveAreaGrid(*regionCache_, regionKey_.x, regionKey_.y, regionKey_.w, regionKey_.h, f.arX, f.arY, W, H, nullptr);
+			if (regionPrev_ && prevKey_.cell == cell) {
+				const auto prev = moveAreaGrid(*regionPrev_, prevKey_.x, prevKey_.y, prevKey_.w, prevKey_.h, f.arX, f.arY, W, H, snap.get());
 				const float t = fadeDur_ > 0 ? (float)std::min(1.0, (time_ - fadeStart_) / fadeDur_) : 1.0f;
-				for (size_t i = 0; i < snap->size(); ++i) (*snap)[i] = (*regionPrev_)[i] + ((*snap)[i] - (*regionPrev_)[i]) * t;
+				for (size_t i = 0; i < snap->size(); ++i) (*snap)[i] = (*prev)[i] + ((*snap)[i] - (*prev)[i]) * t;
 			}
-		} else {                                       // nothing shown yet: dark, walls as they are
+		} else {
+			snap = std::make_shared<std::vector<float>>();                                       // nothing shown yet: dark, walls as they are
 			const std::vector<std::uint8_t>& any0 = solidFor(-2);
 			snap->assign((size_t)W * H * 4, 0.0f);
 			for (size_t i = 0; i < any0.size(); ++i) (*snap)[i * 4 + 3] = any0[i] ? 0.0f : 1.0f;
 		}
 		for (size_t i = 0; i < snap->size(); i += 4) if ((*snap)[i + 3] > 0) (*snap)[i + 3] = std::max(1.0f, (*snap)[i + 3]);
-		regionPrev_ = snap; ++arPrevVersion_; fadeStart_ = time_; fadeDur_ = startFade;
+		regionPrev_ = snap; prevKey_ = key; ++arPrevVersion_; fadeStart_ = time_; fadeDur_ = startFade;
 	}
 	// compose: per cell rgb = the fills (colour x strength, faded), a = 0 wall (any layer), 1 open
 	// (all of it, or only the changed box on a copy of the last one)
@@ -678,7 +704,7 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 				if (g.areaHide && o[3] > 0) o[3] = std::max(o[3], 1.0f + 254.0f * std::min(1.0f, w));
 			}
 	}
-	regionCache_ = out; regionParams_ = params;
+	regionCache_ = out; regionParams_ = params; regionKey_ = key;
 	++arRegionVersion_;
 	finish();
 	if (full) f.arBoxW = -1; else { f.arBoxX = bx0; f.arBoxY = by0; f.arBoxW = bx1 - bx0; f.arBoxH = by1 - by0; }
@@ -1229,6 +1255,7 @@ long BackdropScanner::step(Engine& e, const HitTest& test, long budget) {
 			e.addBackdropCells(cells, IRect{ tx * tile_, ty * tile_, std::min(fw_, (tx + 1) * tile_), std::min(fh_, (ty + 1) * tile_) });
 		state_[(size_t)t] = 2;
 		++done_;
+		e.areaTileRead(IRect{ tx * tile_, ty * tile_, std::min(fw_, (tx + 1) * tile_), std::min(fh_, (ty + 1) * tile_) });
 		cells_ += (long)cells.size();
 	}
 	tests_ += used;

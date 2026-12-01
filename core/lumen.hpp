@@ -173,6 +173,11 @@ public:
 	void advanceTime(double seconds);           // the game's clock, for fades (the extension calls it every frame)
 	// Area lights: whether the walls round the window have all been read (the extension's backdrop reading). A new area
 	// light's fill waits for it, so it never shows through walls that are not read yet.
+	// Area lights: where backdrop walls have not been read yet (frame pixels; null = everywhere read). Such space counts
+	// as closed for the fill, so it never leaks round a room through walls not read yet; areaTileRead says a part has
+	// been read (the fill then grows into it).
+	void setAreaUnread(std::function<bool(int px, int py)> unread) { areaUnread_ = std::move(unread); }
+	void areaTileRead(const IRect& r) { if (!regions_.empty()) { ++wallsVersion_; areaDirty_.push_back(r); dirty_ = true; } }
 	void setAreaWallsReady(bool ready) { if (ready != areaWallsReady_) { areaWallsReady_ = ready; if (ready && !regions_.empty()) dirty_ = true; } }
 	bool setMask(int id, std::shared_ptr<const LightImage> image);        // null removes it
 	bool setProjection(int id, std::shared_ptr<const LightImage> image);
@@ -319,9 +324,11 @@ private:
 	// area light caches: wall grids of the fill area (per Lumen layer, and of any layer), and the last composed fill
 	struct GridKey { int x = 0, y = 0, w = 0, h = 0; float cell = 0; bool operator==(const GridKey& o) const { return x == o.x && y == o.y && w == o.w && h == o.h && cell == o.cell; } };
 	GridKey solidKey_;
+	GridKey regionKey_, prevKey_;                     // the grids regionCache_ and regionPrev_ were made on
 	std::uint64_t solidWalls_ = ~0ull;               // walls version the wall grids were made for
 	std::vector<IRect> areaDirty_;                   // wall changes (frame pixels) not yet in the wall grids
 	bool areaWallsReady_ = true;
+	std::function<bool(int, int)> areaUnread_;
 	std::unordered_map<int, std::vector<std::uint8_t>> solidCache_;   // key: Lumen layer, or -2 for walls of any layer
 	std::shared_ptr<const std::vector<float>> regionCache_;
 	// the cross-fade, done by the graphics card: the fill as shown when the fade started, blended into regionCache_
@@ -368,6 +375,11 @@ public:
 	long tilesRechecked() const { return rechecked_; }
 	long tilesChanged() const { return changed_; }
 	bool idle() const { return queue_.empty(); }
+	// true: the tile holding frame pixel (px, py) has not been read yet (outside the frame: read, nothing there)
+	bool unread(int px, int py) const {
+		if (state_.empty() || px < 0 || py < 0 || px >= fw_ || py >= fh_) return false;
+		return state_[(size_t)(py / tile_) * tw_ + (px / tile_)] != 2;
+	}
 	int tileSize() const { return tile_; }
 	int tilesDone() const { return done_; }
 	int tilesQueued() const { return (int)queue_.size(); }

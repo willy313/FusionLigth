@@ -1425,8 +1425,10 @@ static void scanBackdrops(Extension& e, LumenState& S, const lumen::View& v) {
 		S.engine.forEachEnabledLight([&](const lumen::Light& L) { if (L.area > 0) anyArea = true; });
 		if (anyArea) {
 			const int M = (int)lumen::kAreaRegionMargin;
-			const lumen::IRect box{ (std::max)(base.l, (int)std::floor((float)(win.l - M) / tile) * tile), (std::max)(base.t, (int)std::floor((float)(win.t - M) / tile) * tile),
-			                        (std::min)(base.r, (int)std::ceil((float)(win.r + M) / tile) * tile), (std::min)(base.b, (int)std::ceil((float)(win.b + M) / tile) * tile) };
+			// (the fill's grid reaches a little further, snapped to blocks: what is not read there counts as closed)
+			const lumen::IRect a{ win.l - M, win.t - M, win.r + M, win.b + M };
+			const lumen::IRect box{ (std::max)(base.l, (int)std::floor((float)a.l / tile) * tile), (std::max)(base.t, (int)std::floor((float)a.t / tile) * tile),
+			                        (std::min)(base.r, (int)std::ceil((float)a.r / tile) * tile), (std::min)(base.b, (int)std::ceil((float)a.b / tile) * tile) };
 			if (!box.empty()) { S.scanner.request(box); reach.push_back(box); }
 		}
 	}
@@ -1689,7 +1691,9 @@ REFLAG Extension::LumenHandle() {
 	updateExtCasters(*this, S);
 	S.engine.updateCasters([this, &S](long o, lumen::CasterInfo& ci) { return objCaster(*this, S, o, ci); });
 	scanBackdrops(*this, S, v);
-	S.engine.setAreaWallsReady(!S.backdropObstacles || S.scanner.idle());   // a new area light's fill waits for the walls
+	// area lights: backdrop space not read yet counts as closed (the fill grows in as it is read; a new fill needs no wait)
+	if (S.backdropObstacles) { const lumen::BackdropScanner* sc = &S.scanner; S.engine.setAreaUnread([sc](int px, int py) { return sc->unread(px, py); }); }
+	else S.engine.setAreaUnread(nullptr);
 
 	// Light calculation frame skipping: right after an expensive update (calculation + upload), up to frameSkipMax frames
 	// neither recalculate nor upload, as long as the last upload still covers the window. Pending changes are kept by the

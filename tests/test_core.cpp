@@ -918,6 +918,33 @@ static void test_area_light() {
 		}
 		CHECK(same >= 7);
 	}
+	{   // walls not read yet count as closed: the fill never leaks round a room through them, and grows in once read
+		Engine e(400, 400, S(2));
+		e.addObstacle(0, { 200, 0, 216, 300 });                   // room A | room B; the wall's lower part (y 300..400) not read yet
+		bool readAll = false;
+		e.setAreaUnread([&](int px, int py) { return !readAll && py >= 300 && px >= 0 && px < 400 && py < 400; });
+		Light L = mk(1, 60, 100, 50); L.edge = 0; e.setLight(L);
+		e.setArea(1, 0.5f); e.setAreaFill(1, 0, true); e.setGpuMode(true); e.render(V);
+		GpuFrame f0; e.gpuFrame(f0); float c[3];
+		CHECK(gpuRegionValue(f0, 100, 150, c) > 0.45f && gpuRegionValue(f0, 330, 150, c) == 0);   // room B stays dark
+		e.addObstacle(0, { 200, 300, 216, 400 });                 // now read: the rest of the wall, and the space below
+		readAll = true; e.areaTileRead({ 0, 300, 400, 400 }); CHECK(e.render(V));
+		GpuFrame f1; e.gpuFrame(f1);
+		CHECK(gpuRegionValue(f1, 100, 350, c) > 0.45f && gpuRegionValue(f1, 330, 150, c) == 0);
+	}
+	{   // a fade running while the grid moves (scrolled into the next block): its start moves with the grid
+		Engine e(2000, 400, S(2));
+		e.addObstacle(0, { 0, 196, 2000, 204 });                  // a long corridor wall
+		Light L = mk(1, 200, 100, 300); L.edge = 0; e.setLight(L);
+		e.setArea(1, 0.5f); e.setAreaFill(1, 1.0f, true); e.setGpuMode(true);
+		View v = V; e.render(v); GpuFrame f0; e.gpuFrame(f0);   // a new fill: fading in
+		e.advanceTime(0.5); v.camX = 300; e.render(v); GpuFrame f1; e.gpuFrame(f1);
+		CHECK(f1.arX != f0.arX && f1.arRegionPrev && f1.arFadeT > 0.4f && f1.arFadeT < 0.6f);
+		if (!(f1.arX != f0.arX && f1.arRegionPrev)) std::printf("  arX %d -> %d w %d -> %d, prev %d %d t %.2f %.2f\n", f0.arX, f1.arX, f0.arW, f1.arW, f0.arRegionPrev ? 1 : 0, f1.arRegionPrev ? 1 : 0, f0.arFadeT, f1.arFadeT);
+		float c[3];
+		const float mid = gpuRegionValue(f1, 450, 100, c);       // half way everywhere: shown at the same place as before
+		CHECK(mid > 0.15f && mid < 0.35f && gpuRegionValue(f1, 450, 300, c) == 0);
+	}
 	{   // casts shadows 0: only the even fill shows (the light itself is not drawn); 1: the fill plus the light
 		auto run = [](bool shadows, float wx, float wy) {
 			Engine e(400, 400, S(2));
