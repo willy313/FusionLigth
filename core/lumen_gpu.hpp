@@ -594,13 +594,16 @@ inline void gpuReferenceArea(const GpuFrame& f, std::vector<float>& g) {
 	for (int s = 0; s < f.arSteps; ++s) { gpuAreaStep(f, g, next); g.swap(next); }
 	for (int s = 0; s < kAreaBlurPasses; ++s) { gpuGridBlur(f.arW, f.arH, g, next); g.swap(next); }
 }
-// One cell of the area fill as shown: the fill, or during a cross-fade the start blended into it by arFadeT.
+// One cell of the area fill as shown: the fill, or during a cross-fade the start blended into it by arFadeT. Walls are
+// the fill's own (never blended: space that opened during the fade fades in from dark, not from wall); the light and the
+// hiding cover blend.
 inline void gpuRegionCell(const GpuFrame& f, int x, int y, float c[4]) {
 	const size_t i = ((size_t)y * f.arW + x) * 4;
 	const std::vector<float>& R = *f.arRegion;
 	if (f.arRegionPrev && f.arFadeT < 1 && f.arRegionPrev->size() == R.size()) {
 		const std::vector<float>& P = *f.arRegionPrev;
-		for (int m = 0; m < 4; ++m) c[m] = P[i + m] + (R[i + m] - P[i + m]) * f.arFadeT;
+		for (int m = 0; m < 3; ++m) c[m] = P[i + m] + (R[i + m] - P[i + m]) * f.arFadeT;
+		c[3] = R[i + 3] < 0.5f ? 0.0f : std::max(1.0f, P[i + 3] + (R[i + 3] - P[i + 3]) * f.arFadeT);
 	} else for (int m = 0; m < 4; ++m) c[m] = R[i + m];
 }
 // Area lights: the fill at frame pixel (wx, wy) from arRegion, cubic over the open cells (walls left out).

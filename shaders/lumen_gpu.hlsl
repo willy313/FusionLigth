@@ -184,8 +184,9 @@ float4 GiWeights(float t)
 float4 RegionCell(int x, int y)
 {
 	const float4 c = gRegion.Load(int3(x, y, 0));
-	if (((uint)gArP.w & 8) == 0) return c;
-	return lerp(gRegionPrev.Load(int3(x, y, 0)), c, gArQ.x);
+	if (((uint)gArP.w & 8) == 0 || c.a * 255 < 0.5) return c;   // (walls are the fill's own, never blended)
+	const float4 p = lerp(gRegionPrev.Load(int3(x, y, 0)), c, gArQ.x);
+	return float4(p.rgb, max(1.0 / 255, p.a));
 }
 
 // gpuRegionValue: the area light fill at frame pixel w (brightness; rgb its colour).

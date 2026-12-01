@@ -948,6 +948,40 @@ static void test_area_light() {
 		const float late = gpuRegionValue(f1, edge, 100, c);
 		CHECK(late > 0.15f && late < 0.35f);
 	}
+	{   // scrolling fast during a fade, walls read as the window moves: one fade, in step everywhere on screen
+		const int FW = 4000, FH = 800;
+		Engine e(FW, FH, S(1));
+		std::vector<IRect> walls = { { 0, 0, FW, 40 }, { 0, FH - 40, FW, FH }, { 1000, 300, 1100, 600 }, { 2500, 100, 2600, 400 } };
+		BackdropScanner sc; sc.reset(FW, FH, 8);
+		auto hit = [&](int x, int y, int w, int h) { IRect r{ x, y, x + w, y + h }; for (auto& q : walls) if (q.intersects(r)) return true; return false; };
+		e.setAreaUnread([&](int px, int py) { return sc.unread(px, py); });
+		View v{ 0, 0, 800, 400 };
+		float lastT = -1, worst = 0; bool backwards = false;
+		for (int fr = 0; fr < 90; ++fr) {
+			v.camX = std::min(FW - 800, fr * 40);
+			sc.request(IRect{ v.camX - 256, -256, v.camX + 800 + 256, 400 + 256 });
+			sc.step(e, hit, 100000);
+			Light L = mk(1, v.camX + 300.0f, 200, 50); L.edge = 0; e.setLight(L);
+			e.setArea(1, 0.5f); e.setAreaFill(1, 1.0f, true); e.setGpuMode(true);
+			e.advanceTime(1.0 / 60); e.render(v);
+			GpuFrame f; e.gpuFrame(f);
+			if (!f.arRegion) continue;
+			if (f.arFadeT < lastT) backwards = true;
+			lastT = f.arFadeT;
+			GpuFrame g = f; g.arRegionPrev.reset(); g.arFadeT = 1;
+			float lo = 9, hi = -1;
+			for (int y = 60; y < 380; y += 40)
+				for (int x = v.camX + 20; x < v.camX + 800; x += 40) {
+					float c[3]; const float full = gpuRegionValue(g, (float)x, (float)y, c);
+					if (full < 0.4f) continue;
+					const float shown = gpuRegionValue(f, (float)x, (float)y, c) / full;
+					lo = std::min(lo, shown); hi = std::max(hi, shown);
+				}
+			if (hi >= 0) worst = std::max(worst, hi - lo);
+		}
+		CHECK(!backwards && lastT == 1);                          // never restarted, and over
+		CHECK(worst < 0.05f);                                     // the same fade everywhere on screen
+	}
 	{   // casts shadows 0: only the even fill shows (the light itself is not drawn); 1: the fill plus the light
 		auto run = [](bool shadows, float wx, float wy) {
 			Engine e(400, 400, S(2));

@@ -502,7 +502,8 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 	const float cell = f.arCell, C = (float)grid_.cell();
 	const int cw = grid_.cellsWide(), ch = grid_.cellsHigh();
 	const GridKey key{ f.arX, f.arY, W, H, cell };
-	if (!(key == solidKey_)) { solidCache_.clear(); solidKey_ = key; areaDirty_.clear(); }
+	// (a new grid makes its wall grids afresh; the wall changes stay known, so growth into space just read never fades)
+	if (!(key == solidKey_)) { solidCache_.clear(); solidKey_ = key; }
 	// Wall cells of the fill area for one Lumen layer (and backdrops when they block it), or of any layer (-2): any of 4 x 4
 	// points across the cell in a wall; outside the frame counts as wall (there is no way round there).
 	auto sources = [&](int layer) {
@@ -658,7 +659,8 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 	if (!changed && !wallsMoved && regionCache_ && regionKey_ == key && params == regionParams_ && !solidCache_.empty()) { finish(); return; }   // the same fill
 	if (params != regionParams_ || !regionCache_ || !(regionKey_ == key)) full = true;
 	if (!full && !(bx1 > bx0 && by1 > by0)) { finish(); return; }
-	if (startFade > 0) {
+	if (regionPrev_ && time_ - fadeStart_ >= fadeDur_) regionPrev_.reset();   // the last fade is over
+	if (startFade > 0 && !regionPrev_) {   // (a fade already running goes on: space joining it fades in with it, in step)
 		// what is shown now becomes the start of the fade: the fill (or the fade in progress, blended as far as it got)
 		std::shared_ptr<std::vector<float>> snap;
 		if (regionCache_ && regionKey_.cell == cell) {   // (on this frame's grid: it may have moved since)
