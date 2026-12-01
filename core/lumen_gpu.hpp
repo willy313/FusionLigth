@@ -180,6 +180,9 @@ public:
 	// Debug: what is in the render target bound when Lumen starts drawing (size, format, colours at five points of the
 	// window), to check whether Fusion's scene can be read there (colour bleeding of global illumination).
 	virtual std::string probeScene(int winW, int winH) { (void)winW; (void)winH; return "not available"; }
+	// Debug: at the start of the next frame, the same five pixels of the target remembered by probeScene (does it still
+	// hold the finished previous frame?), Lumen's own overlay there, and the colour worked back from both.
+	virtual std::string probeHeld(int camX, int camY) { (void)camX; (void)camY; return "not available"; }
 	virtual ~GpuRenderer() = default;
 	// Draws the frame into the render target currently bound on the device context (Fusion's BeginRendering).
 	virtual bool render(const GpuFrame& f, std::string& error) = 0;

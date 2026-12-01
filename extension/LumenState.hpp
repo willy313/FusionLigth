@@ -72,7 +72,8 @@ struct LumenState {
 	long logFilesWritten = 0;                // Create log file
 	bool sceneCheck = false;                 // Debug: scene colour check (what Fusion's target holds when Lumen draws)
 	std::string sceneCheckText = "off";
-	std::chrono::steady_clock::time_point sceneCheckAt{};
+	std::chrono::steady_clock::time_point sceneCheckAt{}, heldCheckAt{};
+	std::string heldCheckText = "-";        // the same target at the start of the next frame
 	std::uint32_t defaultColor = 0xFFFFFF;   // 0xRRGGBB
 	float defaultFalloff = 1, defaultEdge = 16;
 	std::string lastError;

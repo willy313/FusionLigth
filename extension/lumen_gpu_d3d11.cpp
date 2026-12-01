@@ -86,6 +86,7 @@ public:
 	D3D11Renderer(ID3D11Device* d, ID3D11DeviceContext* c) : dev_(d), ctx_(c) { dev_->AddRef(); ctx_->AddRef(); }
 	~D3D11Renderer() override {
 		release(vs_); release(ps_); release(rayVs_); release(rayPs_); release(cbFrame_); release(cbLights_); release(cbRays_); release(rs_); release(dss_);
+		release(heldTex_); release(lmTex_);
 		release(hitsRtv_); release(giSeedPs_); release(giStepPs_); release(cbGi_);
 		for (int i = 0; i < 2; ++i) { release(giRtv_[i]); release(giSrv_[i]); release(giTex_[i]); }
 		release(hitsTex_); release(hitsSrv_); release(maskTex_); release(maskSrv_);
@@ -162,8 +163,43 @@ public:
 		return std::string("Direct3D 11, graphics level ") + lv;
 	}
 
-	// Debug: reads five pixels of the render target bound right now (before Lumen binds its own), through a small staging
-	// texture. Waits for the graphics card, so it runs only while "Debug: scene colour check" is on, once a second.
+	// Debug: five pixels of a texture (x, y given), read through a small staging texture: rgba 0..255 each. Waits for the
+	// graphics card, so only the scene colour check uses it, once a second.
+	bool readPixels(ID3D11Texture2D* tex, const int pts[5][2], int out[5][4], std::string& why) {
+		D3D11_TEXTURE2D_DESC d = {}; tex->GetDesc(&d);
+		const bool bgr = d.Format == DXGI_FORMAT_B8G8R8A8_UNORM || d.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB || d.Format == DXGI_FORMAT_B8G8R8X8_UNORM;
+		const bool rgb = d.Format == DXGI_FORMAT_R8G8B8A8_UNORM || d.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+		if (d.SampleDesc.Count != 1 || !(bgr || rgb)) { why = "not a plain 8-bit colour texture (format " + std::to_string((int)d.Format) + ")"; return false; }
+		D3D11_TEXTURE2D_DESC sd = {};
+		sd.Width = 5; sd.Height = 1; sd.MipLevels = 1; sd.ArraySize = 1; sd.Format = d.Format; sd.SampleDesc.Count = 1;
+		sd.Usage = D3D11_USAGE_STAGING; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		ID3D11Texture2D* st = nullptr;
+		if (FAILED(dev_->CreateTexture2D(&sd, nullptr, &st))) { why = "staging texture not created"; return false; }
+		for (int i = 0; i < 5; ++i) {
+			const UINT x = (UINT)(std::min)((int)d.Width - 1, (std::max)(0, pts[i][0])), y = (UINT)(std::min)((int)d.Height - 1, (std::max)(0, pts[i][1]));
+			D3D11_BOX b = { x, y, 0, x + 1, y + 1, 1 };
+			ctx_->CopySubresourceRegion(st, 0, (UINT)i, 0, 0, tex, 0, &b);
+		}
+		D3D11_MAPPED_SUBRESOURCE ms = {};
+		const bool ok = SUCCEEDED(ctx_->Map(st, 0, D3D11_MAP_READ, 0, &ms));
+		if (ok) {
+			const unsigned char* p = (const unsigned char*)ms.pData;
+			for (int i = 0; i < 5; ++i) {
+				const unsigned char* q = p + i * 4;
+				out[i][0] = bgr ? q[2] : q[0]; out[i][1] = q[1]; out[i][2] = bgr ? q[0] : q[2]; out[i][3] = q[3];
+			}
+			ctx_->Unmap(st, 0);
+		} else why = "could not read the colours";
+		release(st);
+		return ok;
+	}
+	// The five points: middles of the quarters and the centre of a w x h target.
+	static void probePoints(int w, int h, int pts[5][2]) {
+		const int q[5][2] = { { 1, 1 }, { 3, 1 }, { 2, 2 }, { 1, 3 }, { 3, 3 } };
+		for (int i = 0; i < 5; ++i) { pts[i][0] = w * q[i][0] / 4; pts[i][1] = h * q[i][1] / 4; }
+	}
+	// Debug: the render target bound right now (when Lumen starts drawing): size, format, five pixels. It is remembered,
+	// so the next frame can read it again before Fusion draws (probeHeld).
 	std::string probeScene(int winW, int winH) override {
 		ID3D11RenderTargetView* rtv = nullptr; ID3D11DepthStencilView* dsv = nullptr;
 		ctx_->OMGetRenderTargets(1, &rtv, &dsv);
@@ -173,38 +209,50 @@ public:
 		ID3D11Texture2D* tex = nullptr;
 		if (!res || FAILED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&tex)) || !tex) { release(res); return "bound target is not a 2D texture"; }
 		release(res);
+		if (tex != heldTex_) { release(heldTex_); heldTex_ = tex; heldTex_->AddRef(); }
 		D3D11_TEXTURE2D_DESC d = {}; tex->GetDesc(&d);
 		char head[200];
 		std::snprintf(head, sizeof head, "bound target %ux%u, format %d, samples %u, window %dx%d", d.Width, d.Height, (int)d.Format, d.SampleDesc.Count, winW, winH);
 		std::string out = head;
-		const bool rgba8 = d.Format == DXGI_FORMAT_R8G8B8A8_UNORM || d.Format == DXGI_FORMAT_B8G8R8A8_UNORM || d.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || d.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ||
-		                   d.Format == DXGI_FORMAT_B8G8R8X8_UNORM;
-		if (d.SampleDesc.Count != 1 || !rgba8) { release(tex); return out + " (colours not read: not a plain 8-bit colour target)"; }
-		D3D11_TEXTURE2D_DESC sd = {};
-		sd.Width = 5; sd.Height = 1; sd.MipLevels = 1; sd.ArraySize = 1; sd.Format = d.Format; sd.SampleDesc.Count = 1;
-		sd.Usage = D3D11_USAGE_STAGING; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-		ID3D11Texture2D* st = nullptr;
-		if (FAILED(dev_->CreateTexture2D(&sd, nullptr, &st))) { release(tex); return out + " (staging texture not created)"; }
-		const int px[5][2] = { { 1, 1 }, { 3, 1 }, { 2, 2 }, { 1, 3 }, { 3, 3 } };   // quarters of the target
-		for (int i = 0; i < 5; ++i) {
-			const UINT x = d.Width * px[i][0] / 4, y = d.Height * px[i][1] / 4;
-			D3D11_BOX b = { x, y, 0, x + 1, y + 1, 1 };
-			ctx_->CopySubresourceRegion(st, 0, (UINT)i, 0, 0, tex, 0, &b);
+		int pts[5][2], px[5][4]; std::string why;
+		probePoints((int)d.Width, (int)d.Height, pts);
+		if (readPixels(tex, pts, px, why))
+			for (int i = 0; i < 5; ++i) { char t[80]; std::snprintf(t, sizeof t, "; at %d,%d: R%d G%d B%d", pts[i][0], pts[i][1], px[i][0], px[i][1], px[i][2]); out += t; }
+		else out += " (" + why + ")";
+		release(tex);
+		return out;
+	}
+	std::string probeHeld(int camX, int camY) override {
+		if (!heldTex_) return "no target remembered yet";
+		D3D11_TEXTURE2D_DESC d = {}; heldTex_->GetDesc(&d);
+		int pts[5][2], px[5][4], lm[5][4]; std::string why;
+		probePoints((int)d.Width, (int)d.Height, pts);
+		if (!readPixels(heldTex_, pts, px, why)) return "remembered target: " + why;
+		// Lumen's own overlay at the same window pixels: its lightmap texel there (lightmap pixel = (camera + window pixel -
+		// origin) / pixel size, from the last pass)
+		bool haveLm = false;
+		if (lmTex_ && lastPixel_ > 0) {
+			int lp[5][2];
+			for (int i = 0; i < 5; ++i) { lp[i][0] = (int)std::floor((camX + pts[i][0] - lastOriginX_) / lastPixel_); lp[i][1] = (int)std::floor((camY + pts[i][1] - lastOriginY_) / lastPixel_); }
+			std::string w2; haveLm = readPixels(lmTex_, lp, lm, w2);
 		}
-		D3D11_MAPPED_SUBRESOURCE ms = {};
-		if (SUCCEEDED(ctx_->Map(st, 0, D3D11_MAP_READ, 0, &ms))) {
-			const unsigned char* p = (const unsigned char*)ms.pData;
-			const bool bgr = d.Format == DXGI_FORMAT_B8G8R8A8_UNORM || d.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB || d.Format == DXGI_FORMAT_B8G8R8X8_UNORM;
-			for (int i = 0; i < 5; ++i) {
-				const unsigned char* q = p + i * 4;
-				const int r = bgr ? q[2] : q[0], g = q[1], b = bgr ? q[0] : q[2];
-				char t[96];
-				std::snprintf(t, sizeof t, "; at %u,%u: R%d G%d B%d", d.Width * px[i][0] / 4, d.Height * px[i][1] / 4, r, g, b);
-				out += t;
+		std::string out = "previous frame, before Fusion draws:";
+		for (int i = 0; i < 5; ++i) {
+			char t[200];
+			std::snprintf(t, sizeof t, " at %d,%d: R%d G%d B%d", pts[i][0], pts[i][1], px[i][0], px[i][1], px[i][2]);
+			out += t;
+			if (haveLm) {
+				// worked back: scene = (picture - overlay colour x coverage) / (1 - coverage), overlay colour not premultiplied
+				const float a = lm[i][3] / 255.0f;
+				std::snprintf(t, sizeof t, " (Lumen overlay R%d G%d B%d A%d", lm[i][0], lm[i][1], lm[i][2], lm[i][3]); out += t;
+				if (a < 0.97f) {
+					int sc[3];
+					for (int c = 0; c < 3; ++c) sc[c] = (int)std::lround((std::min)(255.0f, (std::max)(0.0f, (px[i][c] - lm[i][c] * a) / (1 - a))));
+					std::snprintf(t, sizeof t, ", scene worked back R%d G%d B%d)", sc[0], sc[1], sc[2]); out += t;
+				} else out += ", too dark to work back)";
 			}
-			ctx_->Unmap(st, 0);
-		} else out += " (could not read the colours)";
-		release(st); release(tex);
+			out += ";";
+		}
 		return out;
 	}
 
@@ -305,6 +353,13 @@ public:
 		SavedState st;
 		st.save(ctx_);
 		if (!st.rtv) { st.restore(ctx_); err = "no render target bound (BeginRendering)"; return false; }
+		{   // remembered for the scene colour check (Lumen's own overlay at a window pixel)
+			ID3D11Resource* r = nullptr; st.rtv->GetResource(&r);
+			ID3D11Texture2D* t = nullptr;
+			if (r && SUCCEEDED(r->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t)) && t) { if (t != lmTex_) { release(lmTex_); lmTex_ = t; lmTex_->AddRef(); } release(t); }
+			release(r);
+			lastOriginX_ = f.originX; lastOriginY_ = f.originY; lastPixel_ = f.pixel;
+		}
 		ctx_->IASetInputLayout(nullptr);
 		ctx_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 		ctx_->GSSetShader(nullptr, nullptr, 0);
@@ -516,6 +571,9 @@ private:
 	ID3D11PixelShader* giSeedPs_ = nullptr; ID3D11PixelShader* giStepPs_ = nullptr; ID3D11Buffer* cbGi_ = nullptr;
 	ID3D11Texture2D* giTex_[2] = { nullptr, nullptr }; ID3D11ShaderResourceView* giSrv_[2] = { nullptr, nullptr }; ID3D11RenderTargetView* giRtv_[2] = { nullptr, nullptr };
 	bool giOk_ = false; int giW_ = 0, giH_ = 0, giTexW_ = 0, giTexH_ = 0, giSteps_ = 0;
+	ID3D11Texture2D* heldTex_ = nullptr;     // scene colour check: Fusion's target when Lumen draws
+	ID3D11Texture2D* lmTex_ = nullptr;       // scene colour check: Lumen's lightmap target
+	float lastOriginX_ = 0, lastOriginY_ = 0, lastPixel_ = 0;
 	ID3D11Texture2D* maskTex_ = nullptr; ID3D11ShaderResourceView* maskSrv_ = nullptr; int maskW_ = 0, maskH_ = 0;
 	std::uint64_t maskVersion_ = ~0ull; bool maskFilled_ = false;
 	long maskFullUploads_ = 0, maskPartial_ = 0;
