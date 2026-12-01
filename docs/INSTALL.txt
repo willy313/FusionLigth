@@ -239,7 +239,9 @@ Lumen copies the previous frame's finished picture and its own overlay (on the g
 millisecond) and works the scene's colour back from both where the wall is lit. Anything drawn on screen counts,
 backdrops, objects and other extensions' walls (a Tiled map) alike. Limits: one frame behind; objects drawn above Lumen
 (HUD) over a lit wall are taken as its colour; a wall pixel in full darkness has no colour (with depth into walls 0 the
-wall bounces the light's own colour); white walls bounce all the light, dark walls little. Expressions: GlobalIllumination(, GlobalIlluminationReach(.
+wall bounces the light's own colour); white walls bounce all the light, dark walls little. Wall colours are remembered
+per grid cell and change gradually, so a wall keeps its colour when its rim gets too dark to read. Where light from
+differently coloured walls meets, the colours blend; two smoothing passes take the corners off the bounced light. Expressions: GlobalIllumination(, GlobalIlluminationReach(.
 DebugInfo$( shows "global illumination WxH grid, N steps" in the gpu part.
 
 Light images (mask and projection)

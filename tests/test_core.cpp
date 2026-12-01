@@ -895,6 +895,42 @@ static void test_global_illumination() {
 		CHECK(std::fabs(plain[0] - 1) < 1e-3f && std::fabs(plain[1] - 1) < 1e-3f);   // white light, no colours: white
 		CHECK(red[0] > 0.99f && red[1] < 0.15f && red[2] < 0.15f);                    // the red wall's colour
 	}
+	{   // colour memory: a wall colour once read is kept when it cannot be read any more (no snapping back to white)
+		Engine t(400, 400, S(2));
+		t.addObstacle(0, { 250, 0, 400, 400 });
+		Light L = mk(1, 150, 200, 320); L.edge = 8; t.setLight(L); t.setGlobalIllumination(1, 200); t.setGpuMode(true); t.render(V);
+		GpuFrame f; t.gpuFrame(f);
+		std::vector<float> gi, albedo;
+		f.wallColourAt = [](float wx, float, float rgb[3]) { if (wx < 250) return false; rgb[0] = 1; rgb[1] = 0.1f; rgb[2] = 0.1f; return true; };
+		gpuReferenceGi(f, gi, &albedo);
+		float s4[4]; gpuGiSample(f, gi, 235, 200, s4);
+		CHECK(s4[0] / s4[3] > 0.99f && s4[1] / s4[3] < 0.15f);
+		f.wallColourAt = [](float, float, float[3]) { return false; };   // the rim is too dark to read now
+		gpuReferenceGi(f, gi, &albedo); gpuGiSample(f, gi, 235, 200, s4);
+		CHECK(s4[0] / s4[3] > 0.99f && s4[1] / s4[3] < 0.15f);          // still red
+		f.wallColourAt = [](float wx, float, float rgb[3]) { if (wx < 250) return false; rgb[0] = 0.1f; rgb[1] = 0.1f; rgb[2] = 1; return true; };
+		gpuReferenceGi(f, gi, &albedo); gpuGiSample(f, gi, 235, 200, s4);
+		const float b1 = s4[2] / s4[3];
+		for (int i = 0; i < 12; ++i) gpuReferenceGi(f, gi, &albedo);
+		gpuGiSample(f, gi, 235, 200, s4);
+		CHECK(b1 < 0.6f && s4[2] / s4[3] > 0.95f);                        // a new colour comes in gradually
+	}
+	{   // colours from two walls blend where their light meets, instead of meeting at a seam
+		Engine t(400, 400, S(2));
+		t.addObstacle(0, { 0, 0, 40, 400 }); t.addObstacle(0, { 360, 0, 400, 400 });
+		Light L = mk(1, 200, 200, 300); L.edge = 8; t.setLight(L); t.setGlobalIllumination(1, 300); t.setGpuMode(true); t.render(V);
+		GpuFrame f; t.gpuFrame(f);
+		f.wallColourAt = [](float wx, float, float rgb[3]) { if (wx < 40) { rgb[0] = 1; rgb[1] = 0; rgb[2] = 0; return true; } if (wx >= 360) { rgb[0] = 0; rgb[1] = 0; rgb[2] = 1; return true; } return false; };
+		std::vector<float> gi; gpuReferenceGi(f, gi);
+		float prevR = 2; int jumps = 0;
+		for (int x = 60; x <= 340; x += 8) {
+			float s4[4]; gpuGiSample(f, gi, (float)x, 200, s4);
+			const float r = s4[0] / s4[3];
+			if (prevR <= 1 && std::fabs(r - prevR) > 0.35f) ++jumps;
+			prevR = r;
+		}
+		CHECK(jumps == 0);                                          // red fades into blue step by step
+	}
 	{   // working the scene back from the picture and the overlay
 		const float pic[3] = { 0.5f, 0.3f, 0.1f }, ov[4] = { 0, 0, 0, 0.5f }; float out[3];
 		CHECK(gpuUndoOverlay(pic, ov, false, out) && std::fabs(out[0] - 1) < 1e-5f && std::fabs(out[1] - 0.6f) < 1e-5f && std::fabs(out[2] - 0.2f) < 1e-5f);

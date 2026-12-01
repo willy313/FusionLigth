@@ -394,9 +394,16 @@ inline void gpuGiWallColour(const GpuFrame& f, float wx, float wy, float dx, flo
 		return;
 	}
 }
-inline void gpuGiSeed(const GpuFrame& f, int x, int y, float o[4]) {
+// Wall colours are remembered per grid cell (albedo memory, rgb + a = 1 when known): a newly read colour is blended in
+// (kGiAlbedoBlend per pass), and a cell whose wall colour cannot be read this time keeps the one it had, so colours do not
+// snap back to the light's colour when a wall's rim gets too dark to read.
+constexpr float kGiAlbedoBlend = 0.25f;
+inline void gpuGiSeed(const GpuFrame& f, int x, int y, float o[4], const float* albPrev = nullptr, float* albOut = nullptr) {
 	const int gx = f.giX + x, gy = f.giY + y;
 	o[0] = o[1] = o[2] = o[3] = 0;
+	float prev[4] = { 0, 0, 0, 0 };
+	if (albPrev) for (int m = 0; m < 4; ++m) prev[m] = albPrev[m];
+	if (albOut) for (int m = 0; m < 4; ++m) albOut[m] = prev[m];
 	if (gpuGiSolid(f, gx, gy)) { o[3] = -1; return; }
 	if (!gpuGiSolid(f, gx - 1, gy) && !gpuGiSolid(f, gx + 1, gy) && !gpuGiSolid(f, gx, gy - 1) && !gpuGiSolid(f, gx, gy + 1)) return;
 	const float wx = (gx + 0.5f) * f.giCell, wy = (gy + 0.5f) * f.giCell;
@@ -423,10 +430,15 @@ inline void gpuGiSeed(const GpuFrame& f, int x, int y, float o[4]) {
 			if (!known) continue;
 			al[0] += c[0]; al[1] += c[1]; al[2] += c[2]; ++n2;
 		}
+		float alb[4] = { prev[0], prev[1], prev[2], prev[3] };
 		if (n2 > 0) {
-			al[0] /= n2; al[1] /= n2; al[2] /= n2;
-			o[0] *= al[0]; o[1] *= al[1]; o[2] *= al[2];
-			o[3] *= (std::max)(al[0], (std::max)(al[1], al[2]));
+			for (int m = 0; m < 3; ++m) { al[m] /= n2; alb[m] = prev[3] > 0 ? prev[m] + (al[m] - prev[m]) * kGiAlbedoBlend : al[m]; }
+			alb[3] = 1;
+		}
+		if (albOut) for (int m = 0; m < 4; ++m) albOut[m] = alb[m];
+		if (alb[3] > 0) {
+			o[0] *= alb[0]; o[1] *= alb[1]; o[2] *= alb[2];
+			o[3] *= (std::max)(alb[0], (std::max)(alb[1], alb[2]));
 		}
 	}
 }
@@ -440,7 +452,10 @@ inline void gpuGiStep(const GpuFrame& f, const std::vector<float>& in, std::vect
 		for (int x = 0; x < f.giW; ++x) {
 			const float* c = at(x, y);
 			if (c[3] < 0) continue;
-			float best[4] = { c[0], c[1], c[2], c[3] };
+			// brightness: the brightest of the cell and its neighbours (one step dimmer); colour: a mix of their colours,
+			// weighted towards the bright ones, so colours from different walls blend instead of meeting at a seam
+			float cand[9][4]; int nc = 0;
+			if (c[3] > 0) { cand[nc][0] = c[0]; cand[nc][1] = c[1]; cand[nc][2] = c[2]; cand[nc][3] = c[3]; ++nc; }
 			for (int dy = -1; dy <= 1; ++dy)
 				for (int dx = -1; dx <= 1; ++dx) {
 					if (!dx && !dy) continue;
@@ -450,20 +465,60 @@ inline void gpuGiStep(const GpuFrame& f, const std::vector<float>& in, std::vect
 					if (nb[3] <= 0) continue;
 					if (dx && dy && at(nx, y)[3] < 0 && at(x, ny)[3] < 0) continue;   // no slipping between diagonal walls
 					const float k = (dx && dy) ? dd : f.giDecay;
-					if (nb[3] * k > best[3]) { best[0] = nb[0] * k; best[1] = nb[1] * k; best[2] = nb[2] * k; best[3] = nb[3] * k; }
+					cand[nc][0] = nb[0] * k; cand[nc][1] = nb[1] * k; cand[nc][2] = nb[2] * k; cand[nc][3] = nb[3] * k; ++nc;
 				}
 			float* o = &out[((size_t)y * f.giW + x) * 4];
-			o[0] = best[0]; o[1] = best[1]; o[2] = best[2]; o[3] = best[3];
+			if (!nc) { o[0] = o[1] = o[2] = o[3] = 0; continue; }
+			float best = 0;
+			for (int i = 0; i < nc; ++i) best = (std::max)(best, cand[i][3]);
+			float hr = 0, hg = 0, hb = 0, hw = 0;
+			for (int i = 0; i < nc; ++i) {
+				const float t = cand[i][3] / best, w = t * t * t * t;
+				hr += w * cand[i][0] / cand[i][3]; hg += w * cand[i][1] / cand[i][3]; hb += w * cand[i][2] / cand[i][3]; hw += w;
+			}
+			o[0] = hr / hw * best; o[1] = hg / hw * best; o[2] = hb / hw * best; o[3] = best;
+		}
+}
+// Smoothing after the steps: each open cell becomes the 3 x 3 tent-weighted average of the open cells around it (walls
+// left out), which takes the corners off the spreading's shapes. kGiBlurPasses passes.
+constexpr int kGiBlurPasses = 2;
+inline void gpuGiBlur(const GpuFrame& f, const std::vector<float>& in, std::vector<float>& out) {
+	out = in;
+	auto at = [&](int x, int y) { return &in[((size_t)y * f.giW + x) * 4]; };
+	for (int y = 0; y < f.giH; ++y)
+		for (int x = 0; x < f.giW; ++x) {
+			if (at(x, y)[3] < 0) continue;
+			float acc[4] = { 0, 0, 0, 0 }, ws = 0;
+			for (int dy = -1; dy <= 1; ++dy)
+				for (int dx = -1; dx <= 1; ++dx) {
+					const int nx = x + dx, ny = y + dy;
+					if (nx < 0 || ny < 0 || nx >= f.giW || ny >= f.giH) continue;
+					const float* nb = at(nx, ny);
+					if (nb[3] < 0) continue;
+					const float w = (float)((2 - (dx ? 1 : 0)) * (2 - (dy ? 1 : 0)));
+					for (int m = 0; m < 4; ++m) acc[m] += w * nb[m];
+					ws += w;
+				}
+			float* o = &out[((size_t)y * f.giW + x) * 4];
+			for (int m = 0; m < 4; ++m) o[m] = acc[m] / ws;
 		}
 }
 // The whole grid: seeds, then giSteps steps. Empty when global illumination is off.
-inline void gpuReferenceGi(const GpuFrame& f, std::vector<float>& gi) {
+// albedo (optional): the wall colour memory, giW x giH x 4, aligned to this grid; read and updated.
+inline void gpuReferenceGi(const GpuFrame& f, std::vector<float>& gi, std::vector<float>* albedo = nullptr) {
 	gi.clear();
 	if (f.giStrength <= 0 || f.giW <= 0 || f.giH <= 0) return;
 	gi.assign((size_t)f.giW * f.giH * 4, 0.0f);
-	for (int y = 0; y < f.giH; ++y) for (int x = 0; x < f.giW; ++x) gpuGiSeed(f, x, y, &gi[((size_t)y * f.giW + x) * 4]);
+	std::vector<float> albIn;
+	if (albedo) { if (albedo->size() != gi.size()) albedo->assign(gi.size(), 0.0f); albIn = *albedo; }
+	for (int y = 0; y < f.giH; ++y)
+		for (int x = 0; x < f.giW; ++x) {
+			const size_t i = ((size_t)y * f.giW + x) * 4;
+			gpuGiSeed(f, x, y, &gi[i], albedo ? &albIn[i] : nullptr, albedo ? &(*albedo)[i] : nullptr);
+		}
 	std::vector<float> next;
 	for (int s = 0; s < f.giSteps; ++s) { gpuGiStep(f, gi, next); gi.swap(next); }
+	for (int s = 0; s < kGiBlurPasses; ++s) { gpuGiBlur(f, gi, next); gi.swap(next); }
 }
 // Brightness the spreading leaves at the reach (giDecay ^ giSteps). Sampling maps it to 0, so the bounced light fades out
 // smoothly instead of stopping at an edge where the steps run out.
