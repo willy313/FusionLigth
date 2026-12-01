@@ -247,6 +247,13 @@ flows through it, as far as the radius allows. It fades out over its last stretc
 global illumination's (cells of at least 8 px and radius / 48), the walking distance from the light is spread cell by
 cell (the 8 cells around and the 8 a knight's move away, only through open cells), then smoothed twice. Expression:
 LightArea(. Costs graphics card time only while some light in view uses it.
+Mode 1 (the third value of the action) fills the whole enclosed space the light is in instead, however far: every open
+part of the screen (plus 256 px round it) connected to the light, evenly, walls of the light's own Lumen layer and
+backdrops (when they block it) stopping it; outside the frame counts as wall. Like a game where only the room the
+player is in is lit. Found with a flood fill on the processor, done again only when walls change or the light moves
+to another cell; sent to the graphics card as a small texture when it changes. When the lit space changes a lot (a
+door opens, another room entered), the old and new spaces cross-fade over the fade time (the fourth value, seconds;
+0 = at once); small changes (a shadow caster moving inside the room) apply at once.
 
 Light images (mask and projection)
 ----------------------------------

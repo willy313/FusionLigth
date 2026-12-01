@@ -70,6 +70,7 @@ struct LumenState {
 	// What new lights start with: white, center fade 1 (even), depth into walls 16 px. Not properties: "On light created"
 	// sets other starting values (the hidden "Set default ..." actions still change these).
 	long logFilesWritten = 0;                // Create log file
+	std::chrono::steady_clock::time_point clockAt{};   // last Handle, for the engine's clock
 	bool sceneCheck = false;                 // Debug: scene colour check (what Fusion's target holds when Lumen draws)
 	std::string sceneCheckText = "off";
 	std::chrono::steady_clock::time_point sceneCheckAt{};

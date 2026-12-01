@@ -37,7 +37,9 @@ struct Light {
 	// Per light effects (Direct3D 11 graphics card shading only; other render methods ignore them):
 	float shadowSoftness = 0;    // soft shadow: the light's size in pixels (0 = hard shadows, up to 255)
 	float haze = 0;              // haze: 0..1, a veil of the light's colour over what it lights (light in the air)
-	float area = 0;              // area light: 0..1 of its brightness, filling the open space it reaches within its radius
+	float area = 0;              // area light: 0..1 of its brightness, filling the open space it reaches
+	int areaMode = 0;            // 0 = within its radius (walking distance), 1 = the whole enclosed space it is in
+	float areaFade = 0.3f;       // mode 1: seconds the fill takes to change when the lit space changes (0 = at once)
 	std::shared_ptr<const LightImage> mask, proj;   // light images (see LightImage in lumen_gpu.hpp); null = none
 	// Optional attachment to a Fusion object (Fixed value, 0 = none).
 	long attachedObj = 0;
@@ -162,6 +164,8 @@ public:
 	bool setShadowSoftness(int id, float px);   // soft shadow (0 = hard)
 	bool setHaze(int id, float amount);         // 0..1
 	bool setArea(int id, float amount);         // area light, 0..1
+	bool setAreaMode(int id, int mode, float fadeSeconds);   // 0 = within the radius, 1 = the whole enclosed space
+	void advanceTime(double seconds);           // the game's clock, for fades (the extension calls it every frame)
 	bool setMask(int id, std::shared_ptr<const LightImage> image);        // null removes it
 	bool setProjection(int id, std::shared_ptr<const LightImage> image);
 	bool setLayer(int id, int layer);
@@ -291,6 +295,23 @@ private:
 	float giStrength_ = 0, giReach_ = 160, giDepth_ = -1;
 	int backdropTarget_ = -1;
 	bool dirty_ = true;
+	// Area lights in mode 1 (the whole enclosed space): per light, the cells its fill covers now and, while fading, before.
+	struct AreaRegion {
+		int gx0 = 0, gy0 = 0, w = 0, h = 0;          // grid of `cur` (absolute cells of `cell` pixels)
+		float cell = 0;
+		std::vector<std::uint8_t> cur, old;          // 1 = filled
+		int ogx0 = 0, ogy0 = 0, ow = 0, oh = 0;      // grid of `old`
+		double fadeStart = -1;                       // < 0: not fading
+		std::uint64_t wallsVer = ~0ull;
+		int seedX = -1 << 30, seedY = -1 << 30, layer = -1;
+		bool wasIn(int gx, int gy) const { return gx >= ogx0 && gy >= ogy0 && gx < ogx0 + ow && gy < ogy0 + oh && old[(size_t)(gy - ogy0) * ow + (gx - ogx0)]; }
+		bool isIn(int gx, int gy) const { return gx >= gx0 && gy >= gy0 && gx < gx0 + w && gy < gy0 + h && cur[(size_t)(gy - gy0) * w + (gx - gx0)]; }
+	};
+	std::unordered_map<int, AreaRegion> regions_;
+	std::uint64_t wallsVersion_ = 0;                 // counts obstacle changes (area regions are filled again after one)
+	double time_ = 0;
+	std::uint64_t arRegionVersion_ = 0;
+	void fillAreaRegions(GpuFrame& f);
 	bool moved_ = false;       // the lightmap's window moved (scrolling); recomposed unless the picture is uniform
 	bool uniform_ = false;     // the last composition had no visible light
 	int ox_ = 0, oy_ = 0, gw_ = 0, gh_ = 0, blitX_ = 0, blitY_ = 0;

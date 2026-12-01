@@ -21,7 +21,7 @@ struct LightData
 	float4 a;   // x, y, radius (reach), brightness
 	float4 b;   // falloff, edge, rays, hits row
 	uint4 c;    // colour 0xRRGGBB | soft shadow size in pixels << 24, solid mask (16 bits) | haze 0-255 << 16,
-	            // shape (bits 0-7) | mask image slot + 1 (8-15) | projection slot + 1 (16-23), edge fade (asfloat)
+	            // shape (bits 0-7) | mask image slot + 1 (8-15) | projection slot + 1 (16-23) | area mode 1 (bit 24), edge fade (asfloat)
 	float4 d;   // shape: ellipse / rectangle X and Y radius, or cone sin / cos of half its width; then cos / sin of the rotation
 };
 
@@ -54,9 +54,10 @@ cbuffer GI : register(b3)
 cbuffer Area : register(b4)
 {
 	int4 gArRect;   // first cell x, y (in cells of gArP.x pixels), width, height
-	float4 gArP;    // cell size in pixels, fade length in pixels, depth into walls, 1 = area lights in this frame
+	float4 gArP;    // cell size in pixels, fade length in pixels, depth into walls, flags: 1 = mode 0 grid, 2 = mode 1 fill
 };
 Texture2D<float4> gArea : register(t6);   // area light grid (PSMain: the result; AreaStepPS / AreaBlurPS: the previous step)
+Texture2D<float4> gRegion : register(t7); // mode 1 area lights: the fill per cell (rgb), a = 1 open, 0 wall (made on the processor)
 
 // Ray pass: which rows of the ray texture to recast (one instance per row) and the texture's size.
 cbuffer Rays : register(b2)
@@ -274,6 +275,32 @@ float Dither(float2 px)
 	return a - floor(a) - 0.5;
 }
 
+// gpuRegionValue: the mode 1 fill at frame pixel w (brightness; rgb its colour).
+float RegionValue(float2 w, out float3 rgb)
+{
+	rgb = float3(1, 1, 1);
+	const float u = w.x / gArP.x - gArRect.x - 0.5, v = w.y / gArP.x - gArRect.y - 0.5;
+	const int x0 = (int)floor(u), y0 = (int)floor(v);
+	const float4 wx = GiWeights(u - x0), wy = GiWeights(v - y0);
+	float3 o = float3(0, 0, 0);
+	float tw = 0;
+	[unroll] for (int j = 0; j < 4; ++j)
+		[unroll] for (int i = 0; i < 4; ++i)
+		{
+			const int x = x0 - 1 + i, y = y0 - 1 + j;
+			if (x < 0 || y < 0 || x >= gArRect.z || y >= gArRect.w) continue;
+			const float4 c = gRegion.Load(int3(x, y, 0));
+			if (c.a < 0.5) continue;
+			const float wt = wx[i] * wy[j];
+			tw += wt; o += wt * c.rgb;
+		}
+	if (tw <= 0.0001) return 0;
+	const float m = max(o.r, max(o.g, o.b)) / tw;
+	if (m <= 0) return 0;
+	rgb = o / tw / m;
+	return min(1.0, m);
+}
+
 // gpuAreaValue: the area fill at frame pixel w (brightness; rgb its colour).
 float AreaValue(float2 w, out float3 rgb)
 {
@@ -299,6 +326,16 @@ float AreaValue(float2 w, out float3 rgb)
 	if (o.a <= 0 || m <= 0) return 0;
 	rgb = o.rgb / m;
 	return m * min(1.0, o.a / gArP.y);
+}
+
+// fillAt in gpuReferencePixel: both kinds of area fill, the brighter one's colour.
+float FillAt(float2 p, out float3 rgb)
+{
+	float3 c1 = float3(1, 1, 1), c2 = float3(1, 1, 1);
+	const uint fl = (uint)gArP.w;
+	const float v1 = (fl & 1) ? AreaValue(p, c1) : 0, v2 = (fl & 2) ? RegionValue(p, c2) : 0;
+	rgb = v1 >= v2 ? c1 : c2;
+	return min(1.0, v1 + v2);
 }
 
 float4 PSMain(float4 pos : SV_Position) : SV_Target
@@ -354,7 +391,7 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 		// area lights: their fill, added like one more light, in its colour
 		float3 rgb = float3(1, 1, 1);
 		float v = 0;
-		if (!InAnyWall(w)) v = AreaValue(w, rgb);
+		if (!InAnyWall(w)) v = FillAt(w, rgb);
 		else
 		{
 			[unroll] for (int k = 0; k < 4; ++k)
@@ -364,7 +401,7 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 				const float2 p = w + d * gArP.z;
 				if (InAnyWall(p)) continue;
 				float3 c;
-				const float t = AreaValue(p, c);
+				const float t = FillAt(p, c);
 				if (t > v) { v = t; rgb = c; }
 			}
 		}
@@ -506,7 +543,7 @@ float4 AreaSeedPS(float4 pos : SV_Position) : SV_Target
 	{
 		const LightData L = gLights[q];
 		const float area = (float)((L.c.y >> 24) & 0xFF) / 255.0;
-		if (area <= 0) continue;
+		if (area <= 0 || ((L.c.z >> 24) & 1) != 0) continue;   // mode 1 is filled on the processor
 		if ((int)floor(L.a.x / gArP.x) != gx || (int)floor(L.a.y / gArP.x) != gy) continue;
 		if (L.a.z <= o.a) continue;
 		const float k = area * min(1.0, L.a.w);

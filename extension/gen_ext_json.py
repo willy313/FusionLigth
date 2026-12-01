@@ -122,7 +122,7 @@ ACTIONS = [
  Act("SetCrashFallback", "Set fall back after a crash", "Set fall back after a crash: %0",
      [(I, "On (1) or off (0): after a crash while drawing, the next start uses the next render method")], "Performance"),
  Act("SetLogFiles", "Set write log files", "Set write log files: %0",
-     [(I, "On (1) or off (0): writes Lumen-debug-<game>.log to %TEMP%")], "Performance"),
+     [(I, "On (1) or off (0): writes Lumen-debug-<game>.log to the TEMP folder")], "Performance"),
  Act("SetMaxRays", "Set shadow rays per light", "Set shadow rays per light to %0",
      [(I, "Most shadow rays per light (32 to 4096, 1024 = default; more = smoother shadow edges far from big lights)")], "Performance"),
  Act("DebugGpuRays", "Debug: GPU ray casting (DX11)", "Debug: graphics card casts the shadow rays %0",
@@ -165,14 +165,16 @@ ACTIONS = [
      [(I, "Light ID"), (F, "Soft shadow: the light's size in pixels (0 = hard, up to 255); softer further from the wall. Direct3D 11 only")], "Lights"),
  Act("SetLightHaze", "Haze (DX11)", "Set haze of light %0 to %1",
      [(I, "Light ID"), (F, "Haze (0 to 100): a veil of the light's colour over what it lights, like light in dusty or foggy air; shadows stay clear. Direct3D 11 only")], "Lights"),
- Act("SetGlobalIllumination", "Set global illumination (DX11)", "Set global illumination to %0 %, reach %1 px, depth into walls %2",
-     [(F, "Strength in %: brightness of the bounced light compared with the light hitting the walls (0 = off, 100 = as bright)"),
+ Act("SetGlobalIllumination", "Set global illumination (DX11)", "Set global illumination to %0 percent, reach %1 px, depth into walls %2",
+     [(F, "Strength in percent: brightness of the bounced light compared with the light hitting the walls (0 = off, 100 = as bright)"),
       (F, "Reach in pixels: how far the bounced light travels (16 to 2048, 160 = default)"),
       (F, "Depth into walls in pixels: how deep the bounced light goes into walls (-1 = as deep as the lights)")], "Effects"),
  Act("DebugSceneCheck", "Debug: scene colour check (DX11)", "Debug: scene colour check %0",
      [(I, "On (1) or off (0): once a second DebugInfo shows what Fusion's screen holds when Lumen draws (size, colours at 5 points)")], "Light debug"),
- Act("SetLightArea", "Area light (DX11)", "Set area light of light %0 to %1 %",
-     [(I, "Light ID"), (F, "Area light in % of the light's brightness (0 = off): fills the open space the light reaches within its radius, round corners too")], "Lights"),
+ Act("SetLightArea", "Area light (DX11)", "Set area light of light %0 to %1 percent, mode %2, fade %3 s",
+     [(I, "Light ID"), (F, "Area light in percent of the light's brightness (0 = off)"),
+      (I, "Mode: 0 = fills the open space within the light's radius, 1 = fills the whole enclosed space the light is in"),
+      (F, "Fade in seconds when the lit space changes, e.g. a door opens (0 = at once; mode 1)")], "Lights"),
 ]
 
 # Not in the menu: the retired ones, and "Set light radius" (replaced by Set light shape and size > Circle; still works in
@@ -690,6 +692,11 @@ FAKE_TEMPLATE = {"Identifier": "EXMP", "Dependencies": [""], "UK English": FAKE_
 
 def selfcheck(root):
     errs = []
+    # Fusion drops a "%" that is not a placeholder (%0, %1, ... and %o in conditions) from titles and prompts: write
+    # "percent" instead.
+    for e in ACTIONS + CONDITIONS + EXPRESSIONS:
+        if re.search(r"%(?![0-9o])", e.title) or "%" in e.label or any("%" in p[1] for p in e.params):
+            errs.append("a stray %% in the texts of %s (Fusion drops it; write percent)" % e.fn)
     for kind, lst in (("action", ACTIONS), ("condition", CONDITIONS), ("expression", EXPRESSIONS)):
         names = [e.fn for e in lst]
         if len(set(names)) != len(names):

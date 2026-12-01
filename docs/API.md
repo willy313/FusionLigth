@@ -106,9 +106,11 @@ In the order of the action menu.
 - **Haze (DX11)**: Set haze of light <Light ID> to <Haze>
   - Integer: Light ID
   - Float: Haze (0 to 100): a veil of the light's colour over what it lights, like light in dusty or foggy air; shadows stay clear. Direct3D 11 only
-- **Area light (DX11)**: Set area light of light <Light ID> to <Area light in % of the light's brightness> %
+- **Area light (DX11)**: Set area light of light <Light ID> to <Area light in percent of the light's brightness> percent, mode <Mode: 0 = fills the open space within the light's radius, 1 = fills the whole enclosed space the light is in>, fade <Fade in seconds when the lit space changes, e.g. a door opens> s
   - Integer: Light ID
-  - Float: Area light in % of the light's brightness (0 = off): fills the open space the light reaches within its radius, round corners too
+  - Float: Area light in percent of the light's brightness (0 = off)
+  - Integer: Mode: 0 = fills the open space within the light's radius, 1 = fills the whole enclosed space the light is in
+  - Float: Fade in seconds when the lit space changes, e.g. a door opens (0 = at once; mode 1)
 - *Walls and shadows*
 - **Set light depth into walls**: Set depth into walls of light <Light ID> to <Depth into walls in pixels: how deep the light reaches into walls, lighting their side facing it>
   - Integer: Light ID
@@ -122,8 +124,8 @@ In the order of the action menu.
   - Integer: On (1) or off (0)
 
 #### Lights > Global light effects
-- **Set global illumination (DX11)**: Set global illumination to <Strength in %: brightness of the bounced light compared with the light hitting the walls> %, reach <Reach in pixels: how far the bounced light travels> px, depth into walls <Depth into walls in pixels: how deep the bounced light goes into walls>
-  - Float: Strength in %: brightness of the bounced light compared with the light hitting the walls (0 = off, 100 = as bright)
+- **Set global illumination (DX11)**: Set global illumination to <Strength in percent: brightness of the bounced light compared with the light hitting the walls> percent, reach <Reach in pixels: how far the bounced light travels> px, depth into walls <Depth into walls in pixels: how deep the bounced light goes into walls>
+  - Float: Strength in percent: brightness of the bounced light compared with the light hitting the walls (0 = off, 100 = as bright)
   - Float: Reach in pixels: how far the bounced light travels (16 to 2048, 160 = default)
   - Float: Depth into walls in pixels: how deep the bounced light goes into walls (-1 = as deep as the lights)
 

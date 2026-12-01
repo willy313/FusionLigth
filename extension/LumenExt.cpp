@@ -1642,6 +1642,11 @@ REFLAG Extension::LumenHandle() {
 	if (!lx) return (REFLAG)0;
 	LumenState& S = *lx;
 	++S.handles;
+	{   // the game's clock for fades (area lights)
+		const auto now = std::chrono::steady_clock::now();
+		if (S.clockAt.time_since_epoch().count()) S.engine.advanceTime((std::min)(0.25, std::chrono::duration<double>(now - S.clockAt).count()));
+		S.clockAt = now;
+	}
 	hardwareFrame(S);
 	refreshCrashSnapshot(*this, false);
 	static int handleCalls = 0;
@@ -2298,7 +2303,9 @@ float Extension::GlobalIlluminationDepth() { return lx->engine.giDepth(); }
 float Extension::GlobalIllumination() { return lx->engine.giStrength() * 100.0f; }
 float Extension::GlobalIlluminationReach() { return lx->engine.giReach(); }
 void Extension::SetLightSoftShadow(int p0, float p1) { if (!lx->engine.setShadowSoftness(p0, p1)) fail(*lx, "Soft shadow: no such light", p0); }
-void Extension::SetLightArea(int p0, float p1) { if (!lx->engine.setArea(p0, p1 / 100.0f)) fail(*lx, "Area light: no such light", p0); }
+void Extension::SetLightArea(int p0, float p1, int p2, float p3) {
+	if (!lx->engine.setArea(p0, p1 / 100.0f) || !lx->engine.setAreaMode(p0, p2, p3)) fail(*lx, "Area light: no such light", p0);
+}
 float Extension::LightArea(int p0) { auto* l = lx->engine.find(p0); return l ? l->area * 100.0f : 0.0f; }
 void Extension::SetLightHaze(int p0, float p1) { if (!lx->engine.setHaze(p0, p1 / 100.0f)) fail(*lx, "Haze: no such light", p0); }
 float Extension::LightSoftShadow(int p0) { auto* l = lx->engine.find(p0); return l ? l->shadowSoftness : 0.0f; }
