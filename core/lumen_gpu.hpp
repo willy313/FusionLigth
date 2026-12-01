@@ -133,6 +133,8 @@ struct GpuLight {
 	ShapeParams sp;                      // shape, rotation, outline softness (radius and falloff duplicate the fields above)
 	const LightImage* mask = nullptr;    // light images (owned by the engine's lights; valid for the frame)
 	const LightImage* proj = nullptr;
+	float shadowSoft = 0;                // soft shadow: light size in whole pixels, 0..255 (0 = hard)
+	float haze = 0;                      // haze veil, 0..1 in steps of 1/255
 };
 
 struct GpuFrame {
@@ -269,13 +271,20 @@ inline float gpuReferenceRay(const GpuFrame& f, const GpuLight& L, int k) {
 	return kGpuNoHit;
 }
 
+// Ray k of a light's table nearest to fractional position fpos (in rays), wrapping round (soft shadows sample between rays).
+inline float gpuRayAt(const float* hits, int rays, float fpos) {
+	int k = (int)std::floor(fpos + 0.5f) % rays;
+	if (k < 0) k += rays;
+	return hits[k];
+}
+
 // The pixel shader, in C++: lightmap pixel (i, j) as ARGB (alpha = coverage). Mirrors Engine::computeLight and the colour
 // composition in Engine::render, in floating point.
 // With tiles (as the shader uses them) only the tile's lights are visited; without, every light.
 inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const GpuTiles* tiles = nullptr) {
 	const float kPi = 3.14159265358979f;
 	const float wx = f.originX + (i + 0.5f) * f.pixel, wy = f.originY + (j + 0.5f) * f.pixel;
-	float lit = 0, tw = 0, tr = 0, tg = 0, tb = 0;
+	float lit = 0, tw = 0, tr = 0, tg = 0, tb = 0, hw = 0, hzr = 0, hzg = 0, hzb = 0;
 	std::uint32_t first = 0, count = (std::uint32_t)(std::min)((size_t)kGpuMaxLights, f.lights.size());
 	if (tiles) { const size_t ti = (size_t)(j / kGpuTile) * tiles->tilesX + (i / kGpuTile); first = tiles->ranges[ti * 2]; count = tiles->ranges[ti * 2 + 1]; }
 	for (std::uint32_t q = 0; q < count; ++q) {
@@ -287,22 +296,45 @@ inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const Gp
 		float vis = 1;
 		if (L.rays > 0) {
 			const float fpos = (std::atan2(dy, dx) + kPi) * L.rays / (2 * kPi);
-			int k0 = (int)fpos;
-			const float fr = fpos - (float)k0;
-			if (k0 >= L.rays) k0 -= L.rays; else if (k0 < 0) k0 += L.rays;
-			const int k1 = k0 + 1 == L.rays ? 0 : k0 + 1;
-			const float h0 = L.hits[k0], h1 = L.hits[k1];
 			const float tolEmpty = f.soft, tolSolid = (std::max)(f.soft, L.edge);
-			if (dist <= (std::min)(h0, h1) + tolEmpty - f.soft) vis = 1;
-			else if (dist >= (std::max)(h0, h1) + tolSolid) vis = 0;
-			else {
-				bool solid = false;
+			auto inWall = [&]() {
 				const int cx = (int)std::floor(wx / f.cell) - f.maskX, cy = (int)std::floor(wy / f.cell) - f.maskY;
-				solid = (f.maskAt(cx, cy) & L.solidMask) != 0;
-				const float tol = solid ? tolSolid : tolEmpty;
-				const float v0 = (std::min)(1.0f, (std::max)(0.0f, (h0 + tol - dist) / f.soft));
-				const float v1 = (std::min)(1.0f, (std::max)(0.0f, (h1 + tol - dist) / f.soft));
-				vis = v0 + (v1 - v0) * fr;
+				return (f.maskAt(cx, cy) & L.solidMask) != 0;
+			};
+			if (L.shadowSoft > 0) {
+				// Soft shadow: a light of this size seen from the pixel. First the nearest wall in front of the pixel within
+				// a window around its direction; then the penumbra's width at the pixel's distance (similar triangles:
+				// size * (distance - wall) / (wall * distance), in radians), and the share of rays across it that reach
+				// the pixel. Sharp where a shadow touches its wall, softer further away.
+				const float perRad = L.rays / (2 * kPi);
+				const float W = (std::min)(0.6f, 2 * L.shadowSoft / (std::max)(dist, 1.0f));
+				float hb = kGpuNoHit;
+				for (int t = -3; t <= 3; ++t) { const float h = gpuRayAt(L.hits, L.rays, fpos + t / 3.0f * W * perRad); if (h < dist && h < hb) hb = h; }
+				if (hb < kGpuNoHit) {
+					const float pen = (std::min)(W, L.shadowSoft * (dist - hb) / ((std::max)(hb, f.cell) * dist));
+					const float tol = inWall() ? tolSolid : tolEmpty;
+					float sum = 0;
+					for (int t = 0; t < 8; ++t) {
+						const float o = (t + 0.5f) / 8 * 2 - 1;
+						const float h = gpuRayAt(L.hits, L.rays, fpos + o * pen * perRad);
+						sum += (std::min)(1.0f, (std::max)(0.0f, (h + tol - dist) / f.soft));
+					}
+					vis = sum / 8;
+				}
+			} else {
+				int k0 = (int)fpos;
+				const float fr = fpos - (float)k0;
+				if (k0 >= L.rays) k0 -= L.rays; else if (k0 < 0) k0 += L.rays;
+				const int k1 = k0 + 1 == L.rays ? 0 : k0 + 1;
+				const float h0 = L.hits[k0], h1 = L.hits[k1];
+				if (dist <= (std::min)(h0, h1) + tolEmpty - f.soft) vis = 1;
+				else if (dist >= (std::max)(h0, h1) + tolSolid) vis = 0;
+				else {
+					const float tol = inWall() ? tolSolid : tolEmpty;
+					const float v0 = (std::min)(1.0f, (std::max)(0.0f, (h0 + tol - dist) / f.soft));
+					const float v1 = (std::min)(1.0f, (std::max)(0.0f, (h1 + tol - dist) / f.soft));
+					vis = v0 + (v1 - v0) * fr;
+				}
 			}
 		}
 		float prgb[3];
@@ -314,6 +346,7 @@ inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const Gp
 			const float w = 1 - (std::min)(r, (std::min)(g, b)), vw = v * w;
 			tw += vw; tr += vw * r; tg += vw * g; tb += vw * b;
 		}
+		if (L.haze > 0) { const float hv = L.haze * v; hw += hv; hzr += hv * r; hzg += hv * g; hzb += hv * b; }   // haze: lit parts only
 	}
 	const float a = 1 - (std::min)(1.0f, f.ambient + lit);
 	float cr = ((f.ambientColor >> 16) & 0xFF) / 255.0f, cg = ((f.ambientColor >> 8) & 0xFF) / 255.0f, cb = (f.ambientColor & 0xFF) / 255.0f;
@@ -322,6 +355,14 @@ inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const Gp
 		const float s = (std::min)(1 - a, tw * 0.5f);
 		cov = a + s;
 		if (cov > 0) { cr = (a * cr + s * tr / tw) / cov; cg = (a * cg + s * tg / tw) / cov; cb = (a * cb + s * tb / tw) / cov; }
+	}
+	if (hw > 0) {
+		// Haze: a veil of the lights' colour laid over the result (the overlay then covers h more of the scene with it).
+		const float h = (std::min)(1.0f, hw), c2 = cov + h - cov * h;
+		if (c2 > 0) {
+			cr = (cr * cov * (1 - h) + hzr / hw * h) / c2; cg = (cg * cov * (1 - h) + hzg / hw * h) / c2; cb = (cb * cov * (1 - h) + hzb / hw * h) / c2;
+		}
+		cov = c2;
 	}
 	if (f.premultiply) { cr *= cov; cg *= cov; cb *= cov; }
 	auto q = [](float x) { return (std::uint32_t)(std::min)(255.0f, (std::max)(0.0f, x * 255.0f + 0.5f)); };

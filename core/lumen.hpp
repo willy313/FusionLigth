@@ -33,7 +33,10 @@ struct Light {
 	int shape = SHAPE_CIRCLE;    // LightShape; radius above is the reach (see Engine::setShape)
 	float sx = 0, sy = 0;        // ellipse / rectangle: X and Y radius; cone: sx = width in degrees
 	float rotation = 0;          // degrees, counter-clockwise from the right (Fusion's angles)
-	float softness = 0;          // pixels over which the light fades out at its outline
+	float softness = 0;          // pixels over which the light fades out at its outline ("edge fade")
+	// Per light effects (Direct3D 11 graphics card shading only; other render methods ignore them):
+	float shadowSoftness = 0;    // soft shadow: the light's size in pixels (0 = hard shadows, up to 255)
+	float haze = 0;              // haze: 0..1, a veil of the light's colour over what it lights (light in the air)
 	std::shared_ptr<const LightImage> mask, proj;   // light images (see LightImage in lumen_gpu.hpp); null = none
 	// Optional attachment to a Fusion object (Fixed value, 0 = none).
 	long attachedObj = 0;
@@ -155,6 +158,8 @@ public:
 	bool setShape(int id, int shape, float a, float b = 0);
 	bool setRotation(int id, float degrees);
 	bool setSoftness(int id, float px);
+	bool setShadowSoftness(int id, float px);   // soft shadow (0 = hard)
+	bool setHaze(int id, float amount);         // 0..1
 	bool setMask(int id, std::shared_ptr<const LightImage> image);        // null removes it
 	bool setProjection(int id, std::shared_ptr<const LightImage> image);
 	bool setLayer(int id, int layer);

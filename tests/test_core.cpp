@@ -815,6 +815,53 @@ static void test_light_shapes() {
 }
 
 // Light images: a mask (black blocks, transparent passes) and a projection (tints), turning with the light.
+static void test_light_effects() {
+	// Soft shadow and haze, in the graphics card's shading (gpuReferencePixel; the shader mirrors it line for line).
+	auto frameFor = [](float soft, float haze, GpuFrame& f, Engine& e) {
+		e.addObstacle(0, { 190, 150, 210, 170 });                // a small block right of the light: a shadow behind it
+		Light L = mk(1, 120, 160, 300); L.edge = 0; L.falloff = 0.1f; e.setLight(L);   // nearly flat: shadows show clearly
+		e.setShadowSoftness(1, soft); e.setHaze(1, haze);
+		e.setGpuMode(true); e.render(V); e.gpuFrame(f);
+	};
+	auto cov = [](const GpuFrame& f, float wx, float wy) {   // darkness coverage (0..255) at a frame pixel
+		const int i = (int)((wx - f.originX) / f.pixel), j = (int)((wy - f.originY) / f.pixel);
+		return (int)(gpuReferencePixel(f, i, j) >> 24);
+	};
+	Engine hard(400, 400, S(2)), soft(400, 400, S(2));
+	GpuFrame fh, fs; frameFor(0, 0, fh, hard); frameFor(12, 0, fs, soft);
+	CHECK(fs.lights.size() == 1 && fs.lights[0].shadowSoft == 12 && fh.lights[0].shadowSoft == 0);
+	// far behind the block, across the shadow's edge: hard jumps from lit to dark, soft passes through shades between
+	int hardMid = 0, softMid = 0;
+	for (int y = 70; y <= 250; y += 2) {   // the block fills cells 184..216 x 144..176: at x 330 its shadow spans y 107..213
+		const int a = cov(fh, 330, (float)y), b = cov(fs, 330, (float)y);
+		if (a > 40 && a < 215) ++hardMid;
+		if (b > 40 && b < 215) ++softMid;
+	}
+	CHECK(softMid > hardMid + 4);
+	CHECK(cov(fs, 330, 160) > 200);                          // the middle of the shadow stays dark
+	CHECK(std::abs(cov(fs, 150, 100) - cov(fh, 150, 100)) <= 1);   // open ground with no wall near: unchanged
+	// right behind the block the edge stays sharp (it widens with the distance from the wall)
+	int nearMidSoft = 0, farMidSoft = 0;
+	for (int y = 110; y <= 210; y += 2) { const int b = cov(fs, 222, (float)y); if (b > 40 && b < 215) ++nearMidSoft; }
+	for (int y = 70; y <= 250; y += 2) { const int b = cov(fs, 330, (float)y); if (b > 40 && b < 215) ++farMidSoft; }
+	CHECK(nearMidSoft < farMidSoft);
+	// haze: a veil of the light's colour over lit parts (more coverage, its colour), none over the shadow
+	Engine hz(400, 400, S(2)); GpuFrame fz; frameFor(0, 0.6f, fz, hz);
+	CHECK(fz.lights[0].haze > 0.59f && fz.lights[0].haze < 0.61f);
+	CHECK(cov(fz, 150, 160) > cov(fh, 150, 160) + 40);       // near the light: veiled
+	CHECK(std::abs(cov(fz, 330, 160) - cov(fh, 330, 160)) <= 1);   // in the shadow: unchanged
+	{   // the veil takes the light's colour
+		Engine hc(400, 400, S(2)); hc.addObstacle(0, { 190, 150, 210, 170 });
+		Light L = mk(1, 120, 160, 260); L.edge = 0; L.color = 0xFF2000; hc.setLight(L); hc.setHaze(1, 0.8f); hc.setGpuMode(true); hc.render(V);
+		GpuFrame f; hc.gpuFrame(f);
+		const std::uint32_t p = gpuReferencePixel(f, (int)((140 - f.originX) / f.pixel), (int)((160 - f.originY) / f.pixel));
+		CHECK(((p >> 16) & 0xFF) > ((p >> 8) & 0xFF) + 60);    // red over green
+	}
+	// the setters clamp
+	CHECK(soft.setShadowSoftness(1, 999) && soft.find(1)->shadowSoftness == 255 && soft.setHaze(1, -2) && soft.find(1)->haze == 0);
+	CHECK(!soft.setShadowSoftness(42, 5) && !soft.setHaze(42, 0.5f));
+}
+
 static void test_light_images() {
 	const View W{ 0, 0, 400, 400 };
 	auto img = [](auto fn) { auto im = std::make_shared<LightImage>(); im->px.resize((size_t)kLightImageSize * kLightImageSize);
@@ -1112,7 +1159,7 @@ int main() {
 	test_light_inside_caster(); test_culling_and_cache(); test_selective_invalidation();
 	test_upsert_and_limits(); test_brightness_sum_clamps(); test_attachment(); test_dynamic_caster();
 	test_clear_obstacles_and_resize(); test_divisors(); test_set_divisor(); test_huge_radius(); test_shaped_casters(); test_resize_changes_cell();
-	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_backdrop_recheck(); test_align(); test_mask_decoders(); test_direct_writers(); test_gpu_matches_cpu(); test_uniform_scroll(); test_soft_compositor(); test_gpu_tiles_edges(); test_gpu_rays(); test_light_shapes(); test_light_images();
+	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_backdrop_recheck(); test_align(); test_mask_decoders(); test_direct_writers(); test_gpu_matches_cpu(); test_uniform_scroll(); test_soft_compositor(); test_gpu_tiles_edges(); test_gpu_rays(); test_light_shapes(); test_light_images(); test_light_effects();
 	std::printf("%d checks, %d failed\n", g_checks, g_fail);
 	bench();
 	return g_fail ? 1 : 0;

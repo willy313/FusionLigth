@@ -24,7 +24,7 @@ static const std::map<std::string, std::wstring> kDefaultProps = {
 	{ "Ambient brightness (%)", L"0" }, { "Ambient color", L"0" }, { "Backdrops cast shadows", L"1" },
 	{ "Use exact object shapes for shadows", L"1" }, { "Lightmap pixel size", L"2" },
 	{ "Colored lights", L"1" }, { "Light calculation frame skipping", L"0" },
-	{ "Fall back after a crash", L"1" }, { "Write log files", L"1" }, { "Shadow rays per light", L"1024" }, { "Shadow precision (px)", L"2" } };
+	{ "Shadow rays per light", L"1024" }, { "Shadow precision (px)", L"2" } };
 std::map<std::string, std::wstring> g_props = kDefaultProps;
 int g_unknownProps = 0;
 using DarkEdif::g_blits;
@@ -94,7 +94,9 @@ static bool texMatchesLightmap(const Extension& x, const DarkEdif::Surface* tex,
 	return true;
 }
 
+void lumenTestFiles(bool on);
 int main() {
+	lumenTestFiles(true);                // most tests below check the old always-on files: switched on for them
 	const std::string dir1 = makeDir("lumen_t1");
 	setenv("TMPDIR", dir1.c_str(), 1);
 	Frame frame; RunHeader rh; rh.rhFrame = &frame;
@@ -637,25 +639,43 @@ int main() {
 		g_mockDirect = false;
 		setenv("TMPDIR", dir1.c_str(), 1);
 	}
-	// ---- files in the temp folder: each checkbox turns its file off, and with both off nothing is written there
+	// ---- files: by default Lumen writes nothing; the hidden debug actions still turn the old files on
 	{
+		lumenTestFiles(false);
 		const std::string dirN = makeDir("lumen_nofiles"); setenv("TMPDIR", dirN.c_str(), 1);
-		g_props["Fall back after a crash"] = L"0"; g_props["Write log files"] = L"0";
 		{
 			Frame fr; RunHeader r; r.rhFrame = &fr; EDITDATA edn; RunObject so;
 			Extension x(&r, &so, &edn);
 			x.CreateLight(1, 200, 150, 100, 100, 0); x.LumenHandle(); g_blits.clear(); x.LumenDisplay();
-			CHECK(!g_blits.empty() && std::wcsstr(x.DebugInfo(), L"files: crash fallback off, log off") != nullptr);
+			CHECK(!g_blits.empty() && std::wcsstr(x.DebugInfo(), L"files: crash report not set up, log files written 0, crash fallback off, always-on log off") != nullptr);
 		}
 		CHECK(std::filesystem::is_empty(dirN));                         // nothing at all
-		g_props["Write log files"] = L"1";
 		{
 			Frame fr; RunHeader r; r.rhFrame = &fr; EDITDATA edn; RunObject so;
 			Extension x(&r, &so, &edn);
 			x.CreateLight(1, 200, 150, 100, 100, 0); x.LumenHandle(); x.LumenDisplay();
-			x.SetCrashFallback(1); x.SetLightPosition(1, 210, 150); x.LumenHandle(); x.LumenDisplay();   // the action turns it on
+			// Create log file: written once, where asked, with the state and recent steps
+			const std::string logPath = dirN + "/sub/lumen-log.txt";
+			x.CreateLogFile(std::wstring(logPath.begin(), logPath.end()).c_str());
+			CHECK(std::wcsstr(x.LastError(), L"Create log file: cannot write") != nullptr);   // the folder does not exist
+			std::filesystem::create_directories(dirN + "/sub");
+			x.lx->lastError.clear();
+			x.CreateLogFile(std::wstring(logPath.begin(), logPath.end()).c_str());
+			const std::string log = slurp(logPath);
+			CHECK(log.rfind("Lumen log\n", 0) == 0 && log.find("DebugInfo:") != std::string::npos && log.find("Lumen memory: ") != std::string::npos);
+			CHECK(log.find("Recent steps:") != std::string::npos && log.find("init: begin") != std::string::npos && x.lx->logFilesWritten == 1);
+			// Create crash report: checks the path at once, writes nothing until a crash, and keeps the report text ready
+			const std::string bad = dirN + "/missing/crash.txt", good = dirN + "/sub/crash.txt";
+			x.CreateCrashReport(std::wstring(bad.begin(), bad.end()).c_str());
+			CHECK(std::wcsstr(x.LastError(), L"Create crash report: cannot write") != nullptr && std::wcsstr(x.DebugInfo(), L"crash report not set up") != nullptr);
+			x.CreateCrashReport(std::wstring(good.begin(), good.end()).c_str());
+			CHECK(!std::filesystem::exists(good) && std::wcsstr(x.DebugInfo(), L"crash report armed (") != nullptr);
+			x.SetLightPosition(1, 210, 150); x.LumenHandle(); x.LumenDisplay();
+			CHECK(!std::filesystem::exists(good));                       // still nothing written
+			x.SetLogFiles(1); x.SetCrashFallback(1); x.SetLightPosition(1, 220, 150); x.LumenHandle(); x.LumenDisplay();   // the hidden debug actions
+			x.SetLogFiles(0); x.SetCrashFallback(0);
 		}
-		CHECK(!std::filesystem::exists(dirN + "/Lumen-method.txt"));    // the method was chosen while it was off
+		lumenTestFiles(true);
 		g_props = kDefaultProps;
 		setenv("TMPDIR", dir1.c_str(), 1);
 	}
@@ -973,6 +993,11 @@ int main() {
 		x.SetLightShadowLayer(77, 5); CHECK(!x.LightInsideObstacle(77));   // a wall on another Lumen layer does not block it
 		x.SetLightShadowLayer(77, 4);
 		x.ClearObstacles(-1); x.LumenHandle(); CHECK(!x.LightInsideObstacle(77));   // -1 = every layer
+		// per light effects: soft shadow (pixels) and haze (0 to 100) round-trip through the expressions
+		x.SetLightSoftShadow(77, 24); x.SetLightHaze(77, 35);
+		CHECK(std::fabs(x.LightSoftShadow(77) - 24) < 1e-4f && std::fabs(x.LightHaze(77) - 35) < 1e-3f);
+		CHECK(std::wcsstr(x.DebugInfo(), L"effects: soft shadow on 1 lights, haze on 1") != nullptr);
+		x.SetLightSoftShadow(12345, 3); CHECK(std::wcsstr(x.LastError(), L"Soft shadow: no such light") != nullptr);
 		x.DeleteLight(77);
 		setenv("TMPDIR", dir1.c_str(), 1);
 	}

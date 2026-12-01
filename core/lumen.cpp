@@ -252,6 +252,8 @@ bool Engine::setRotation(int id, float degrees) {
 }
 bool Engine::setMask(int id, std::shared_ptr<const LightImage> image) { LUMEN_EDIT(id, n.mask = std::move(image)) }
 bool Engine::setProjection(int id, std::shared_ptr<const LightImage> image) { LUMEN_EDIT(id, n.proj = std::move(image)) }
+bool Engine::setShadowSoftness(int id, float px) { LUMEN_EDIT(id, n.shadowSoftness = std::max(0.0f, std::min(255.0f, px))) }
+bool Engine::setHaze(int id, float amount) { LUMEN_EDIT(id, n.haze = std::max(0.0f, std::min(1.0f, amount))) }
 bool Engine::setSoftness(int id, float px) { LUMEN_EDIT(id, n.softness = std::max(0.0f, std::min(10000.0f, px))) }
 bool Engine::setBrightness(int id, float b) { LUMEN_EDIT(id, n.brightness = std::max(0.0f, b)) }
 bool Engine::setFalloff(int id, float f) { LUMEN_EDIT(id, n.falloff = std::max(0.1f, f)) }
@@ -327,6 +329,9 @@ void Engine::gpuFrame(GpuFrame& f) {
 		g.color = L->color; g.solidMask = gpuSolidBits(c.layer, backdropAffects(c.layer));
 		g.sp = makeShapeParams(c.shape, c.radius, c.sx, c.sy, c.rotation, c.softness, c.falloff);
 		g.mask = L->mask.get(); g.proj = L->proj.get();   // applied while shading: a new animation frame needs no new rays
+		// per light effects, at the precision the graphics card gets them (8 bits each)
+		g.shadowSoft = std::round(std::min(255.0f, std::max(0.0f, L->shadowSoftness)));
+		g.haze = std::round(std::min(1.0f, std::max(0.0f, L->haze)) * 255.0f) / 255.0f;
 		g.rays = std::min(c.rays, kGpuMaxRays); g.hits = c.hits.empty() ? nullptr : c.hits.data(); g.hitsVersion = c.hitsVersion;
 		if (!g.hits && !gpuRays_) g.rays = 0;
 		f.lights.push_back(g);

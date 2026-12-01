@@ -156,6 +156,15 @@ ACTIONS = [
      [(I, "On (1) or off (0): backdrops whose obstacle type is Platform cast shadows too")], "Shadows"),
  Act("SetBackdropFusionLayer", "Set Fusion layer of backdrop shadows", "Set Fusion layer of backdrop shadows to %0",
      [(I, "Fusion layer whose backdrops cast shadows (0 = every layer that scrolls with the frame; a parallax layer is read only when picked by number)")], "Shadows"),
+ Act("CreateCrashReport", "Create crash report", "Create crash report at %0",
+     [(T, "File path of the report (e.g. Appdir$ + \"lumen-crash.txt\"). Nothing is written unless the game crashes; then the report and a minidump (.dmp, same name) are written there")], "Performance"),
+ Act("CreateLogFile", "Create log file", "Create log file at %0",
+     [(T, "File path of the log (e.g. Appdir$ + \"lumen-log.txt\"). Written once, now: Lumen's state, recent steps and warnings")], "Performance"),
+ Act("DebugCrashNow", "Debug: crash now", "Debug: crash now (tests Create crash report)", [], "Light debug"),
+ Act("SetLightSoftShadow", "Soft shadow", "Set soft shadow of light %0 to %1",
+     [(I, "Light ID"), (F, "Soft shadow: the light's size in pixels (0 = hard shadows, up to 255). Shadows are sharp where they touch their wall and softer further away. Direct3D 11 only")], "Lights"),
+ Act("SetLightHaze", "Haze", "Set haze of light %0 to %1",
+     [(I, "Light ID"), (F, "Haze (0 to 100): a veil of the light's colour over what it lights, like light in dusty or foggy air; shadows stay clear. Direct3D 11 only")], "Lights"),
 ]
 
 # Not in the menu: the retired ones, and "Set light radius" (replaced by Set light shape and size > Circle; still works in
@@ -165,7 +174,9 @@ RETIRED_ACTIONS = {"RetiredTextureTiles", "RetiredTextureFormat", "SetLightRadiu
                    # image); Remove shadows at all custom rectangles takes -1 = every layer; the backdrop options are split in
                    # three actions; defaults are set with "On light created" instead
                    "SetLightMaskImage", "SetLightProjectionImage", "ClearAllObstacles", "SetBackdropShadows",
-                   "SetDefaultLightColor", "SetDefaultFalloff", "SetDefaultEdge"}
+                   "SetDefaultLightColor", "SetDefaultFalloff", "SetDefaultEdge",
+                   # the always-on files are off (no properties); kept for debugging only
+                   "SetCrashFallback", "SetLogFiles"}
 HEADER_ID_FN = "RetiredTextureTiles"   # menu category lines like "(Brightness and color)": greyed items, using a do-nothing action
 
 # The action menu, in the order it appears in Fusion. Names are action functions; "---" is a separator line, which
@@ -186,6 +197,8 @@ ACTION_MENU = [
      "---", "(Light images)",
      ("Light mask", ["SetLightMaskAnimation", "RemoveLightMask"]),
      ("Light projection", ["SetLightProjectionAnimation", "RemoveLightProjection"]),
+     "---", "(Per light effects)",
+     ("Set light effect", ["SetLightSoftShadow", "SetLightHaze"]),
      "---", "(Walls and shadows)",
      "SetLightEdge",
      "---", "(Light state)",
@@ -201,8 +214,8 @@ ACTION_MENU = [
    ("Remove shadow casting objects", ["RemoveShadowCasterObject", "RemoveObstacleRect", "---", "RemoveAllShadowCasterObjects", "ClearObstacles"]),
    ("Shadow settings", ["SetShadowShape", "SetObjectShadowLayer"]),
  ]),
- ("Performance", ["SetQuality", "SetMaxRays", "SetShadowPrecision", "SetColoredLights", "SetFrameSkipping", "SetMaxTextureUpdates", "---", "SetCrashFallback", "SetLogFiles"]),
- ("Light debug", ["SetRenderOptions", "ShowBlendTest", "DebugShadowMask", "DebugShadowSource", "DebugBackdropMeaning", "DebugGpuPremultiply", "DebugGpuRays", "DebugStandardDrawing"]),
+ ("Performance", ["SetQuality", "SetMaxRays", "SetShadowPrecision", "SetColoredLights", "SetFrameSkipping", "SetMaxTextureUpdates", "---", "CreateCrashReport", "CreateLogFile"]),
+ ("Light debug", ["SetRenderOptions", "ShowBlendTest", "DebugShadowMask", "DebugShadowSource", "DebugBackdropMeaning", "DebugGpuPremultiply", "DebugGpuRays", "DebugStandardDrawing", "---", "DebugCrashNow"]),
  "---",
 ]
 
@@ -240,6 +253,8 @@ EXPRESSIONS = [
  Exp("LightDepthIntoWalls", "Depth into walls", "LightDepthIntoWalls(", F, [(I, "Light ID")], "Lights"),
  Exp("LightLumenLayer", "Lumen layer", "LightLumenLayer(", I, [(I, "Light ID")], "Lights"),
  Exp("MemoryUsage", "Memory usage", "MemoryUsage$(", T, [], "Performance"),
+ Exp("LightSoftShadow", "Soft shadow", "LightSoftShadow(", F, [(I, "Light ID")], "Lights"),
+ Exp("LightHaze", "Haze", "LightHaze(", F, [(I, "Light ID")], "Lights"),
 ]
 
 # The expression menu, laid out like the action menu ("---" separators, "(Heading)" greyed lines, (name, [...]) submenus).
@@ -256,6 +271,8 @@ EXPRESSION_MENU = [
      ("Light fade", ["LightFalloff", "LightSoftness"]),
      "---", "(Light images)",
      "LightMaskFrame", "LightProjectionFrame",
+     "---", "(Per light effects)",
+     "LightSoftShadow", "LightHaze",
      "---", "(Walls and shadows)",
      "LightDepthIntoWalls",
      "---", "(Light state)",
@@ -293,9 +310,6 @@ PROPERTIES = [
   "the game keeps its speed and a moving light trails a little behind its object instead. Cheap updates never skip, and still "
   "scenes are not affected. 0 = never skip: the lighting is always exact, but the frame rate may drop. Higher = smoother, "
   "with more trailing. 3 suits most games", 3, (0, 10)),
- ("checkbox", "Fall back after a crash", "If the game crashes while drawing the lights, the next start skips that render method and uses "
-  "the next one (GPU, direct, rectangles). Remembered in %TEMP%\\Lumen-method-<game>.txt", True, None),
- ("checkbox", "Write log files", "Writes Lumen-debug-<game>.log to %TEMP%, showing where a crash happened. Useful while testing", True, None),
 ]
 
 
@@ -573,7 +587,7 @@ def members_inc():
     L += ["std::unique_ptr<LumenState> lx;",
           "void LumenInit(float ambientPercent, int ambientColor,",
           "               bool backdropObstacles, bool exactShapes,",
-          "               float pixelSize, float maxRays, float shadowPrecision, bool coloredLights, float frameSkipping, bool crashFallback, bool logFiles,",
+          "               float pixelSize, float maxRays, float shadowPrecision, bool coloredLights, float frameSkipping,",
           "               int objW, int objH);",
           "REFLAG LumenHandle();", "REFLAG LumenDisplay();", ""]
     L += ["// Actions"] + [decl("void", a.fn, a.params) for a in ACTIONS]
@@ -596,8 +610,6 @@ def ctor_inc():
           "          edPtr->Props.GetPropertyNum(std::string_view(\"Shadow precision (px)\")),",
           "          edPtr->Props.IsPropChecked(std::string_view(\"Colored lights\")),",
           "          edPtr->Props.GetPropertyNum(std::string_view(\"Light calculation frame skipping\")),",
-          "          edPtr->Props.IsPropChecked(std::string_view(\"Fall back after a crash\")),",
-          "          edPtr->Props.IsPropChecked(std::string_view(\"Write log files\")),",
           "          (int)edPtr->objSize.width, (int)edPtr->objSize.height);"]
     return "\n".join(L) + "\n"
 

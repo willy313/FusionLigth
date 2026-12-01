@@ -215,7 +215,9 @@ public:
 			c = LightCB{};
 			c.x = L.x; c.y = L.y; c.radius = L.radius; c.brightness = L.brightness;
 			c.falloff = L.falloff; c.edge = L.edge; c.rays = (float)((L.hits || f.raysOnGpu) ? L.rays : 0); c.row = (float)i;   // rays on the card: no processor hits, still rays
-			c.color = L.color; c.solidMask = L.solidMask;
+			// per light effects ride in the spare high bits: soft shadow size (pixels) above the colour, haze above the mask
+			c.color = (L.color & 0xFFFFFF) | ((UINT)(std::min)(255.0f, (std::max)(0.0f, L.shadowSoft)) << 24);
+			c.solidMask = (L.solidMask & 0xFFFF) | ((UINT)(std::min)(255.0f, (std::max)(0.0f, L.haze * 255.0f + 0.5f)) << 16);
 			c.shape = (UINT)L.sp.shape | ((UINT)imageSlot(L.mask) << 8) | ((UINT)imageSlot(L.proj) << 16);
 			c.softness = L.sp.softness; c.p0 = L.sp.p0; c.p1 = L.sp.p1; c.cosR = L.sp.cosR; c.sinR = L.sp.sinR;
 		}

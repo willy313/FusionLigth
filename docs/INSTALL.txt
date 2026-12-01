@@ -169,20 +169,17 @@ Lumen has five ways to put the darkness on the screen. The SDK does not say whic
   method 1  alpha surface  writes it through GetAlphaSurface()              (Fusion error "Unexpected depth 8")
 
 Every start tries the best method first and falls back during the run when one is not available (the GPU method outside
-Direct3D 11, for example). With "Fall back after a crash" on (Performance, default on), Lumen also protects against crashes:
-  * Before using a method, Lumen writes "tried N" to  %TEMP%\Lumen-method-<game>.txt.
-  * If the application then crashes, JUST START IT AGAIN. Lumen sees "tried N" without "ok N" or "clean N", skips that
-    method and tries the next one.
-  * The first complete draw writes "ok N". A method that fails without crashing, or a run closed before the first draw,
-    writes "clean N": the next start tries it again.
-  * The file is compacted at every start (one line per method). A new Lumen build forgets it and starts again at method 5.
-With "Write log files" on (default on), Lumen writes its first steps to  %TEMP%\Lumen-debug-<game>.log  (the run before is
-kept as Lumen-debug-<game>-previous.log). With both off, Lumen writes nothing to disk at all.
-<game> is the application's name, so different games keep separate files.
-
-If it still crashes, send me  %TEMP%\Lumen-debug-<game>.log  (press Win+R, type %TEMP%, Enter; if the game was started
-again since, the crashed run is in Lumen-debug-<game>-previous.log). The LAST line is the step that was running. The file has at most 80 short lines.
-To start the method search over, delete  %TEMP%\Lumen-method-<game>.txt.
+Direct3D 11, for example). Lumen writes no files unless the game asks for one (Performance):
+  * "Create crash report" with a file path (e.g. Appdir$ + "lumen-crash.txt"): checked at once (LastError$( says if the
+    folder cannot be written), then nothing is written unless the game crashes. At a crash Lumen writes the report there:
+    the exception, the DLL it happened in (Lumen's or another), the render method, DebugInfo, memory use and Lumen's last
+    steps; and a minidump next to it with the same name and .dmp (a few hundred KB to a few MB). The crash can be in any
+    part of the game. A few crashes cannot be caught this way (some stack overflows, heavy memory corruption, a hung
+    graphics driver, the process being killed). "Debug: crash now" (Light debug) crashes on purpose to try it.
+  * "Create log file" with a file path: writes Lumen's state, recent steps and last error once, when it runs.
+Send me the .txt and .dmp files of a crash.
+(The older always-on files in %TEMP%, "Lumen-method" for falling back after a crash and "Lumen-debug" logs, are off: their
+properties were removed. The hidden debug actions "Set fall back after a crash" / "Set write log files" still turn them on.)
 
 To try a method by hand, use the action  Debug: render options  with method 0, 1, 2, 4 or 5 (-1 = automatic). Methods 0 and 1
 may crash. Transparent, copy-alpha and smooth are blit flags: -1 uses the method's own default (texture methods: transparent on,
@@ -212,6 +209,17 @@ half its width and height), Cone (reach, width in degrees). "Set light rotation"
 the light's centre. A cone casts only the rays inside it, so it is cheaper than a full light. Expressions: LightShape$(,
 LightRadiusX(, LightRadiusY(, LightConeWidth(, LightRotation(, LightSoftness(. "Set light radius" is replaced by Circle
 (existing events keep working). "Edge lighting" is now called "depth into walls" (property and actions).
+
+Per light effects (Direct3D 11 only)
+------------------------------------
+Lights > Update light > Set light effect:
+  * Soft shadow: the light's size in pixels (0 = hard, up to 255). Shadows are sharp where they touch their wall and get
+    softer further away, as from a real lamp. A large light next to a small object leaves no full shadow behind it.
+  * Haze: 0 to 100. A veil of the light's colour over everything it lights, like light in dusty or foggy air. Shadows
+    stay clear, so walls cast visible "shafts".
+Both are drawn by the graphics card in the Direct3D 11 GPU method; other render methods ignore them (DebugInfo$( says
+"effects: ..."). Expressions: LightSoftShadow(, LightHaze(. Soft shadows read 15 shadow rays per pixel instead of 2, only
+for lights that use them.
 
 Light images (mask and projection)
 ----------------------------------

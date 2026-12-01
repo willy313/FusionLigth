@@ -107,6 +107,15 @@ In the order of the action menu.
   - Integer: Start frame (-1 = random, so lights do not move in step)
 - **Remove light projection**: Remove projection of light <Light ID>
   - Integer: Light ID
+- *Per light effects*
+
+##### Lights > Update light > Set light effect
+- **Soft shadow**: Set soft shadow of light <Light ID> to <Soft shadow: the light's size in pixels>
+  - Integer: Light ID
+  - Float: Soft shadow: the light's size in pixels (0 = hard shadows, up to 255). Shadows are sharp where they touch their wall and softer further away. Direct3D 11 only
+- **Haze**: Set haze of light <Light ID> to <Haze>
+  - Integer: Light ID
+  - Float: Haze (0 to 100): a veil of the light's colour over what it lights, like light in dusty or foggy air; shadows stay clear. Direct3D 11 only
 - *Walls and shadows*
 - **Set light depth into walls**: Set depth into walls of light <Light ID> to <Depth into walls: how many pixels deep the light reaches into the walls that block it, so their side facing the light looks lit>
   - Integer: Light ID
@@ -183,10 +192,10 @@ In the order of the action menu.
   - Integer: Most frames the lighting may skip after an expensive update (0 = never, 3 = default; higher = smoother frame rate, moving lights trail more)
 - **Set maximum lightmap updates per second**: Set maximum lightmap updates per second to <Most lightmap updates per second>
   - Integer: Most lightmap updates per second (0 = no limit). Only for Direct3D 8/9 and Standard display modes; no effect in Direct3D 11
-- **Set fall back after a crash**: Set fall back after a crash: <On>
-  - Integer: On (1) or off (0): after a crash while drawing, the next start uses the next render method
-- **Set write log files**: Set write log files: <On>
-  - Integer: On (1) or off (0): writes Lumen-debug-<game>.log to %TEMP%
+- **Create crash report**: Create crash report at <File path of the report>
+  - Text: File path of the report (e.g. Appdir$ + "lumen-crash.txt"). Nothing is written unless the game crashes; then the report and a minidump (.dmp, same name) are written there
+- **Create log file**: Create log file at <File path of the log>
+  - Text: File path of the log (e.g. Appdir$ + "lumen-log.txt"). Written once, now: Lumen's state, recent steps and warnings
 
 ### Light debug
 - **Debug: render options**: Debug: method <Method>, shade levels <Shade levels>, invert blend <Invert blend direction>, transparent <Transparent flag of the blit>, copy-alpha <Copy-alpha blit flag>, smooth <Anti-alias>
@@ -211,6 +220,7 @@ In the order of the action menu.
   - Integer: 1 = the graphics card casts them (default), 0 = the processor does
 - **Debug: Standard mode drawing**: Debug: Standard display mode drawing <0 = Fusion blit with a full redraw every frame>
   - Integer: 0 = Fusion blit with a full redraw every frame (default), 1 = experimental: Lumen blends into the frame (faster, shows glitches)
+- **Debug: crash now**: Debug: crash now (tests Create crash report)
 
 ## Conditions
 
@@ -246,6 +256,8 @@ In the order of the action menu.
 - **Depth into walls**: `LightDepthIntoWalls(Light ID)` returns Float
 - **Lumen layer**: `LightLumenLayer(Light ID)` returns Integer
 - **Memory usage**: `MemoryUsage$()` returns Text
+- **Soft shadow**: `LightSoftShadow(Light ID)` returns Float
+- **Haze**: `LightHaze(Light ID)` returns Float
 
 ## Editor properties
 
@@ -261,5 +273,3 @@ In the order of the action menu.
   - **Shadow precision (px)** (number 1 to 16): How finely Lumen traces walls for shadows, in pixels; smaller is finer. 1 follows walls pixel by pixel, 2 is balanced. Large maps need more memory at fine settings: if it would go over about 64 MB, Lumen uses the next larger size and says so in DebugInfo (default: 2)
   - **Colored lights** (checkbox): Lights tint what they light in their colour. Off: every light is white, which makes updating the lighting several times cheaper when many coloured lights move (default: True)
   - **Light calculation frame skipping** (number 0 to 10): Keeps the frame rate up when the lighting is expensive to update, for example a big light moving every frame. Lumen times each lighting update; when one takes long, the lighting skips up to this many frames before the next update, so the game keeps its speed and a moving light trails a little behind its object instead. Cheap updates never skip, and still scenes are not affected. 0 = never skip: the lighting is always exact, but the frame rate may drop. Higher = smoother, with more trailing. 3 suits most games (default: 3)
-  - **Fall back after a crash** (checkbox): If the game crashes while drawing the lights, the next start skips that render method and uses the next one (GPU, direct, rectangles). Remembered in %TEMP%\Lumen-method-<game>.txt (default: True)
-  - **Write log files** (checkbox): Writes Lumen-debug-<game>.log to %TEMP%, showing where a crash happened. Useful while testing (default: True)

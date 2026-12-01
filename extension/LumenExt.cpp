@@ -4,6 +4,10 @@
 #if defined(_WIN32) && defined(FUSION_INTERNAL_ACCESS)
 #include <tlhelp32.h>       // listing loaded extension DLLs (other extensions' collision masks)
 #endif
+#ifdef _WIN32
+#include <dbghelp.h>        // minidump types only: MiniDumpWriteDump is loaded from dbghelp.dll when a crash report is set up
+#endif
+#include <deque>
 #include "LumenGfx.hpp"
 #include "lumen_mask.hpp"
 #include <algorithm>
@@ -29,14 +33,17 @@ static_assert(sizeof(TCHAR) == sizeof(wchar_t), "Lumen is built for the Unicode 
 using namespace DarkEdif;
 
 // ------------------------------------------------------------------ breadcrumbs and method memory
-// Lumen writes two kinds of files to the Windows temp folder, each behind its own property (Performance):
+// Lumen writes no files unless the game asks: "Create crash report" (written only at a crash) and "Create log file"
+// (written once, when called). Breadcrumbs (the steps of risky paths) are kept in memory for both.
+// The older always-on files below are off: their properties were removed (the Direct3D 11 path proved reliable), and
+// only the hidden debug actions "Set fall back after a crash" / "Set write log files" turn them on:
 //  - "Write log files": Lumen-debug-<game>.log, the first steps of every risky path (bounded to 80 lines per run). A hard
 //    crash shows no message; the LAST line is the step that crashed. The run before is kept as Lumen-debug-<game>-previous.log.
 //  - "Fall back after a crash": Lumen-method-<game>.txt, which drawing method was tried and which was confirmed, so a
 //    method that crashed is skipped on the next start.
 // Nothing else is written to disk.
 static std::string g_fileTag;              // "-<game name>" (letters, digits, - and _), or "" before the name is known
-static bool g_logFiles = true, g_crashMemory = true;
+static bool g_logFiles = false, g_crashMemory = false;
 static std::filesystem::path tempDir() {
 #ifdef _WIN32
 	wchar_t b[MAX_PATH + 2] = { 0 };
@@ -65,7 +72,13 @@ static void setFileTag(const std::wstring& name) {
 // Everything Lumen writes to disk is counted here (DebugInfo "disk", and a warning when it is more than it should be).
 static std::uint64_t g_diskBytes = 0, g_diskWrites = 0;
 static void diskWrote(std::uint64_t bytes) { g_diskBytes += bytes; ++g_diskWrites; }
+#ifdef LUMEN_MOCK_DIRECT
+void lumenTestFiles(bool on) { g_crashMemory = g_logFiles = on; }   // tests of the old always-on files
+#endif
+static std::deque<std::string> g_recent;     // the last breadcrumbs, for crash reports and log files
 static void crumb(const std::string& msg) {
+	g_recent.push_back(msg);
+	if (g_recent.size() > 60) g_recent.pop_front();
 	static int n = 0;
 	if (!g_logFiles || n >= 80) return;
 	if (n == 0) {                                    // keep the previous run's log: it is the one that shows a crash
@@ -1437,6 +1450,80 @@ static void scanBackdrops(Extension& e, LumenState& S, const lumen::View& v) {
 #endif
 }
 
+// ------------------------------------------------------------------ crash report and log file
+// "Create crash report" sets a path and asks Windows to call Lumen when the program crashes (any part of it: the report
+// says which DLL). Nothing is written before that. At the crash, the report text is already in memory (refreshed about
+// once a second while armed), so the handler only writes it out with plain Windows calls, then a minidump next to it
+// (.dmp), then hands the crash on to whatever handler was there before. Crashes that cannot be caught this way: stack
+// overflow in some cases, heavy memory corruption, a hung graphics driver, the process being killed.
+static std::wstring g_crashPath, g_dumpPath;   // set by Create crash report; empty = not armed
+static char g_crashSnap[2][32768];             // report text, double-buffered: the handler reads the one not being written
+static volatile long g_crashSnapIdx = 0;
+static std::chrono::steady_clock::time_point g_crashSnapAt{};
+static long g_crashReports = 0;               // reports written (by Debug: crash now in tests the handler is not used)
+#ifdef _WIN32
+typedef BOOL (WINAPI* MiniDumpWriteDumpFn)(HANDLE, DWORD, HANDLE, MINIDUMP_TYPE, PMINIDUMP_EXCEPTION_INFORMATION, PMINIDUMP_USER_STREAM_INFORMATION, PMINIDUMP_CALLBACK_INFORMATION);
+static MiniDumpWriteDumpFn g_miniDump = nullptr;
+static LPTOP_LEVEL_EXCEPTION_FILTER g_prevFilter = nullptr;
+static bool g_filterSet = false;
+static LONG WINAPI lumenCrashFilter(EXCEPTION_POINTERS* ep) {
+	static volatile LONG once = 0;
+	if (InterlockedExchange(&once, 1) == 0 && !g_crashPath.empty()) {
+		char head[1400];
+		const void* addr = ep && ep->ExceptionRecord ? ep->ExceptionRecord->ExceptionAddress : nullptr;
+		const DWORD code = ep && ep->ExceptionRecord ? ep->ExceptionRecord->ExceptionCode : 0;
+		HMODULE mod = nullptr; char modName[MAX_PATH] = "unknown";
+		if (addr && GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)addr, &mod) && mod)
+			GetModuleFileNameA(mod, modName, MAX_PATH);
+		const unsigned long long off = mod ? (unsigned long long)((const char*)addr - (const char*)mod) : 0;
+		const int n = wsprintfA(head, "Lumen crash report\r\nException 0x%08lX at %p in %s (offset 0x%I64X)\r\nThread %lu\r\n\r\n",
+			(unsigned long)code, addr, modName, off, GetCurrentThreadId());
+		HANDLE h = CreateFileW(g_crashPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+		if (h != INVALID_HANDLE_VALUE) {
+			DWORD w = 0;
+			WriteFile(h, head, (DWORD)n, &w, nullptr);
+			const char* snap = g_crashSnap[g_crashSnapIdx & 1];
+			WriteFile(h, snap, (DWORD)lstrlenA(snap), &w, nullptr);
+			CloseHandle(h);
+		}
+		if (g_miniDump) {
+			HANDLE d = CreateFileW(g_dumpPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+			if (d != INVALID_HANDLE_VALUE) {
+				MINIDUMP_EXCEPTION_INFORMATION mei = { GetCurrentThreadId(), ep, FALSE };
+				g_miniDump(GetCurrentProcess(), GetCurrentProcessId(), d, (MINIDUMP_TYPE)(MiniDumpNormal | MiniDumpWithIndirectlyReferencedMemory | MiniDumpWithThreadInfo),
+					ep ? &mei : nullptr, nullptr, nullptr);
+				CloseHandle(d);
+			}
+		}
+	}
+	return g_prevFilter ? g_prevFilter(ep) : EXCEPTION_CONTINUE_SEARCH;
+}
+#endif
+static std::string ascii(const TCHAR* t) { std::string o; if (t) for (; *t; ++t) o += (*t > 0 && *t < 128) ? (char)*t : '?'; return o; }
+// Lumen's state as text (each part copied before the next: the expressions share one text buffer).
+static std::string stateText(Extension& e, const char* nl) {
+	const std::string method = ascii(e.RenderMethod());
+	const std::string info = ascii(e.DebugInfo());
+	const std::string mem = ascii(e.MemoryUsage());
+	const std::string err = ascii(e.LastError());
+	std::string steps; for (const auto& l : g_recent) steps += std::string("  ") + l + nl;
+	return std::string("Lumen build ") + kBuildId + nl + "Render method: " + method + nl + nl + "DebugInfo:" + nl + info + nl + nl + mem + nl + nl +
+		"Recent steps:" + nl + steps + nl + "Last error: " + err + nl;
+}
+// The report text kept ready for a crash: Lumen's state now, and its recent steps.
+static void refreshCrashSnapshot(Extension& e, bool force) {
+	if (g_crashPath.empty()) return;
+	const auto now = std::chrono::steady_clock::now();
+	if (!force && std::chrono::duration<double>(now - g_crashSnapAt).count() < 1.0) return;
+	g_crashSnapAt = now;
+	const std::string t = stateText(e, "\r\n");
+	const long next = (g_crashSnapIdx + 1) & 1;
+	char* dst = g_crashSnap[next];
+	const size_t len = (std::min)(t.size(), sizeof g_crashSnap[0] - 1);
+	std::memcpy(dst, t.data(), len); dst[len] = 0;
+	g_crashSnapIdx = next;                       // the handler now reads the new text
+}
+
 // ------------------------------------------------------------------ frame loop
 
 static int lumenLayer(int n) { return (std::max)(0, (std::min)(1000, n)); }   // Lumen layers start at 0, the usual one
@@ -1453,10 +1540,7 @@ static std::uint32_t rgbFrom(int r, int g, int b) {
 // leading number of the text is used ("2 (balanced)" -> 2, "One texture" -> 0).
 void Extension::LumenInit(float ambientPercent, int ambientColor,
 	bool backdropObstacles, bool exactShapes,
-	float pixelSize, float maxRays, float shadowPrecision, bool coloredLights, float frameSkipping, bool crashFallback, bool logFiles, int objW, int objH) {
-	// File settings first: they decide whether the crumbs below are written, and under which name.
-	g_crashMemory = crashFallback;
-	g_logFiles = logFiles;
+	float pixelSize, float maxRays, float shadowPrecision, bool coloredLights, float frameSkipping, int objW, int objH) {
 #ifdef _WIN32
 	{
 		TCHAR name[MAX_PATH + 1] = { 0 };
@@ -1548,6 +1632,7 @@ REFLAG Extension::LumenHandle() {
 	LumenState& S = *lx;
 	++S.handles;
 	hardwareFrame(S);
+	refreshCrashSnapshot(*this, false);
 	static int handleCalls = 0;
 	if (handleCalls < 3) crumb("handle #" + std::to_string(++handleCalls));
 	const auto t0 = std::chrono::steady_clock::now();
@@ -1895,6 +1980,7 @@ static const TCHAR* text(LumenState& S, const std::string& s) {
 	return (const TCHAR*)S.scratchW.c_str();
 }
 
+
 // ------------------------------------------------------------------ actions
 
 // Brightness is 0 to 100 in events and properties (the engine works in 0 to 1). Above 100 is allowed: extra-bright lights.
@@ -2161,6 +2247,44 @@ void Extension::SetShadowPrecision(int p0) {
 
 void Extension::SetCrashFallback(int p0) { g_crashMemory = p0 != 0; }
 void Extension::SetLogFiles(int p0) { g_logFiles = p0 != 0; }
+void Extension::CreateCrashReport(const TCHAR* p0) {
+	const std::wstring w = p0 ? std::wstring(p0) : std::wstring();
+	if (w.empty()) { lx->lastError = "Create crash report: no file path"; return; }
+	std::filesystem::path path(w);
+	// Can the file be written there? Checked now, not at the crash: open it for appending (an existing file is kept as it
+	// is), and take a file this check created away again.
+	std::error_code ec;
+	const bool existed = std::filesystem::exists(path, ec);
+	{ std::ofstream f(path, std::ios::app); if (!f) { lx->lastError = "Create crash report: cannot write to " + path.string(); return; } }
+	if (!existed) std::filesystem::remove(path, ec);
+	std::filesystem::path dump = path; dump.replace_extension(".dmp");
+	g_crashPath = path.wstring(); g_dumpPath = dump.wstring();
+#ifdef _WIN32
+	if (!g_miniDump) { HMODULE dh = LoadLibraryW(L"dbghelp.dll"); if (dh) g_miniDump = (MiniDumpWriteDumpFn)GetProcAddress(dh, "MiniDumpWriteDump"); }
+	if (!g_filterSet) { g_prevFilter = SetUnhandledExceptionFilter(lumenCrashFilter); g_filterSet = true; }
+#endif
+	crumb("crash report armed: " + path.string());
+	refreshCrashSnapshot(*this, true);
+}
+void Extension::CreateLogFile(const TCHAR* p0) {
+	const std::wstring w = p0 ? std::wstring(p0) : std::wstring();
+	if (w.empty()) { lx->lastError = "Create log file: no file path"; return; }
+	std::filesystem::path path(w);
+	const std::string t = "Lumen log\n" + stateText(*this, "\n");
+	std::ofstream f(path, std::ios::trunc);
+	if (!f) { lx->lastError = "Create log file: cannot write to " + path.string(); return; }
+	f << t; diskWrote(t.size()); ++lx->logFilesWritten;
+}
+void Extension::DebugCrashNow() {
+	crumb("Debug: crash now");
+	refreshCrashSnapshot(*this, true);
+	volatile int* p = nullptr;
+	*p = 0x4C554D4E;                             // a deliberate access violation (tests Create crash report)
+}
+void Extension::SetLightSoftShadow(int p0, float p1) { if (!lx->engine.setShadowSoftness(p0, p1)) fail(*lx, "Soft shadow: no such light", p0); }
+void Extension::SetLightHaze(int p0, float p1) { if (!lx->engine.setHaze(p0, p1 / 100.0f)) fail(*lx, "Haze: no such light", p0); }
+float Extension::LightSoftShadow(int p0) { auto* l = lx->engine.find(p0); return l ? l->shadowSoftness : 0.0f; }
+float Extension::LightHaze(int p0) { auto* l = lx->engine.find(p0); return l ? l->haze * 100.0f : 0.0f; }
 
 void Extension::SetMaxTextureUpdates(int p0) { lx->maxUploadsPerSec = (std::max)(0, p0); }
 
@@ -2276,6 +2400,8 @@ const TCHAR* Extension::RenderMethod() { return text(*lx, lx->strategy < 0 ? std
 
 const TCHAR* Extension::DebugInfo() {
 	LumenState& S = *lx;
+	int effSoft = 0, effHaze = 0;
+	S.engine.forEachEnabledLight([&](const lumen::Light& L) { effSoft += L.shadowSoftness > 0; effHaze += L.haze > 0; });
 	const lumen::Stats& st = S.engine.stats();
 	const LumenGfx* G = S.gfx;
 	std::string gpuText = (G && G->gpuNote == "not used" && !g_gpuHistory.empty()) ? g_gpuHistory : G ? G->gpuNote : "-";
@@ -2291,7 +2417,7 @@ const TCHAR* Extension::DebugInfo() {
 		if (!st.empty()) gpuText += ", " + st;
 	}
 #endif
-	char b[3200];
+	char b[4096];
 	std::snprintf(b, sizeof b,
 		"lights %d (visible %d, rebuilt %d), rays %ld on the processor, %ld on the graphics card, composes %d, lightmap %dx%d at pixel size %d, "
 		"window %dx%d, handle %.2f ms, mask write %.2f ms, method %s%s (blits %d, levels %d), transparent %d, copyalpha %d, smooth %d, "
@@ -2299,7 +2425,7 @@ const TCHAR* Extension::DebugInfo() {
 		"gpu: %s, direct: %s, color %s, last update %d uploads, write %.2f upload %.2f ms, "
 		"uploads %ld skipped %ld deferred %ld, frame skipping up to %d (skipped %ld, calculation %.2f ms on %d threads, upload cost %.1f ms), "
 		"backdrops %s (%s, %s, %s): tiles %d queued %d, cells %ld, tests %ld, re-check %.3f ms per frame (%d tiles in reach, round every %.1f s; %ld tiles checked, %ld changed, %.2f us per Fusion test), "
-		"extension masks: %s (%.3f ms per frame), light images: %s (%d playing, %d cached), files: crash fallback %s, log %s (%s), handles %ld draws %ld (last frame %d) frame surface changes %d, display %s (full redraws %ld%s, zone draws %ld, clip at full redraw %s, at zone draw %s, draw %.2f ms, frames [%s]), standard drawing %s (%s, %ld draws, last frame: %ld pixels redrawn by Fusion, %ld of them back to the scene, %d screen zones, %ld pixels), ambient-only scrolls %ld",
+		"extension masks: %s (%.3f ms per frame), light images: %s (%d playing, %d cached), effects: soft shadow on %d lights, haze on %d (Direct3D 11 GPU method only), files: crash report %s, log files written %ld, crash fallback %s, always-on log %s (%s), handles %ld draws %ld (last frame %d) frame surface changes %d, display %s (full redraws %ld%s, zone draws %ld, clip at full redraw %s, at zone draw %s, draw %.2f ms, frames [%s]), standard drawing %s (%s, %ld draws, last frame: %ld pixels redrawn by Fusion, %ld of them back to the scene, %d screen zones, %ld pixels), ambient-only scrolls %ld",
 		st.lightsTotal, st.lightsVisible, st.lightsRecomputed, st.raysCast, st.raysGpu, st.composes,
 		S.engine.mapWidth(), S.engine.mapHeight(), S.engine.settings().divisor,
 		S.winW, S.winH, S.lastRenderMs, S.lastMaskMs, methodName(S.strategy), S.strategyConfirmed ? " (confirmed)" : "",
@@ -2310,7 +2436,7 @@ const TCHAR* Extension::DebugInfo() {
 		S.lastUploads, S.encodeMs + S.writeMs, S.loadMs,
 		S.uploads, S.uploadsSkipped, S.uploadsDeferred, S.frameSkipMax, S.framesSkipped, S.lastCalcMs, S.engine.threads() + 1, S.avgFullMs,
 		S.backdropObstacles ? "on" : "off", S.backdropStatus.c_str(), S.bdMeaningNote.c_str(), S.bdLayerNote.c_str(), S.scanner.tilesDone(), S.scanner.tilesQueued(),
-		S.scanner.cellsFound(), S.scanner.tests(), S.bdRecheckMs, S.scanner.sweepTiles(), S.recheckSweepSec, S.scanner.tilesRechecked(), S.scanner.tilesChanged(), S.bdTestUs, extText.c_str(), S.lastExtMs, S.imageNote.c_str(), (int)S.imagePlayers.size(), (int)S.imageCache.size(), g_crashMemory ? "on" : "off", g_logFiles ? "on" : "off", ("Lumen-*" + g_fileTag).c_str(), S.handles, S.draws, S.drawsLastFrame, S.frameSurfaceChanges,
+		S.scanner.cellsFound(), S.scanner.tests(), S.bdRecheckMs, S.scanner.sweepTiles(), S.recheckSweepSec, S.scanner.tilesRechecked(), S.scanner.tilesChanged(), S.bdTestUs, extText.c_str(), S.lastExtMs, S.imageNote.c_str(), (int)S.imagePlayers.size(), (int)S.imageCache.size(), effSoft, effHaze, g_crashPath.empty() ? std::string("not set up").c_str() : ("armed (" + std::filesystem::path(g_crashPath).string() + ")").c_str(), S.logFilesWritten, g_crashMemory ? "on" : "off", g_logFiles ? "on" : "off", ("Lumen-*" + g_fileTag).c_str(), S.handles, S.draws, S.drawsLastFrame, S.frameSurfaceChanges,
 		S.softwareDisplay ? "standard" : "direct3d", S.redisplays, S.alwaysRedisplay ? ", every frame" : ", only on changes", S.zoneDraws, S.clipFull.c_str(), S.clipZone.c_str(), S.drawMs, S.frameTrace.c_str(),
 		!S.softDrawing ? "fusion" : S.softActive ? "lumen (experimental)" : "fusion", G ? G->softNote.c_str() : "-", S.softDraws, G ? G->soft.changedPixels() : 0L, G ? G->soft.restoredPixels() : 0L, S.softZones, S.softZonePixels, S.uniformMoves);
 	// What Lumen costs the machine (last full second), first, after any warning.

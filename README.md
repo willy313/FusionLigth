@@ -86,11 +86,10 @@ Also from pull request 1 (verified against the SDK source): "On light created" i
 
 ## Diagnosing a crash
 
-A hard crash shows no message, so Lumen writes its first steps to `%TEMP%\Lumen-debug-<game>.log` (80 lines at most;
-the run before is kept as `-previous`); the last line names the step that crashed. Lumen tries its drawing methods in
-order (GPU, direct, rectangles, then the two alpha-plane methods) and, with "Fall back after a crash" on, remembers in
-`%TEMP%\Lumen-method-<game>.txt` which was tried and which was confirmed: a method that crashed is skipped on the next
-start. Both files have their own checkbox under Performance; with both off Lumen writes nothing to disk. See
+Lumen writes no files by default. "Create crash report" (Performance) arms an unhandled-exception filter that writes a
+text report and a minidump to the game's chosen path at a crash; the report text is kept ready in memory (refreshed once
+a second) so the handler only calls CreateFile/WriteFile and MiniDumpWriteDump. "Create log file" writes the same state
+once. The older %TEMP% files (method memory for crash fallback, breadcrumb log) are off and have no properties. See
 `docs/INSTALL.txt`.
 
 ## Stages

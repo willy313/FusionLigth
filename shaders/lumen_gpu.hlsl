@@ -20,7 +20,8 @@ struct LightData
 {
 	float4 a;   // x, y, radius (reach), brightness
 	float4 b;   // falloff, edge, rays, hits row
-	uint4 c;    // colour 0xRRGGBB, solid mask, shape (bits 0-7) | mask image slot + 1 (8-15) | projection slot + 1 (16-23), softness (asfloat)
+	uint4 c;    // colour 0xRRGGBB | soft shadow size in pixels << 24, solid mask (16 bits) | haze 0-255 << 16,
+	            // shape (bits 0-7) | mask image slot + 1 (8-15) | projection slot + 1 (16-23), edge fade (asfloat)
 	float4 d;   // shape: ellipse / rectangle X and Y radius, or cone sin / cos of half its width; then cos / sin of the rotation
 };
 
@@ -128,11 +129,27 @@ float4 VSMain(uint id : SV_VertexID) : SV_Position
 	return float4(t.x * 2 - 1, 1 - t.y * 2, 0, 1);
 }
 
+// gpuRayAt: the ray of a light's row nearest to fractional position fpos (in rays), wrapping round.
+float RayAt(int row, int rays, float fpos)
+{
+	int k = (int)floor(fpos + 0.5) % rays;
+	if (k < 0) k += rays;
+	return gHits.Load(int3(k, row, 0));
+}
+
+// Is frame pixel w inside a wall that blocks the light (solid mask bits in the low 16 bits)?
+bool InWall(float2 w, uint bits)
+{
+	const int2 c = int2(floor(w / gCell)) - gMask.xy;
+	if (c.x < 0 || c.y < 0 || c.x >= gMask.z || c.y >= gMask.w) return false;
+	return (gMaskTex.Load(int3(c, 0)) & (bits & 0xFFFF)) != 0;
+}
+
 float4 PSMain(float4 pos : SV_Position) : SV_Target
 {
 	const float2 w = gOrigin + (floor(pos.xy) + 0.5) * gPixel;
-	float lit = 0, tw = 0;
-	float3 tc = float3(0, 0, 0);
+	float lit = 0, tw = 0, hw = 0;
+	float3 tc = float3(0, 0, 0), hc = float3(0, 0, 0);
 	const uint2 se = gTiles.Load(int3(uint2(pos.xy) / TILE, 0));   // only the lights that reach this tile
 	[loop] for (uint q = 0; q < se.y; ++q)
 	{
@@ -147,23 +164,45 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 		if (rays > 0)
 		{
 			const float fpos = (atan2(dv.y, dv.x) + PI) * rays / (2 * PI);
-			int k0 = (int)fpos;
-			const float fr = fpos - (float)k0;
-			if (k0 >= rays) k0 -= rays; else if (k0 < 0) k0 += rays;
-			const int k1 = (k0 + 1 == rays) ? 0 : k0 + 1;
 			const int row = (int)L.b.w;
-			const float h0 = gHits.Load(int3(k0, row, 0)), h1 = gHits.Load(int3(k1, row, 0));
 			const float tolEmpty = gSoft, tolSolid = max(gSoft, L.b.y);
-			if (dist <= min(h0, h1) + tolEmpty - gSoft) vis = 1;
-			else if (dist >= max(h0, h1) + tolSolid) vis = 0;
+			const float shadowSoft = (float)(L.c.x >> 24);
+			if (shadowSoft > 0)
+			{
+				// soft shadow: see gpuReferencePixel
+				const float perRad = rays / (2 * PI);
+				const float W = min(0.6, 2 * shadowSoft / max(dist, 1.0));
+				float hb = NOHIT;
+				[loop] for (int t = -3; t <= 3; ++t) { const float h = RayAt(row, rays, fpos + t / 3.0 * W * perRad); if (h < dist && h < hb) hb = h; }
+				if (hb < NOHIT)
+				{
+					const float pen = min(W, shadowSoft * (dist - hb) / (max(hb, gCell) * dist));
+					const float tol = InWall(w, L.c.y) ? tolSolid : tolEmpty;
+					float sum = 0;
+					[loop] for (int u = 0; u < 8; ++u)
+					{
+						const float o = (u + 0.5) / 8 * 2 - 1;
+						const float h = RayAt(row, rays, fpos + o * pen * perRad);
+						sum += saturate((h + tol - dist) / gSoft);
+					}
+					vis = sum / 8;
+				}
+			}
 			else
 			{
-				bool solid = false;
-				const int2 c = int2(floor(w / gCell)) - gMask.xy;
-				if (c.x >= 0 && c.y >= 0 && c.x < gMask.z && c.y < gMask.w) solid = (gMaskTex.Load(int3(c, 0)) & L.c.y) != 0;
-				const float tol = solid ? tolSolid : tolEmpty;
-				const float v0 = saturate((h0 + tol - dist) / gSoft), v1 = saturate((h1 + tol - dist) / gSoft);
-				vis = v0 + (v1 - v0) * fr;
+				int k0 = (int)fpos;
+				const float fr = fpos - (float)k0;
+				if (k0 >= rays) k0 -= rays; else if (k0 < 0) k0 += rays;
+				const int k1 = (k0 + 1 == rays) ? 0 : k0 + 1;
+				const float h0 = gHits.Load(int3(k0, row, 0)), h1 = gHits.Load(int3(k1, row, 0));
+				if (dist <= min(h0, h1) + tolEmpty - gSoft) vis = 1;
+				else if (dist >= max(h0, h1) + tolSolid) vis = 0;
+				else
+				{
+					const float tol = InWall(w, L.c.y) ? tolSolid : tolEmpty;
+					const float v0 = saturate((h0 + tol - dist) / gSoft), v1 = saturate((h1 + tol - dist) / gSoft);
+					vis = v0 + (v1 - v0) * fr;
+				}
 			}
 		}
 		float3 prgb;
@@ -176,6 +215,8 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 			const float wt = 1 - min(rgb.r, min(rgb.g, rgb.b)), vw = v * wt;
 			tw += vw; tc += vw * rgb;
 		}
+		const float haze = (float)((L.c.y >> 16) & 0xFF) / 255.0;
+		if (haze > 0) { const float hv = haze * v; hw += hv; hc += hv * rgb; }   // haze: lit parts only
 	}
 	const float a = 1 - min(1.0, gAmbient + lit);
 	float3 col = gAmbientColor;
@@ -185,6 +226,13 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 		const float s = min(1 - a, tw * 0.5);
 		cov = a + s;
 		if (cov > 0) col = (a * gAmbientColor + s * tc / tw) / cov;
+	}
+	if (hw > 0)
+	{
+		// haze: a veil of the lights' colour laid over the result (see gpuReferencePixel)
+		const float h = min(1.0, hw), c2 = cov + h - cov * h;
+		if (c2 > 0) col = (col * cov * (1 - h) + hc / hw * h) / c2;
+		cov = c2;
 	}
 	if (gPremultiply != 0) col *= cov;
 	return float4(col, cov);
@@ -215,7 +263,7 @@ bool SolidCell(int x, int y, uint bits)
 {
 	const int2 m = int2(x, y) - gMask.xy;
 	if (m.x < 0 || m.y < 0 || m.x >= gMask.z || m.y >= gMask.w) return false;
-	return (gMaskTex.Load(int3(m, 0)) & bits) != 0;
+	return (gMaskTex.Load(int3(m, 0)) & (bits & 0xFFFF)) != 0;
 }
 
 float RayPS(RayVSOut i) : SV_Target
