@@ -9,6 +9,7 @@
 #include <windows.h>
 #include <d3d11.h>
 #include "lumen_gpu.hpp"
+#include <cstring>
 #include "lumen_gpu_vs.h"   // g_LumenVS: compiled from shaders/lumen_gpu.hlsl by ci/assemble.py
 #include "lumen_gpu_ps.h"   // g_LumenPS
 #include "lumen_gpu_ray_vs.h"   // g_LumenRayVS: the ray pass
@@ -58,7 +59,7 @@ static_assert(sizeof(GiCB) == 48, "matches cbuffer GI");
 struct ArCB {
 	INT arX, arY, arW, arH;
 	float cell, fade, depth, on;
-	float fadeT, pad0, pad1, pad2;
+	float now, pad0, pad1, pad2;
 };
 static_assert(sizeof(ArCB) == 48, "matches cbuffer Area");
 
@@ -66,7 +67,7 @@ static_assert(sizeof(ArCB) == 48, "matches cbuffer Area");
 struct SavedState {
 	ID3D11InputLayout* layout = nullptr; D3D11_PRIMITIVE_TOPOLOGY topo = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
 	ID3D11VertexShader* vs = nullptr; ID3D11PixelShader* ps = nullptr; ID3D11GeometryShader* gs = nullptr;
-	ID3D11Buffer* psCB[5] = { nullptr, nullptr, nullptr, nullptr, nullptr }; ID3D11Buffer* vsCB[3] = { nullptr, nullptr, nullptr }; ID3D11ShaderResourceView* psSRV[9] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
+	ID3D11Buffer* psCB[5] = { nullptr, nullptr, nullptr, nullptr, nullptr }; ID3D11Buffer* vsCB[3] = { nullptr, nullptr, nullptr }; ID3D11ShaderResourceView* psSRV[10] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
 	ID3D11RasterizerState* rs = nullptr; D3D11_VIEWPORT vp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]; UINT vpCount = 0;
 	ID3D11BlendState* bs = nullptr; FLOAT blendFactor[4] = { 0, 0, 0, 0 }; UINT sampleMask = 0xFFFFFFFF;
 	ID3D11DepthStencilState* dss = nullptr; UINT stencilRef = 0;
@@ -74,7 +75,7 @@ struct SavedState {
 	void save(ID3D11DeviceContext* c) {
 		c->IAGetInputLayout(&layout); c->IAGetPrimitiveTopology(&topo);
 		c->VSGetShader(&vs, nullptr, nullptr); c->PSGetShader(&ps, nullptr, nullptr); c->GSGetShader(&gs, nullptr, nullptr);
-		c->PSGetConstantBuffers(0, 5, psCB); c->VSGetConstantBuffers(0, 3, vsCB); c->PSGetShaderResources(0, 9, psSRV);
+		c->PSGetConstantBuffers(0, 5, psCB); c->VSGetConstantBuffers(0, 3, vsCB); c->PSGetShaderResources(0, 10, psSRV);
 		c->RSGetState(&rs); vpCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE; c->RSGetViewports(&vpCount, vp);
 		c->OMGetBlendState(&bs, blendFactor, &sampleMask); c->OMGetDepthStencilState(&dss, &stencilRef);
 		c->OMGetRenderTargets(1, &rtv, &dsv);
@@ -82,7 +83,7 @@ struct SavedState {
 	void restore(ID3D11DeviceContext* c) {
 		c->IASetInputLayout(layout); c->IASetPrimitiveTopology(topo);
 		c->VSSetShader(vs, nullptr, 0); c->PSSetShader(ps, nullptr, 0); c->GSSetShader(gs, nullptr, 0);
-		c->PSSetConstantBuffers(0, 5, psCB); c->VSSetConstantBuffers(0, 3, vsCB); c->PSSetShaderResources(0, 9, psSRV);
+		c->PSSetConstantBuffers(0, 5, psCB); c->VSSetConstantBuffers(0, 3, vsCB); c->PSSetShaderResources(0, 10, psSRV);
 		c->RSSetState(rs); if (vpCount) c->RSSetViewports(vpCount, vp);
 		c->OMSetBlendState(bs, blendFactor, sampleMask); c->OMSetDepthStencilState(dss, stencilRef);
 		c->OMSetRenderTargets(1, &rtv, dsv);
@@ -99,7 +100,7 @@ public:
 		release(hitsRtv_); release(giSeedPs_); release(giStepPs_); release(giBlurPs_); release(cbGi_);
 		release(arSeedPs_); release(arStepPs_); release(arBlurPs_); release(cbAr_);
 		for (int i = 0; i < 2; ++i) { release(arRtv_[i]); release(arSrv_[i]); release(arTex_[i]); }
-		release(regSrv_); release(regTex_); release(prevSrv_); release(prevTex_);
+		release(regSrv_); release(regTex_); release(prevSrv_); release(prevTex_); release(timeSrv_); release(timeTex_);
 		for (int i = 0; i < 2; ++i) { release(giRtv_[i]); release(giSrv_[i]); release(giTex_[i]); }
 		release(hitsTex_); release(hitsSrv_); release(maskTex_); release(maskSrv_);
 		release(tilesTex_); release(tilesSrv_); release(indexBuf_); release(indexSrv_); release(imagesTex_); release(imagesSrv_);
@@ -174,7 +175,7 @@ public:
 		return std::string(rayOk_ ? "ray pass ready" : "ray pass not available") + ", light rows recast on the card " + std::to_string(raysCast_) +
 			", light images sent " + std::to_string(imageUploads_) + (imagesDropped_ ? ", images left out (over " + std::to_string(kImageSlots) + " in one pass) " + std::to_string(imagesDropped_) : std::string()) +
 			", obstacle map sent whole " + std::to_string(maskFullUploads_) + " times, in pieces " + std::to_string(maskPartial_) +
-			", area lights " + (!arOk_ ? std::string("not available") : arSteps_ ? std::to_string(arW_) + "x" + std::to_string(arH_) + " grid, " + std::to_string(arSteps_) + " steps" : std::string("none")) + (regUploads_ ? ", enclosed space fill sent " + std::to_string(regUploads_) + " times (" + std::to_string(regPartial_) + " in pieces, " + std::to_string(prevUploads_) + " fades)" : std::string()) +
+			", area lights " + (!arOk_ ? std::string("not available") : arSteps_ ? std::to_string(arW_) + "x" + std::to_string(arH_) + " grid, " + std::to_string(arSteps_) + " steps" : std::string("none")) + (regUploads_ ? ", enclosed space fill sent " + std::to_string(regUploads_) + " times (" + std::to_string(regPartial_) + " in pieces, " + std::to_string(fadeFrames_) + " frames fading)" : std::string()) +
 			", global illumination " + (!giOk_ ? std::string("not available") : giSteps_ ? std::to_string(giW_) + "x" + std::to_string(giH_) + " grid, " + std::to_string(giSteps_) + " steps" : std::string("off"));
 	}
 
@@ -420,33 +421,44 @@ public:
 		if (f.arW > 0 && f.arH > 0 && f.arRegion && !f.arRegion->empty() && arOk_) {
 			// area light fill: made on the processor, sent (8 bits per channel) only when it changed or is fading
 			if (!regTex_ || regW_ != f.arW || regH_ != f.arH) {
-				release(regSrv_); release(regTex_); release(prevSrv_); release(prevTex_);
+				release(regSrv_); release(regTex_); release(prevSrv_); release(prevTex_); release(timeSrv_); release(timeTex_);
 				D3D11_TEXTURE2D_DESC td = {};
 				td.Width = (UINT)f.arW; td.Height = (UINT)f.arH; td.MipLevels = 1; td.ArraySize = 1;
 				td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 				if (FAILED(dev_->CreateTexture2D(&td, nullptr, &regTex_)) || FAILED(dev_->CreateShaderResourceView(regTex_, nullptr, &regSrv_))) { release(regSrv_); release(regTex_); }
 				if (FAILED(dev_->CreateTexture2D(&td, nullptr, &prevTex_)) || FAILED(dev_->CreateShaderResourceView(prevTex_, nullptr, &prevSrv_))) { release(prevSrv_); release(prevTex_); }
-				regW_ = f.arW; regH_ = f.arH; regVersion_ = ~0ull; prevVersion_ = ~0ull;
+				td.Format = DXGI_FORMAT_R32G32_FLOAT;
+				if (FAILED(dev_->CreateTexture2D(&td, nullptr, &timeTex_)) || FAILED(dev_->CreateShaderResourceView(timeTex_, nullptr, &timeSrv_))) { release(timeSrv_); release(timeTex_); }
+				regW_ = f.arW; regH_ = f.arH; regVersion_ = ~0ull;
 			}
 			if (regTex_ && regVersion_ != f.arRegionVersion) {
 				// only the changed cells when this is the very next version of the fill we hold (a caster moving in the room)
 				const bool part = f.arBoxW > 0 && regVersion_ + 1 == f.arRegionVersion;
 				const int bx = part ? f.arBoxX : 0, by = part ? f.arBoxY : 0, bw = part ? f.arBoxW : f.arW, bh = part ? f.arBoxH : f.arH;
 				sendRegion(regTex_, *f.arRegion, f.arW, bx, by, bw, bh, part);
+				// the cells' fades go with the fill (the same cells): what they fade from, and when
+				const size_t n = (size_t)f.arW * f.arH;
+				if (prevTex_ && timeTex_ && f.arRegionFrom && f.arRegionTime && f.arRegionFrom->size() == n * 4 && f.arRegionTime->size() == n * 2) {
+					sendRegion(prevTex_, *f.arRegionFrom, f.arW, bx, by, bw, bh, part);
+					timeBytes_.resize((size_t)bw * bh * 2);
+					for (int y = 0; y < bh; ++y)
+						std::memcpy(&timeBytes_[(size_t)y * bw * 2], &(*f.arRegionTime)[((size_t)(by + y) * f.arW + bx) * 2], (size_t)bw * 2 * sizeof(float));
+					D3D11_BOX box = { (UINT)bx, (UINT)by, 0, (UINT)(bx + bw), (UINT)(by + bh), 1 };
+					ctx_->UpdateSubresource(timeTex_, 0, part ? &box : nullptr, timeBytes_.data(), (UINT)(bw * 2 * sizeof(float)), 0);
+					passBytes_ += timeBytes_.size() * sizeof(float);
+					fadeOk_ = true;
+				} else fadeOk_ = false;
 				regVersion_ = f.arRegionVersion; ++regUploads_; if (part) ++regPartial_;
 			}
 			regResult = regSrv_;
-			// the cross-fade: the start is sent once per fade; after that only the fade position changes
-			fading = prevTex_ && f.arRegionPrev && f.arFadeT < 1 && f.arRegionPrev->size() == f.arRegion->size();
-			if (fading && prevVersion_ != f.arPrevVersion) {
-				sendRegion(prevTex_, *f.arRegionPrev, f.arW, 0, 0, f.arW, f.arH, false);
-				prevVersion_ = f.arPrevVersion; ++prevUploads_;
-			}
+			// cells fading: the card blends each from what it fades from by the clock; nothing else is sent
+			fading = fadeOk_ && f.arFading;
+			if (fading) ++fadeFrames_;
 		}
 		if (f.arW > 0 && f.arH > 0 && arOk_ && (f.arSteps > 0 || regResult) && (f.arSteps == 0 || ensureArea(f.arW, f.arH))) {
 			ac.arX = f.arX; ac.arY = f.arY; ac.arW = f.arW; ac.arH = f.arH; ac.cell = f.arCell; ac.fade = f.arFade; ac.depth = f.arDepth;
 			ac.on = (float)((f.arSteps > 0 ? 1 : 0) | (regResult ? 2 : 0) | (regResult && f.arHide ? 4 : 0) | (fading ? 8 : 0));
-			ac.fadeT = fading ? f.arFadeT : 1.0f;
+			ac.now = f.arNow;
 			ctx_->UpdateSubresource(cbAr_, 0, nullptr, &ac, 0, 0);
 			passBytes_ += sizeof ac;
 		}
@@ -482,8 +494,8 @@ public:
 		ctx_->VSSetShader(vs_, nullptr, 0); ctx_->PSSetShader(ps_, nullptr, 0); ctx_->GSSetShader(nullptr, nullptr, 0);
 		ID3D11Buffer* cbs[5] = { cbFrame_, cbLights_, nullptr, cbGi_, cbAr_ };
 		ctx_->PSSetConstantBuffers(0, 5, cbs);
-		ID3D11ShaderResourceView* srvs[9] = { hitsSrv_, maskSrv_, tilesSrv_, indexSrv_, imagesSrv_, giResult, arResult, regResult, fading ? prevSrv_ : nullptr };
-		ctx_->PSSetShaderResources(0, 9, srvs);
+		ID3D11ShaderResourceView* srvs[10] = { hitsSrv_, maskSrv_, tilesSrv_, indexSrv_, imagesSrv_, giResult, arResult, regResult, fading ? prevSrv_ : nullptr, fading ? timeSrv_ : nullptr };
+		ctx_->PSSetShaderResources(0, 10, srvs);
 		ctx_->RSSetState(rs_);
 		D3D11_VIEWPORT vp = { 0, 0, (FLOAT)f.width, (FLOAT)f.height, 0, 1 };
 		ctx_->RSSetViewports(1, &vp);
@@ -494,8 +506,8 @@ public:
 		ctx_->OMSetRenderTargets(1, &rtv, nullptr);
 		ctx_->Draw(3, 0);
 		if (tm) { ctx_->End(tm->end); ctx_->End(tm->disjoint); tm->pending = true; }
-		ID3D11ShaderResourceView* none[9] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
-		ctx_->PSSetShaderResources(0, 9, none);
+		ID3D11ShaderResourceView* none[10] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
+		ctx_->PSSetShaderResources(0, 10, none);
 		st.restore(ctx_);
 		return true;
 	}
@@ -635,8 +647,9 @@ private:
 	bool arOk_ = false; int arW_ = 0, arH_ = 0, arTexW_ = 0, arTexH_ = 0, arSteps_ = 0;
 	ID3D11Texture2D* regTex_ = nullptr; ID3D11ShaderResourceView* regSrv_ = nullptr; int regW_ = 0, regH_ = 0;   // mode 1 fill
 	std::uint64_t regVersion_ = ~0ull; std::vector<std::uint32_t> regBytes_; long regUploads_ = 0, regPartial_ = 0;
-	ID3D11Texture2D* prevTex_ = nullptr; ID3D11ShaderResourceView* prevSrv_ = nullptr;   // the start of a cross-fade
-	std::uint64_t prevVersion_ = ~0ull; long prevUploads_ = 0;
+	ID3D11Texture2D* prevTex_ = nullptr; ID3D11ShaderResourceView* prevSrv_ = nullptr;   // per cell: what it fades from
+	ID3D11Texture2D* timeTex_ = nullptr; ID3D11ShaderResourceView* timeSrv_ = nullptr;   // per cell: when (start, 1 / seconds)
+	std::vector<float> timeBytes_; bool fadeOk_ = false; long fadeFrames_ = 0;
 	// Sends cells (bx, by, bw, bh) of an area fill (rgb 0..1; alpha as it is: 0 wall, 1..255 open (+ hiding cover)) to tex.
 	void sendRegion(ID3D11Texture2D* tex, const std::vector<float>& R, int W, int bx, int by, int bw, int bh, bool part) {
 		regBytes_.resize((size_t)bw * bh);

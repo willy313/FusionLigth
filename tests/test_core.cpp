@@ -879,11 +879,11 @@ static void test_area_light() {
 		const float half = gpuRegionValue(f3, 300, 200, c);
 		CHECK(half > 0.15f && half < 0.35f);                      // half way
 		CHECK(f3.arRegionVersion == f2.arRegionVersion && f3.arRegion == f2.arRegion);   // fading: the fill is not made or sent again
-		CHECK(f2.arRegionPrev && f3.arRegionPrev == f2.arRegionPrev && f3.arPrevVersion == f2.arPrevVersion && f3.arFadeT > f2.arFadeT);   // only the fade position moves
+		CHECK(f2.arFading && f3.arFading && f3.arRegionFrom == f2.arRegionFrom && f3.arNow > f2.arNow);   // only the clock moves
 		e.advanceTime(0.3); e.render(V);
 		GpuFrame f4; e.gpuFrame(f4);
 		CHECK(gpuRegionValue(f4, 300, 200, c) > 0.45f && gpuRegionValue(f4, 180, 380, c) > 0.45f);   // both rooms lit
-		CHECK(!f4.arRegionPrev && f4.arFadeT == 1);              // the fade is over: its start is dropped
+		CHECK(!f4.arFading);                                     // the fade is over
 		// a fade time of 0: at once; and a small change (a caster moving in the room) never fades
 		e.setAreaFill(1, 0, false); e.addObstacle(0, { 200, 180, 216, 220 }); e.render(V);
 		GpuFrame f5; e.gpuFrame(f5);
@@ -939,8 +939,7 @@ static void test_area_light() {
 		e.setArea(1, 0.5f); e.setAreaFill(1, 1.0f, true); e.setGpuMode(true);
 		View v = V; e.render(v); GpuFrame f0; e.gpuFrame(f0);   // a new fill: fading in
 		e.advanceTime(0.5); v.camX = 300; e.render(v); GpuFrame f1; e.gpuFrame(f1);
-		CHECK(f1.arX != f0.arX && f1.arRegionPrev && f1.arFadeT > 0.4f && f1.arFadeT < 0.6f);
-		if (!(f1.arX != f0.arX && f1.arRegionPrev)) std::printf("  arX %d -> %d w %d -> %d, prev %d %d t %.2f %.2f\n", f0.arX, f1.arX, f0.arW, f1.arW, f0.arRegionPrev ? 1 : 0, f1.arRegionPrev ? 1 : 0, f0.arFadeT, f1.arFadeT);
+		CHECK(f1.arX != f0.arX && f1.arFading);
 		float c[3];
 		const float mid = gpuRegionValue(f1, 450, 100, c);       // half way everywhere: shown at the same place as before
 		CHECK(mid > 0.15f && mid < 0.35f && gpuRegionValue(f1, 450, 300, c) == 0);
@@ -948,7 +947,8 @@ static void test_area_light() {
 		const float late = gpuRegionValue(f1, edge, 100, c);
 		CHECK(late > 0.15f && late < 0.35f);
 	}
-	{   // scrolling fast during a fade, walls read as the window moves: one fade, in step everywhere on screen
+	{   // scrolling fast, walls read as the window moves: space read during the first fade fades in step with it; space
+		// read after it fades in on its own (never pops in lit); seen space scrolled back to shows as it is
 		const int FW = 4000, FH = 800;
 		Engine e(FW, FH, S(1));
 		std::vector<IRect> walls = { { 0, 0, FW, 40 }, { 0, FH - 40, FW, FH }, { 1000, 300, 1100, 600 }, { 2500, 100, 2600, 400 } };
@@ -956,20 +956,18 @@ static void test_area_light() {
 		auto hit = [&](int x, int y, int w, int h) { IRect r{ x, y, x + w, y + h }; for (auto& q : walls) if (q.intersects(r)) return true; return false; };
 		e.setAreaUnread([&](int px, int py) { return sc.unread(px, py); });
 		View v{ 0, 0, 800, 400 };
-		float lastT = -1, worst = 0; bool backwards = false;
-		for (int fr = 0; fr < 90; ++fr) {
-			v.camX = std::min(FW - 800, fr * 40);
+		float worstFirst = 0; int fadingLater = 0, popped = 0;
+		auto frame = [&](int camX, float& lo, float& hi, GpuFrame& f) {
+			v.camX = camX;
 			sc.request(IRect{ v.camX - 256, -256, v.camX + 800 + 256, 400 + 256 });
 			sc.step(e, hit, 100000);
 			Light L = mk(1, v.camX + 300.0f, 200, 50); L.edge = 0; e.setLight(L);
 			e.setArea(1, 0.5f); e.setAreaFill(1, 1.0f, true); e.setGpuMode(true);
 			e.advanceTime(1.0 / 60); e.render(v);
-			GpuFrame f; e.gpuFrame(f);
-			if (!f.arRegion) continue;
-			if (f.arFadeT < lastT) backwards = true;
-			lastT = f.arFadeT;
-			GpuFrame g = f; g.arRegionPrev.reset(); g.arFadeT = 1;
-			float lo = 9, hi = -1;
+			e.gpuFrame(f);
+			lo = 9; hi = -1;
+			if (!f.arRegion) return;
+			GpuFrame g = f; g.arFading = false;
 			for (int y = 60; y < 380; y += 40)
 				for (int x = v.camX + 20; x < v.camX + 800; x += 40) {
 					float c[3]; const float full = gpuRegionValue(g, (float)x, (float)y, c);
@@ -977,10 +975,21 @@ static void test_area_light() {
 					const float shown = gpuRegionValue(f, (float)x, (float)y, c) / full;
 					lo = std::min(lo, shown); hi = std::max(hi, shown);
 				}
-			if (hi >= 0) worst = std::max(worst, hi - lo);
+		};
+		for (int fr = 0; fr < 100; ++fr) {
+			float lo, hi; GpuFrame f; frame(std::min(FW - 800, fr * 40), lo, hi, f);
+			if (hi < 0) continue;
+			if (fr < 58) worstFirst = std::max(worstFirst, hi - lo);   // the first second: one fade
+			else if (lo < 0.9f) ++fadingLater;                      // later: new space still fades in
+			if (fr >= 58 && hi - lo > 0.05f && lo > 0.99f) ++popped;
 		}
-		CHECK(!backwards && lastT == 1);                          // never restarted, and over
-		CHECK(worst < 0.05f);                                     // the same fade everywhere on screen
+		CHECK(worstFirst < 0.05f);
+		CHECK(fadingLater > 5 && popped == 0);
+		float lo, hi; GpuFrame f;
+		for (int k = 0; k < 90; ++k) frame(FW - 800, lo, hi, f);     // stay: every fade ends
+		CHECK(!f.arFading && lo > 0.99f);
+		frame(FW - 1600, lo, hi, f);                               // back to space seen before: as it is, no fade
+		CHECK(lo > 0.99f);
 	}
 	{   // casts shadows 0: only the even fill shows (the light itself is not drawn); 1: the fill plus the light
 		auto run = [](bool shadows, float wx, float wy) {

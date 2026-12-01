@@ -54,12 +54,13 @@ cbuffer GI : register(b3)
 cbuffer Area : register(b4)
 {
 	int4 gArRect;   // first cell x, y (in cells of gArP.x pixels), width, height
-	float4 gArP;    // cell size in pixels, fade length in pixels, depth into walls, flags: 1 = spill grid, 2 = area fill, 4 = hide outside it, 8 = cross-fade
-	float4 gArQ;    // x: how far the cross-fade from gRegionPrev to gRegion is (0..1)
+	float4 gArP;    // cell size in pixels, fade length in pixels, depth into walls, flags: 1 = spill grid, 2 = area fill, 4 = hide outside it, 8 = cells fading
+	float4 gArQ;    // x: the clock (seconds) for the cells' fades (gRegionTime)
 };
 Texture2D<float4> gArea : register(t6);   // area light grid (PSMain: the result; AreaStepPS / AreaBlurPS: the previous step)
 Texture2D<float4> gRegion : register(t7); // area lights: the fill per cell (rgb); a x 255 = 0 wall, 1 + 254 x hiding cover (made on the processor)
-Texture2D<float4> gRegionPrev : register(t8); // the fill as shown when the cross-fade started (flag 8)
+Texture2D<float4> gRegionFrom : register(t8); // per cell: what it fades from (as gRegion; flag 8)
+Texture2D<float2> gRegionTime : register(t9); // per cell: fade start (seconds), 1 / fade seconds (0: not fading)
 
 // Ray pass: which rows of the ray texture to recast (one instance per row) and the texture's size.
 cbuffer Rays : register(b2)
@@ -180,12 +181,15 @@ float4 GiWeights(float t)
 	return float4((1 - t) * (1 - t) * (1 - t) / 6, (3 * t3 - 6 * t2 + 4) / 6, (-3 * t3 + 3 * t2 + 3 * t + 1) / 6, t3 / 6);
 }
 
-// gpuRegionCell: one cell of the fill as shown (during a cross-fade, the start blended into it).
+// gpuRegionCell: one cell of the fill as shown (while it fades, what it fades from blended into it).
 float4 RegionCell(int x, int y)
 {
 	const float4 c = gRegion.Load(int3(x, y, 0));
 	if (((uint)gArP.w & 8) == 0 || c.a * 255 < 0.5) return c;   // (walls are the fill's own, never blended)
-	const float4 p = lerp(gRegionPrev.Load(int3(x, y, 0)), c, gArQ.x);
+	const float2 tm = gRegionTime.Load(int3(x, y, 0));
+	const float k = tm.y > 0 ? saturate((gArQ.x - tm.x) * tm.y) : 1;   // gpuRegionFadeK
+	if (k >= 1) return c;
+	const float4 p = lerp(gRegionFrom.Load(int3(x, y, 0)), c, k);
 	return float4(p.rgb, max(1.0 / 255, p.a));
 }
 

@@ -172,11 +172,12 @@ struct GpuFrame {
 	// the cells that changed since the previous version (arRegionVersion - 1); arBoxW < 0 = all of it
 	int arBoxX = 0, arBoxY = 0, arBoxW = -1, arBoxH = 0;
 	bool arHide = false;                 // some area light hides the light outside its fill (gpuRegionCover)
-	// the cross-fade: the fill as shown when the fade started (same size as arRegion; null = no fade), blended into
-	// arRegion by arFadeT (0..1); the renderer sends it once per fade (arPrevVersion), then only arFadeT changes
-	std::shared_ptr<const std::vector<float>> arRegionPrev;
-	std::uint64_t arPrevVersion = 0;
-	float arFadeT = 1;
+	// fades, per cell (same grid as arRegion, sent with it): arRegionFrom = what the cell fades from (rgba as arRegion),
+	// arRegionTime = 2 floats per cell (start seconds, 1 / fade seconds; 0 = not fading); arNow = the clock (only it
+	// changes while cells fade); arFading = some cell is still fading
+	std::shared_ptr<const std::vector<float>> arRegionFrom, arRegionTime;
+	float arNow = 0;
+	bool arFading = false;
 	float giDepth = 0;                   // how deep bounced light reaches into walls: the lights' depth into walls (the largest)
 	// obstacle mask: 16 bits per grid cell, bit k = Lumen layer k (layers above 14 share bit 14), bit 15 = backdrops
 	int maskX = 0, maskY = 0, maskW = 0, maskH = 0;   // in cells
@@ -594,23 +595,27 @@ inline void gpuReferenceArea(const GpuFrame& f, std::vector<float>& g) {
 	for (int s = 0; s < f.arSteps; ++s) { gpuAreaStep(f, g, next); g.swap(next); }
 	for (int s = 0; s < kAreaBlurPasses; ++s) { gpuGridBlur(f.arW, f.arH, g, next); g.swap(next); }
 }
-// One cell of the area fill as shown: the fill, or during a cross-fade the start blended into it by arFadeT. Walls are
-// the fill's own (never blended: space that opened during the fade fades in from dark, not from wall); the light and the
-// hiding cover blend.
+// One cell of the area fill as shown: the fill, or while the cell fades, what it fades from blended into it. Walls are
+// the fill's own (never blended: space that opened fades in from dark, not from wall); the light and the hiding cover
+// blend.
+inline float gpuRegionFadeK(float start, float inv, float now) { return inv > 0 ? std::min(1.0f, std::max(0.0f, (now - start) * inv)) : 1.0f; }
 inline void gpuRegionCell(const GpuFrame& f, int x, int y, float c[4]) {
 	const size_t i = ((size_t)y * f.arW + x) * 4;
 	const std::vector<float>& R = *f.arRegion;
-	if (f.arRegionPrev && f.arFadeT < 1 && f.arRegionPrev->size() == R.size()) {
-		const std::vector<float>& P = *f.arRegionPrev;
-		for (int m = 0; m < 3; ++m) c[m] = P[i + m] + (R[i + m] - P[i + m]) * f.arFadeT;
-		c[3] = R[i + 3] < 0.5f ? 0.0f : std::max(1.0f, P[i + 3] + (R[i + 3] - P[i + 3]) * f.arFadeT);
-	} else for (int m = 0; m < 4; ++m) c[m] = R[i + m];
+	for (int m = 0; m < 4; ++m) c[m] = R[i + m];
+	if (!f.arFading || !f.arRegionFrom || !f.arRegionTime || c[3] < 0.5f) return;
+	const std::vector<float>& P = *f.arRegionFrom;
+	const size_t t = ((size_t)y * f.arW + x) * 2;
+	const float k = gpuRegionFadeK((*f.arRegionTime)[t], (*f.arRegionTime)[t + 1], f.arNow);
+	if (k >= 1) return;
+	for (int m = 0; m < 3; ++m) c[m] = P[i + m] + (R[i + m] - P[i + m]) * k;
+	c[3] = std::max(1.0f, P[i + 3] + (R[i + 3] - P[i + 3]) * k);
 }
 // Area lights: the fill at frame pixel (wx, wy) from arRegion, cubic over the open cells (walls left out).
 inline float gpuRegionValue(const GpuFrame& f, float wx, float wy, float rgb[3]) {
 	rgb[0] = rgb[1] = rgb[2] = 1;
 	if (!f.arRegion || f.arRegion->empty()) return 0;
-	const std::vector<float>& R = *f.arRegion;
+
 	const float u = wx / f.arCell - f.arX - 0.5f, v = wy / f.arCell - f.arY - 0.5f;
 	const int x0 = (int)std::floor(u), y0 = (int)std::floor(v);
 	float wxs[4], wys[4];
@@ -635,7 +640,7 @@ inline float gpuRegionValue(const GpuFrame& f, float wx, float wy, float rgb[3])
 // walls left out (so the walls round the lit room keep their light).
 inline float gpuRegionCover(const GpuFrame& f, float wx, float wy) {
 	if (!f.arRegion || f.arRegion->empty()) return 1;
-	const std::vector<float>& R = *f.arRegion;
+
 	const float u = wx / f.arCell - f.arX - 0.5f, v = wy / f.arCell - f.arY - 0.5f;
 	const int x0 = (int)std::floor(u), y0 = (int)std::floor(v);
 	float wxs[4], wys[4];

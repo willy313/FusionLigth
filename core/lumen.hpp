@@ -227,7 +227,11 @@ public:
 	const ObstacleGrid& grid() const { return grid_; }
 	// Backdrop obstacles live in their own grid layer (kBackdropLayer) and block the lights of one shadow layer, or of
 	// all of them (target -1, the default).
-	void addBackdropCells(const std::vector<std::pair<int, int>>& cells, const IRect& dirtyWorldRect) { grid_.addCells(kBackdropLayer, cells, dirtyWorldRect); }
+	// fresh: read for the first time (not a change: area lights fade into the space as if it had just opened)
+	void addBackdropCells(const std::vector<std::pair<int, int>>& cells, const IRect& dirtyWorldRect, bool fresh = false) {
+		grid_.addCells(kBackdropLayer, cells, dirtyWorldRect);
+		if (fresh) freshReads_.push_back(dirtyWorldRect);
+	}
 	void clearBackdrops() { grid_.clearLayer(kBackdropLayer); }
 	void removeBackdropCells(const std::vector<std::pair<int, int>>& cells, const IRect& dirtyWorldRect) { grid_.removeCells(kBackdropLayer, cells, dirtyWorldRect); }
 	// Obstacle cells on a Lumen layer (other extensions' collision masks, read tile by tile)
@@ -324,17 +328,19 @@ private:
 	// area light caches: wall grids of the fill area (per Lumen layer, and of any layer), and the last composed fill
 	struct GridKey { int x = 0, y = 0, w = 0, h = 0; float cell = 0; bool operator==(const GridKey& o) const { return x == o.x && y == o.y && w == o.w && h == o.h && cell == o.cell; } };
 	GridKey solidKey_;
-	GridKey regionKey_, prevKey_;                     // the grids regionCache_ and regionPrev_ were made on
+	GridKey regionKey_;                               // the grid regionCache_ (and regionFrom_, regionTime_) were made on
 	std::uint64_t solidWalls_ = ~0ull;               // walls version the wall grids were made for
 	std::vector<IRect> areaDirty_;                   // wall changes (frame pixels) not yet in the wall grids
 	bool areaWallsReady_ = true;
 	std::function<bool(int, int)> areaUnread_;
 	std::unordered_map<int, std::vector<std::uint8_t>> solidCache_;   // key: Lumen layer, or -2 for walls of any layer
 	std::shared_ptr<const std::vector<float>> regionCache_;
-	// the cross-fade, done by the graphics card: the fill as shown when the fade started, blended into regionCache_
-	std::shared_ptr<const std::vector<float>> regionPrev_;
-	std::uint64_t arPrevVersion_ = 0;
-	double fadeStart_ = 0; float fadeDur_ = 0;
+	// fades, per cell, done by the graphics card: what each cell fades from (rgba, as regionCache_) and when (start
+	// seconds, 1 / fade seconds; 0 = not fading); a cell that changes while a fade runs joins it in step (syncStart_)
+	std::shared_ptr<const std::vector<float>> regionFrom_, regionTime_;
+	double syncStart_ = -1e9, fadeUntil_ = -1e9; float syncDur_ = 0;
+	std::vector<IRect> areaObst_;
+	std::vector<IRect> freshReads_;                  // backdrop tiles read for the first time this frame (see addBackdropCells)                    // obstacle changes (not walls just read) since the wall grids were made
 	std::string regionParams_;                       // the lights' settings the cached fill was made with
 	void fillAreaRegions(GpuFrame& f);
 	bool moved_ = false;       // the lightmap's window moved (scrolling); recomposed unless the picture is uniform

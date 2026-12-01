@@ -28,16 +28,16 @@ need("int4 gGiRect;" in hlsl and "float4 gGiP;" in hlsl and "float4 gGiQ;" in hl
      "global illumination constants: int4 rect + 2 float4 on both sides")
 need('"GISeedPS"' in asm and '"GIStepPS"' in asm and '"GIBlurPS"' in asm and "g_LumenGISeedPS" in d3d and "g_LumenGIStepPS" in d3d and "g_LumenGIBlurPS" in d3d,
      "global illumination shaders compiled and used")
-need("Texture2D<float4> gGi : register(t5);" in hlsl and "PSSetShaderResources(0, 9, srvs)" in d3d, "global illumination grid bound at t5")
+need("Texture2D<float4> gGi : register(t5);" in hlsl and "PSSetShaderResources(0, 10, srvs)" in d3d, "global illumination grid bound at t5")
 need("constexpr float kGiFloor = 0.05f;" in hpp and "static const float GI_FLOOR = 0.05;" in hlsl, "global illumination fade-out floor: same on both sides")
 need("constexpr int kGiBlurPasses = 3;" in hpp and "kGiBlurPasses" in d3d and "decayKnight" in d3d, "smoothing passes and knight moves: the renderer runs what the reference does")
-need("int4 gArRect;" in hlsl and "float4 gArP;" in hlsl and "static_assert(sizeof(ArCB) == 48" in d3d and "register(t6)" in hlsl and "PSSetShaderResources(0, 9, srvs)" in d3d and "register(t7)" in hlsl,
+need("int4 gArRect;" in hlsl and "float4 gArP;" in hlsl and "static_assert(sizeof(ArCB) == 48" in d3d and "register(t6)" in hlsl and "PSSetShaderResources(0, 10, srvs)" in d3d and "register(t7)" in hlsl,
      "area light constants and grids: on both sides, grid at t6, mode 1 fill at t7")
 need('"AreaSeedPS"' in asm and '"AreaStepPS"' in asm and '"AreaBlurPS"' in asm and "kAreaBlurPasses" in d3d and "constexpr int kAreaBlurPasses" in hpp,
      "area light shaders compiled; smoothing passes as in the reference")
 need("L.spill * 255.0f" in d3d and "<< 24);   // light spill" in d3d and "(L.c.y >> 24) & 0xFF" in hlsl, "light spill strength packed above the haze (bits 24-31 of the solid mask)")
 need("gpuAreaNoShadow(L) * 255.0f" in d3d and "(L.c.z >> 24) & 0xFF" in hlsl, "area light without shadows: its fill strength in bits 24-31 of the shape word on both sides")
-need("PSGetShaderResources(0, 9, psSRV)" in d3d and "PSGetConstantBuffers(0, 5, psCB)" in d3d, "the 9 shader resources and 5 constant buffers used are saved and restored")
+need("PSGetShaderResources(0, 10, psSRV)" in d3d and "PSGetConstantBuffers(0, 5, psCB)" in d3d, "the 10 shader resources and 5 constant buffers used are saved and restored")
 need("c[3]) + 0.5f) << 24" in d3d and "(a - 1) / 254.0" in hlsl and "(a - 1) / 254.0f" in hpp and "f.arHide ? 4 : 0" in d3d, "area fill alpha: 0 wall, 1 + 254 x hiding cover, the same on both sides")
 need("soft shadow" in hlsl and "(L.c.x >> 24)" in hlsl and "<< 24)" in d3d, "soft shadow size packed above the colour")
 tile = re.search(r"constexpr int kGpuTile = (\d+);", hpp)
@@ -50,10 +50,10 @@ need("static_assert(sizeof(LightCB) == 64" in d3d and "float4 d;" in hlsl, "ligh
 need("std::vector<std::uint16_t> indices;" in hpp and "sd.Format = DXGI_FORMAT_R16_UINT; sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER" in d3d,
      "tile light index buffer: 16-bit on both sides")
 need(maxl and int(maxl.group(1)) <= 65536, "light numbers must fit 16 bits")
-need("Texture2DArray<float4> gImages : register(t4)" in hlsl and "DXGI_FORMAT_R8G8B8A8_UNORM" in d3d and "PSSetShaderResources(0, 9, srvs)" in d3d,
+need("Texture2DArray<float4> gImages : register(t4)" in hlsl and "DXGI_FORMAT_R8G8B8A8_UNORM" in d3d and "PSSetShaderResources(0, 10, srvs)" in d3d,
      "light images: an RGBA texture array at t4")
-need("float4 gArQ;" in hlsl and "Texture2D<float4> gRegionPrev : register(t8);" in hlsl and "ac.fadeT" in d3d and "& 8" in hlsl and "(fading ? 8 : 0)" in d3d,
-     "area fill cross-fade: start texture at t8, position in gArQ.x, flag 8 on both sides")
+need("float4 gArQ;" in hlsl and "Texture2D<float4> gRegionFrom : register(t8);" in hlsl and "Texture2D<float2> gRegionTime : register(t9);" in hlsl and "ac.now = f.arNow" in d3d and "& 8" in hlsl and "(fading ? 8 : 0)" in d3d and "DXGI_FORMAT_R32G32_FLOAT" in d3d and "saturate((gArQ.x - tm.x) * tm.y)" in hlsl and "(now - start) * inv" in hpp,
+     "area fill fades per cell: from at t8, start and 1 / seconds at t9 (2 floats), the clock in gArQ.x, flag 8 on both sides")
 need("constexpr int kLightImageSize = 128;" in hpp and "const float S = 128;" in hlsl, "light image size must match the shader")
 need("(L.c.z & 0xFF) == 3" in hlsl and "L.c.z & 0xFF;" in hlsl, "the shape is the low byte of c.z (image slots above it)")
 need("0x8000u" in hpp and "1u << (std::min)(14" in hpp, "layer bits: 15 Lumen layers + backdrops in 16 bits")
