@@ -51,7 +51,7 @@ cbuffer GI : register(b3)
 {
 	int4 gGiRect;   // first cell x, y (in cells of gGiP.x pixels from the frame's corner), width, height
 	float4 gGiP;    // cell size in pixels, strength (0 = off), brightness kept per step, per diagonal step
-	float4 gGiQ;    // x: depth into walls of the bounced light (pixels); y: overlay premultiplied (1/0); z: wall colours (1/0);
+	float4 gGiQ;    // x: depth into walls of the bounced light (pixels); y: overlay premultiplied (1/0); z: wall colour strength (0 = off);
 	                // w: the previous lightmap's pixel size
 	float4 gGiS;    // previous frame: frame pixel at the picture's top-left (x, y), at the lightmap's top-left (z, w)
 };
@@ -299,7 +299,7 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 			const float v = min(1.0, gGiP.y * g.a);
 			const float3 rgb = g.rgb / g.a;
 			lit += v;
-			if (gTint != 0 && (rgb.r < 1 || rgb.g < 1 || rgb.b < 1)) { const float wt = 1 - min(rgb.r, min(rgb.g, rgb.b)), vw = v * wt; tw += vw; tc += vw * rgb; }
+			if (gTint != 0 && (rgb.r < 1 || rgb.g < 1 || rgb.b < 1)) { const float wt = 1 - min(rgb.r, min(rgb.g, rgb.b)), vw = v * wt * max(1.0, gGiQ.z); tw += vw; tc += vw * rgb; }
 		}
 	}
 	const float a = 1 - min(1.0, gAmbient + lit);
@@ -419,8 +419,10 @@ GiSeedOut GISeedPS(float4 pos : SV_Position)
 		r.albedo = alb;
 		if (alb.a > 0)
 		{
-			o.rgb *= alb.rgb;
-			o.a *= max(alb.r, max(alb.g, alb.b));
+			const float L = dot(alb.rgb, float3(0.299, 0.587, 0.114));
+			const float3 u = saturate(L + (alb.rgb - L) * gGiQ.z);
+			o.rgb *= u;
+			o.a *= max(u.r, max(u.g, u.b));
 		}
 	}
 	r.seed = o;

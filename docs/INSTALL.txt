@@ -233,7 +233,8 @@ outside the window do not add bounced light. Inside walls, bounced light reaches
 lights of different depths, the largest: the bounced light is one light made of all of them). With global illumination on, backdrops are read out to each light's radius plus the reach
 (else walls beyond the light would count as open space and light up); off, only to the light's radius, as before.
 Global illumination off costs nothing: no extra passes, no extra wall reading.
-Wall colours (Effects > Set global illumination wall colours, on by default): bounced light takes the colour of the lit
+Wall colours (Effects > Set global illumination wall colours, in %: 0 = off, 100 = natural (default), up to 400 = more
+saturated colours and a stronger tint; Lumen can only tint through its darkness, so muted walls show little at 100): bounced light takes the colour of the lit
 wall it comes from, so a red wall bounces red light. The colour is read from the screen: at the start of each frame
 Lumen copies the previous frame's finished picture and its own overlay (on the graphics card, a fraction of a
 millisecond) and works the scene's colour back from both where the wall is lit. Anything drawn on screen counts,

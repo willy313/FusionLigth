@@ -697,7 +697,7 @@ static bool writeGpu(Extension& e, LumenState& S) {
 		S.sceneCheckAt = clk::now();
 		S.sceneCheckText = G.gpu->probeScene(S.winW, S.winH) + " (camera " + std::to_string(S.lastCamX) + "," + std::to_string(S.lastCamY) + ")";
 	}
-	if (f.giWallColours) G.gpu->noteTarget();        // Fusion's picture of the frame, for the next frame's wall colours
+	if (f.giWallColours > 0) G.gpu->noteTarget();        // Fusion's picture of the frame, for the next frame's wall colours
 	const auto t0 = clk::now();
 	const int begin = G.gpuRT->BeginRendering(TRUE, 0);
 	const auto tb = clk::now();
@@ -1651,7 +1651,7 @@ REFLAG Extension::LumenHandle() {
 	}
 	// Global illumination wall colours: copy last frame's finished picture (and Lumen's overlay of it) before Fusion draws
 	// this frame; only while global illumination with wall colours is on
-	if (S.engine.giStrength() > 0 && S.engine.giWallColours() && S.gfx && S.gfx->gpu) S.gfx->gpu->captureScene(S.lastCamX, S.lastCamY);
+	if (S.engine.giStrength() > 0 && S.engine.giWallColours() > 0 && S.gfx && S.gfx->gpu) S.gfx->gpu->captureScene(S.lastCamX, S.lastCamY);
 #endif
 	hardwareFrame(S);
 	refreshCrashSnapshot(*this, false);
@@ -2305,7 +2305,8 @@ void Extension::DebugCrashNow() {
 	*p = 0x4C554D4E;                             // a deliberate access violation (tests Create crash report)
 }
 void Extension::SetGlobalIllumination(float p0, float p1) { lx->engine.setGlobalIllumination(p0 / 100.0f, p1 > 0 ? p1 : 160.0f); }
-void Extension::SetGiWallColours(int p0) { lx->engine.setGiWallColours(p0 != 0); }
+void Extension::SetGiWallColours(float p0) { lx->engine.setGiWallColours(p0 / 100.0f); }
+float Extension::GlobalIlluminationWallColours() { return lx->engine.giWallColours() * 100.0f; }
 float Extension::GlobalIllumination() { return lx->engine.giStrength() * 100.0f; }
 float Extension::GlobalIlluminationReach() { return lx->engine.giReach(); }
 void Extension::SetLightSoftShadow(int p0, float p1) { if (!lx->engine.setShadowSoftness(p0, p1)) fail(*lx, "Soft shadow: no such light", p0); }
@@ -2430,7 +2431,7 @@ const TCHAR* Extension::DebugInfo() {
 	int effSoft = 0, effHaze = 0;
 	S.engine.forEachEnabledLight([&](const lumen::Light& L) { effSoft += L.shadowSoftness > 0; effHaze += L.haze > 0; });
 	char giText[64] = "off";
-	if (S.engine.giStrength() > 0) std::snprintf(giText, sizeof giText, "%.0f%%, reach %.0f px, wall colours %s", S.engine.giStrength() * 100.0f, S.engine.giReach(), S.engine.giWallColours() ? "on" : "off");
+	if (S.engine.giStrength() > 0) std::snprintf(giText, sizeof giText, "%.0f%%, reach %.0f px, wall colours %.0f%%", S.engine.giStrength() * 100.0f, S.engine.giReach(), S.engine.giWallColours() * 100.0f);
 	const lumen::Stats& st = S.engine.stats();
 	const LumenGfx* G = S.gfx;
 	std::string gpuText = (G && G->gpuNote == "not used" && !g_gpuHistory.empty()) ? g_gpuHistory : G ? G->gpuNote : "-";

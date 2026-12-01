@@ -452,8 +452,8 @@ public:
 		if (f.giStrength > 0 && f.giW > 0 && f.giH > 0 && giOk_ && ensureGi(f.giW, f.giH)) {
 			gc.giX = f.giX; gc.giY = f.giY; gc.giW = f.giW; gc.giH = f.giH;
 			gc.cell = f.giCell; gc.strength = f.giStrength; gc.decay = f.giDecay; gc.decayDiag = std::pow(f.giDecay, 1.41421356f); gc.depth = f.giDepth;
-			const bool colours = f.giWallColours && sceneValid_;
-			gc.premultiplied = f.premultiply ? 1.0f : 0.0f; gc.wallColours = colours ? 1.0f : 0.0f; gc.prevPixel = sceneLmPixel_;
+			const bool colours = f.giWallColours > 0 && sceneValid_;
+			gc.premultiplied = f.premultiply ? 1.0f : 0.0f; gc.wallColours = colours ? f.giWallColours : 0.0f; gc.prevPixel = sceneLmPixel_;
 			gc.sceneX = sceneCamX_; gc.sceneY = sceneCamY_; gc.lmX = sceneLmX_; gc.lmY = sceneLmY_;
 			wallColoursUsed_ = colours;
 			ctx_->UpdateSubresource(cbGi_, 0, nullptr, &gc, 0, 0);

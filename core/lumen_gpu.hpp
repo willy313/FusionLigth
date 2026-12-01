@@ -154,7 +154,8 @@ struct GpuFrame {
 	int giSteps = 0;                     // spreading steps, one cell each
 	float giDecay = 1;                   // brightness kept per step (diagonal steps: giDecay ^ sqrt 2)
 	float giDepth = 0;                   // how deep bounced light reaches into walls: the lights' depth into walls (the largest)
-	bool giWallColours = false;          // bounced light takes the walls' colours (from the previous frame's picture)
+	float giWallColours = 0;             // bounced light takes the walls' colours (from the previous frame's picture): 0 = off,
+	                                     // 1 = natural, more = more saturated and a stronger tint
 	// Reference only (the tests): a wall's colour at a frame pixel, as the renderer works it back from the previous frame
 	// (gpuUndoOverlay); false = not known there. The renderer reads the picture and Lumen's last overlay instead.
 	std::function<bool(float wx, float wy, float rgb[3])> wallColourAt;
@@ -418,7 +419,7 @@ inline void gpuGiSeed(const GpuFrame& f, int x, int y, float o[4], const float* 
 	if (sum <= 0) return;
 	const float k = (std::min)(1.0f, sum) / sum;
 	o[0] = r * k; o[1] = g * k; o[2] = b * k; o[3] = sum * k;
-	if (f.giWallColours) {
+	if (f.giWallColours > 0) {
 		// the light bounced by the wall(s) next to this cell takes their colour: rgb times the wall colour, brightness times
 		// its brightest channel (a white or a pure red wall bounces all, a dark one little)
 		float al[3] = { 0, 0, 0 }; int n2 = 0;
@@ -437,8 +438,12 @@ inline void gpuGiSeed(const GpuFrame& f, int x, int y, float o[4], const float* 
 		}
 		if (albOut) for (int m = 0; m < 4; ++m) albOut[m] = alb[m];
 		if (alb[3] > 0) {
-			o[0] *= alb[0]; o[1] *= alb[1]; o[2] *= alb[2];
-			o[3] *= (std::max)(alb[0], (std::max)(alb[1], alb[2]));
+			// the strength above 1 pushes the colour away from its grey (more saturated); the memory keeps the natural one
+			const float L = 0.299f * alb[0] + 0.587f * alb[1] + 0.114f * alb[2];
+			float u[3];
+			for (int m = 0; m < 3; ++m) u[m] = (std::min)(1.0f, (std::max)(0.0f, L + (alb[m] - L) * f.giWallColours));
+			o[0] *= u[0]; o[1] *= u[1]; o[2] *= u[2];
+			o[3] *= (std::max)(u[0], (std::max)(u[1], u[2]));
 		}
 	}
 }
@@ -585,7 +590,8 @@ inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const Gp
 		if (s4[3] > 0) {
 			const float v = (std::min)(1.0f, f.giStrength * s4[3]), r = s4[0] / s4[3], g = s4[1] / s4[3], b = s4[2] / s4[3];
 			lit += v;
-			if (f.tint && (r < 1 || g < 1 || b < 1)) { const float w = 1 - (std::min)(r, (std::min)(g, b)), vw = v * w; tw += vw; tr += vw * r; tg += vw * g; tb += vw * b; }
+			// its tint counts as much as a light's, more with a wall colour strength above 1
+			if (f.tint && (r < 1 || g < 1 || b < 1)) { const float w = 1 - (std::min)(r, (std::min)(g, b)), vw = v * w * (std::max)(1.0f, f.giWallColours); tw += vw; tr += vw * r; tg += vw * g; tb += vw * b; }
 		}
 	}
 	const float a = 1 - (std::min)(1.0f, f.ambient + lit);

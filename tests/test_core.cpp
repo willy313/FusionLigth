@@ -879,7 +879,7 @@ static void test_global_illumination() {
 		auto run = [&](bool colours, float out[3]) {
 			Engine t(400, 400, S(2));
 			t.addObstacle(0, { 250, 0, 400, 400 });             // a wall right of the light
-			Light L = mk(1, 150, 200, 320); L.edge = 8; t.setLight(L); t.setGlobalIllumination(1, 200); t.setGiWallColours(colours);
+			Light L = mk(1, 150, 200, 320); L.edge = 8; t.setLight(L); t.setGlobalIllumination(1, 200); t.setGiWallColours(colours ? 1.0f : 0.0f);
 			t.setGpuMode(true); t.render(V);
 			GpuFrame f; t.gpuFrame(f);
 			f.wallColourAt = [](float wx, float, float rgb[3]) {   // as if worked back from the picture: red where x >= 250
@@ -889,11 +889,27 @@ static void test_global_illumination() {
 			std::vector<float> gi; gpuReferenceGi(f, gi);
 			float s4[4]; gpuGiSample(f, gi, 235, 200, s4);
 			out[0] = s4[0] / s4[3]; out[1] = s4[1] / s4[3]; out[2] = s4[2] / s4[3];
-			CHECK(f.giWallColours == colours && s4[3] > 0);
+			CHECK((f.giWallColours > 0) == colours && s4[3] > 0);
 		};
 		float plain[3], red[3]; run(false, plain); run(true, red);
 		CHECK(std::fabs(plain[0] - 1) < 1e-3f && std::fabs(plain[1] - 1) < 1e-3f);   // white light, no colours: white
 		CHECK(red[0] > 0.99f && red[1] < 0.15f && red[2] < 0.15f);                    // the red wall's colour
+	}
+	{   // wall colour strength: above 100% a muted wall colour comes out more saturated
+		auto hue = [&](float k) {
+			Engine t(400, 400, S(2));
+			t.addObstacle(0, { 250, 0, 400, 400 });
+			Light L = mk(1, 150, 200, 320); L.edge = 8; t.setLight(L); t.setGlobalIllumination(1, 200); t.setGiWallColours(k);
+			t.setGpuMode(true); t.render(V);
+			GpuFrame f; t.gpuFrame(f);
+			f.wallColourAt = [](float wx, float, float rgb[3]) { if (wx < 250) return false; rgb[0] = 0.6f; rgb[1] = 0.45f; rgb[2] = 0.45f; return true; };
+			std::vector<float> gi; gpuReferenceGi(f, gi);
+			float s4[4]; gpuGiSample(f, gi, 235, 200, s4);
+			return s4[1] / s4[0];                                 // green against red: lower = redder
+		};
+		const float natural = hue(1), strong = hue(3);
+		CHECK(std::fabs(natural - 0.75f) < 0.02f && strong < natural - 0.2f);
+		Engine e(400, 400, S(2)); e.setGiWallColours(99); CHECK(e.giWallColours() == 4); e.setGiWallColours(-1); CHECK(e.giWallColours() == 0);
 	}
 	{   // colour memory: a wall colour once read is kept when it cannot be read any more (no snapping back to white)
 		Engine t(400, 400, S(2));
