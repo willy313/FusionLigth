@@ -229,7 +229,9 @@ lights the open space around them, up to the reach, never through a wall: a lit 
 round corners and through doorways, and a closed room stays dark. The bounced light takes the colour of the lights.
 How: on a coarse grid (cells of 4 lightmap pixels, at least 8 px, and at least reach / 48 so a long reach has bigger
 cells) over the window plus the reach, the open cells next to walls take the light that reaches them; that light then
-spreads one cell per step (reach / cell steps, at most 48) and fades out smoothly to nothing at the reach. All on the graphics card each frame; walls thinner than a cell still stop it. Lights
+spreads one cell per step (reach / cell steps, at most 48) and fades out smoothly to nothing at the reach. Each step
+reaches the 8 cells around and the 8 a knight's move away, so the light spreads in near circles; three smoothing
+passes and a cubic blend between cells keep the fade even, and a light dither hides the 8-bit steps of dark gradients. All on the graphics card each frame; walls thinner than a cell still stop it. Lights
 outside the window do not add bounced light. Inside walls, bounced light reaches its own depth into walls, or with -1 as deep as the lights'
 "depth into walls" (with lights of different depths, the largest: the bounced light is one light made of all of them). With global illumination on, backdrops are read out to each light's radius plus the reach
 (else walls beyond the light would count as open space and light up); off, only to the light's radius, as before.

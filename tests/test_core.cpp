@@ -840,8 +840,8 @@ static void test_global_illumination() {
 	CHECK(cov(f0, gi0, 260, 280) == 255);                    // in the wall's shadow: no direct light
 	CHECK(cov(f1, gi1, 260, 280) < 235);                     // bounced light came round the end of the wall
 	CHECK(cov(f1, gi1, 340, 60) == 255 && cov(f0, gi0, 340, 60) == 255);   // nothing gets into the closed room
-	CHECK(cov(f1, gi1, 150, 150) <= cov(f0, gi0, 150, 150)); // in the light it only adds
-	for (int x = 150; x < 200; x += 2) CHECK(cov(f1, gi1, (float)x, 150) <= cov(f0, gi0, (float)x, 150));   // no dark rim beside the wall
+	CHECK(cov(f1, gi1, 150, 150) <= cov(f0, gi0, 150, 150) + 1); // in the light it only adds (dither: 1 step)
+	for (int x = 150; x < 200; x += 2) CHECK(cov(f1, gi1, (float)x, 150) <= cov(f0, gi0, (float)x, 150) + 1);   // no dark rim beside the wall
 	CHECK(cov(f1, gi1, 392, 130) >= 248);                    // about the reach round the corner: faded out
 	// a long reach takes bigger cells, so the light always fades out within the steps (no edge where they run out)
 	{
@@ -876,6 +876,28 @@ static void test_global_illumination() {
 		t.setGiDepth(12); t.render(V); { GpuFrame f3; t.gpuFrame(f3); CHECK(f3.giDepth == 12); }   // its own depth instead of the lights'
 		t.setGiDepth(-1); t.render(V);
 		CHECK(cov(f2, gi, 300, 302) < cov(g2, none, 300, 302));   // 2 px inside the wall (cells of 8 px end at 304): lit
+	}
+	{   // the spreading is nearly round: from one bright cell, the brightness at the same distance hardly depends on direction
+		GpuFrame f; f.giW = f.giH = 81; f.giCell = 8; f.giSteps = 40; f.giDecay = std::exp(std::log(0.05f) / 40);
+		std::vector<float> g((size_t)81 * 81 * 4, 0.0f), next;
+		g[((size_t)40 * 81 + 40) * 4 + 3] = 1; g[((size_t)40 * 81 + 40) * 4 + 0] = 1;
+		for (int s2 = 0; s2 < f.giSteps; ++s2) { gpuGiStep(f, g, next); g.swap(next); }
+		auto dist = [&](int x, int y) { const float a = g[((size_t)y * 81 + x) * 4 + 3]; return std::log(a) / std::log(f.giDecay); };   // in cells
+		const float d0 = dist(40 + 24, 40), d45 = dist(40 + 17, 40 + 17), d27 = dist(40 + 21, 40 + 11);   // all about 24 cells away
+		CHECK(std::fabs(d45 - d0) / d0 < 0.05f && std::fabs(d27 - d0) / d0 < 0.05f);
+	}
+	{   // the fade has no kinks at cell edges: its slope changes smoothly along a line
+		Engine t(400, 400, S(2));
+		t.addObstacle(0, { 0, 0, 400, 16 });
+		Light L = mk(1, 200, 60, 50); L.edge = 0; t.setLight(L); t.setGlobalIllumination(1, 300); t.setGpuMode(true); t.render(V);
+		GpuFrame f; t.gpuFrame(f); std::vector<float> gi; gpuReferenceGi(f, gi);
+		float prev = -1, prevSlope = 0, worst = 0;
+		for (int y = 120; y < 300; y += 2) {
+			float s4[4]; gpuGiSample(f, gi, 200, (float)y, s4);
+			if (prev >= 0) { const float slope = s4[3] - prev; if (y > 124) worst = std::max(worst, std::fabs(slope - prevSlope)); prevSlope = slope; }
+			prev = s4[3];
+		}
+		CHECK(worst < 0.004f);
 	}
 	// walls stop the spreading even where they are thinner than a grid cell
 	{

@@ -47,7 +47,7 @@ cbuffer GI : register(b3)
 {
 	int4 gGiRect;   // first cell x, y (in cells of gGiP.x pixels from the frame's corner), width, height
 	float4 gGiP;    // cell size in pixels, strength (0 = off), brightness kept per step, per diagonal step
-	float4 gGiQ;    // x: depth into walls of the bounced light (pixels)
+	float4 gGiQ;    // x: depth into walls of the bounced light (pixels); y: brightness kept per knight's move (2 and 1 cells)
 };
 
 // Ray pass: which rows of the ray texture to recast (one instance per row) and the texture's size.
@@ -227,26 +227,43 @@ bool InAnyWall(float2 w)
 	return c.x >= 0 && c.y >= 0 && c.x < gMask.z && c.y < gMask.w && gMaskTex.Load(int3(c, 0)) != 0;
 }
 
+// gpuGiWeights: cubic B-spline weights.
+float4 GiWeights(float t)
+{
+	const float t2 = t * t, t3 = t2 * t;
+	return float4((1 - t) * (1 - t) * (1 - t) / 6, (3 * t3 - 6 * t2 + 4) / 6, (-3 * t3 + 3 * t2 + 3 * t + 1) / 6, t3 / 6);
+}
+
+// gpuGiSample: cubic B-spline over the 4 x 4 cells around w; wall cells left out, the open ones' weights scaled up.
 float4 GiSample(float2 w)
 {
 	const float u = w.x / gGiP.x - gGiRect.x - 0.5, v = w.y / gGiP.x - gGiRect.y - 0.5;
 	const int x0 = (int)floor(u), y0 = (int)floor(v);
-	const float ax = u - x0, ay = v - y0;
+	const float4 wx = GiWeights(u - x0), wy = GiWeights(v - y0);
 	float4 o = float4(0, 0, 0, 0);
 	float tw = 0;
-	[unroll] for (int k = 0; k < 4; ++k)
-	{
-		const int x = x0 + (k & 1), y = y0 + (k >> 1);
-		const float wt = ((k & 1) ? ax : 1 - ax) * ((k >> 1) ? ay : 1 - ay);
-		if (x < 0 || y < 0 || x >= gGiRect.z || y >= gGiRect.w) continue;
-		const float4 c = gGi.Load(int3(x, y, 0));
-		if (c.a < 0) continue;
-		tw += wt; o += wt * c;
-	}
+	[unroll] for (int j = 0; j < 4; ++j)
+		[unroll] for (int i = 0; i < 4; ++i)
+		{
+			const int x = x0 - 1 + i, y = y0 - 1 + j;
+			if (x < 0 || y < 0 || x >= gGiRect.z || y >= gGiRect.w) continue;
+			const float4 c = gGi.Load(int3(x, y, 0));
+			if (c.a < 0) continue;
+			const float wt = wx[i] * wy[j];
+			tw += wt; o += wt * c;
+		}
 	if (tw <= 0.0001) return float4(0, 0, 0, 0);
 	o /= tw;
 	if (o.a <= GI_FLOOR) return float4(0, 0, 0, 0);
 	return o * ((o.a - GI_FLOOR) / (1 - GI_FLOOR) / o.a);
+}
+
+// gpuDither: -0.5..0.5 per pixel (interleaved gradient noise).
+float Dither(float2 px)
+{
+	const float t = 0.06711056 * px.x + 0.00583715 * px.y;
+	const float a = 52.9829189 * (t - floor(t));
+	return a - floor(a) - 0.5;
 }
 
 float4 PSMain(float4 pos : SV_Position) : SV_Target
@@ -270,6 +287,7 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 		const float haze = (float)((L.c.y >> 16) & 0xFF) / 255.0;
 		if (haze > 0) { const float hv = haze * v; hw += hv; hc += hv * rgb; }   // haze: lit parts only
 	}
+	bool giHere = false;
 	if (gGiP.y > 0)
 	{
 		// bounced light (global illumination): added like one more light, in its colour
@@ -292,7 +310,7 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 		{
 			const float v = min(1.0, gGiP.y * g.a);
 			const float3 rgb = g.rgb / g.a;
-			lit += v;
+			lit += v; giHere = true;
 			if (gTint != 0 && (rgb.r < 1 || rgb.g < 1 || rgb.b < 1)) { const float wt = 1 - min(rgb.r, min(rgb.g, rgb.b)), vw = v * wt; tw += vw; tc += vw * rgb; }
 		}
 	}
@@ -312,6 +330,7 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 		if (c2 > 0) col = (col * cov * (1 - h) + hc / hw * h) / c2;
 		cov = c2;
 	}
+	if (giHere) cov = saturate(cov + Dither(floor(pos.xy)) / 255.0);
 	if (gPremultiply != 0) col *= cov;
 	return float4(col, cov);
 }
@@ -352,25 +371,67 @@ float4 GISeedPS(float4 pos : SV_Position) : SV_Target
 	return float4(c * k, sum * k);
 }
 
+// gpuGiOpen: a grid cell inside the grid that is not a wall.
+bool GiOpen(int2 c)
+{
+	return c.x >= 0 && c.y >= 0 && c.x < gGiRect.z && c.y < gGiRect.w && gGi.Load(int3(c, 0)).a >= 0;
+}
+
+// gpuGiStep: the brightest of the cell and its 16 neighbours (8 next to it, 8 a knight's move away), each dimmed by its
+// distance; a move only through open cells.
 float4 GIStepPS(float4 pos : SV_Position) : SV_Target
 {
 	const int2 p = int2(pos.xy);
 	const float4 c = gGi.Load(int3(p, 0));
 	if (c.a < 0) return c;
 	float4 best = c;
+	[unroll] for (int m = 0; m < 16; ++m)
+	{
+		const int2 d = m == 0 ? int2(1, 0) : m == 1 ? int2(-1, 0) : m == 2 ? int2(0, 1) : m == 3 ? int2(0, -1) :
+		               m == 4 ? int2(1, 1) : m == 5 ? int2(1, -1) : m == 6 ? int2(-1, 1) : m == 7 ? int2(-1, -1) :
+		               m == 8 ? int2(2, 1) : m == 9 ? int2(2, -1) : m == 10 ? int2(-2, 1) : m == 11 ? int2(-2, -1) :
+		               m == 12 ? int2(1, 2) : m == 13 ? int2(-1, 2) : m == 14 ? int2(1, -2) : int2(-1, -2);
+		const int2 n = p + d;
+		if (n.x < 0 || n.y < 0 || n.x >= gGiRect.z || n.y >= gGiRect.w) continue;
+		const float4 nb = gGi.Load(int3(n, 0));
+		if (nb.a <= 0) continue;
+		float k = gGiP.z;
+		if (m >= 8)
+		{
+			const int2 sg = int2(sign(d.x), sign(d.y));
+			const bool wide = abs(d.x) == 2;
+			if (wide ? (!GiOpen(int2(p.x + sg.x, p.y)) || !GiOpen(p + sg)) : (!GiOpen(int2(p.x, p.y + sg.y)) || !GiOpen(p + sg))) continue;
+			k = gGiQ.y;
+		}
+		else if (d.x != 0 && d.y != 0)
+		{
+			if (!GiOpen(int2(n.x, p.y)) && !GiOpen(int2(p.x, n.y))) continue;
+			k = gGiP.w;
+		}
+		if (nb.a * k > best.a) best = nb * k;
+	}
+	return best;
+}
+
+// gpuGiBlur: 3 x 3 tent-weighted average of the open cells around an open cell (walls left out).
+float4 GIBlurPS(float4 pos : SV_Position) : SV_Target
+{
+	const int2 p = int2(pos.xy);
+	const float4 c = gGi.Load(int3(p, 0));
+	if (c.a < 0) return c;
+	float4 acc = float4(0, 0, 0, 0);
+	float ws = 0;
 	[unroll] for (int dy = -1; dy <= 1; ++dy)
 		[unroll] for (int dx = -1; dx <= 1; ++dx)
 		{
-			if (dx == 0 && dy == 0) continue;
 			const int2 n = p + int2(dx, dy);
 			if (n.x < 0 || n.y < 0 || n.x >= gGiRect.z || n.y >= gGiRect.w) continue;
 			const float4 nb = gGi.Load(int3(n, 0));
-			if (nb.a <= 0) continue;
-			if (dx != 0 && dy != 0 && gGi.Load(int3(n.x, p.y, 0)).a < 0 && gGi.Load(int3(p.x, n.y, 0)).a < 0) continue;
-			const float k = (dx != 0 && dy != 0) ? gGiP.w : gGiP.z;
-			if (nb.a * k > best.a) best = nb * k;
+			if (nb.a < 0) continue;
+			const float wt = (2 - (dx != 0 ? 1 : 0)) * (2 - (dy != 0 ? 1 : 0));
+			acc += wt * nb; ws += wt;
 		}
-	return best;
+	return acc / ws;
 }
 
 // ---------------------------------------------------------------------------------------------------- ray pass

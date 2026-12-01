@@ -15,6 +15,7 @@
 #include "lumen_gpu_ray_ps.h"   // g_LumenRayPS
 #include "lumen_gpu_giseed_ps.h"   // g_LumenGISeedPS: global illumination, seeds
 #include "lumen_gpu_gistep_ps.h"   // g_LumenGIStepPS: global illumination, one spreading step
+#include "lumen_gpu_giblur_ps.h"   // g_LumenGIBlurPS: global illumination, smoothing
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -48,7 +49,7 @@ static_assert(sizeof(RayCB) == 16 + 4 * kGpuMaxLights, "matches cbuffer Rays");
 struct GiCB {
 	INT giX, giY, giW, giH;
 	float cell, strength, decay, decayDiag;
-	float depth, pad0, pad1, pad2;
+	float depth, decayKnight, pad1, pad2;
 };
 static_assert(sizeof(GiCB) == 48, "matches cbuffer GI");
 
@@ -86,7 +87,7 @@ public:
 	D3D11Renderer(ID3D11Device* d, ID3D11DeviceContext* c) : dev_(d), ctx_(c) { dev_->AddRef(); ctx_->AddRef(); }
 	~D3D11Renderer() override {
 		release(vs_); release(ps_); release(rayVs_); release(rayPs_); release(cbFrame_); release(cbLights_); release(cbRays_); release(rs_); release(dss_);
-		release(hitsRtv_); release(giSeedPs_); release(giStepPs_); release(cbGi_);
+		release(hitsRtv_); release(giSeedPs_); release(giStepPs_); release(giBlurPs_); release(cbGi_);
 		for (int i = 0; i < 2; ++i) { release(giRtv_[i]); release(giSrv_[i]); release(giTex_[i]); }
 		release(hitsTex_); release(hitsSrv_); release(maskTex_); release(maskSrv_);
 		release(tilesTex_); release(tilesSrv_); release(indexBuf_); release(indexSrv_); release(imagesTex_); release(imagesSrv_);
@@ -118,6 +119,7 @@ public:
 		bd.ByteWidth = sizeof(GiCB);
 		giOk_ = SUCCEEDED(dev_->CreatePixelShader(g_LumenGISeedPS, sizeof(g_LumenGISeedPS), nullptr, &giSeedPs_)) &&
 		        SUCCEEDED(dev_->CreatePixelShader(g_LumenGIStepPS, sizeof(g_LumenGIStepPS), nullptr, &giStepPs_)) &&
+		        SUCCEEDED(dev_->CreatePixelShader(g_LumenGIBlurPS, sizeof(g_LumenGIBlurPS), nullptr, &giBlurPs_)) &&
 		        SUCCEEDED(dev_->CreateBuffer(&bd, nullptr, &cbGi_));
 		D3D11_RASTERIZER_DESC rd = {};
 		rd.FillMode = D3D11_FILL_SOLID; rd.CullMode = D3D11_CULL_NONE; rd.DepthClipEnable = TRUE;
@@ -346,7 +348,7 @@ public:
 		giSteps_ = 0;
 		if (f.giStrength > 0 && f.giW > 0 && f.giH > 0 && giOk_ && ensureGi(f.giW, f.giH)) {
 			gc.giX = f.giX; gc.giY = f.giY; gc.giW = f.giW; gc.giH = f.giH;
-			gc.cell = f.giCell; gc.strength = f.giStrength; gc.decay = f.giDecay; gc.decayDiag = std::pow(f.giDecay, 1.41421356f); gc.depth = f.giDepth;
+			gc.cell = f.giCell; gc.strength = f.giStrength; gc.decay = f.giDecay; gc.decayDiag = std::pow(f.giDecay, 1.41421356f); gc.depth = f.giDepth; gc.decayKnight = std::pow(f.giDecay, 2.23606798f);
 			ctx_->UpdateSubresource(cbGi_, 0, nullptr, &gc, 0, 0);
 			passBytes_ += sizeof gc;
 			ID3D11ShaderResourceView* none6[6] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
@@ -365,6 +367,17 @@ public:
 			for (int s = 0; s < f.giSteps; ++s) {
 				ID3D11RenderTargetView* noRt = nullptr;
 				ctx_->OMSetRenderTargets(1, &noRt, nullptr);       // a texture is never read and written at once
+				ctx_->PSSetShaderResources(5, 1, &giSrv_[cur]);
+				ctx_->OMSetRenderTargets(1, &giRtv_[1 - cur], nullptr);
+				ctx_->Draw(3, 0);
+				ID3D11ShaderResourceView* noSrv = nullptr;
+				ctx_->PSSetShaderResources(5, 1, &noSrv);
+				cur = 1 - cur;
+			}
+			ctx_->PSSetShader(giBlurPs_, nullptr, 0);          // smoothing: the same back and forth
+			for (int s = 0; s < kGiBlurPasses; ++s) {
+				ID3D11RenderTargetView* noRt = nullptr;
+				ctx_->OMSetRenderTargets(1, &noRt, nullptr);
 				ctx_->PSSetShaderResources(5, 1, &giSrv_[cur]);
 				ctx_->OMSetRenderTargets(1, &giRtv_[1 - cur], nullptr);
 				ctx_->Draw(3, 0);
@@ -513,7 +526,7 @@ private:
 	ID3D11Texture2D* hitsTex_ = nullptr; ID3D11ShaderResourceView* hitsSrv_ = nullptr; ID3D11RenderTargetView* hitsRtv_ = nullptr; int hitsRows_ = 0;
 	ID3D11VertexShader* rayVs_ = nullptr; ID3D11PixelShader* rayPs_ = nullptr; ID3D11Buffer* cbRays_ = nullptr;
 	bool rayOk_ = false; std::vector<UINT> castRows_; long raysCast_ = 0;
-	ID3D11PixelShader* giSeedPs_ = nullptr; ID3D11PixelShader* giStepPs_ = nullptr; ID3D11Buffer* cbGi_ = nullptr;
+	ID3D11PixelShader* giSeedPs_ = nullptr; ID3D11PixelShader* giStepPs_ = nullptr; ID3D11PixelShader* giBlurPs_ = nullptr; ID3D11Buffer* cbGi_ = nullptr;
 	ID3D11Texture2D* giTex_[2] = { nullptr, nullptr }; ID3D11ShaderResourceView* giSrv_[2] = { nullptr, nullptr }; ID3D11RenderTargetView* giRtv_[2] = { nullptr, nullptr };
 	bool giOk_ = false; int giW_ = 0, giH_ = 0, giTexW_ = 0, giTexH_ = 0, giSteps_ = 0;
 	ID3D11Texture2D* maskTex_ = nullptr; ID3D11ShaderResourceView* maskSrv_ = nullptr; int maskW_ = 0, maskH_ = 0;

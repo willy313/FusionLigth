@@ -378,30 +378,65 @@ inline void gpuGiSeed(const GpuFrame& f, int x, int y, float o[4]) {
 	const float k = (std::min)(1.0f, sum) / sum;
 	o[0] = r * k; o[1] = g * k; o[2] = b * k; o[3] = sum * k;
 }
-// One spreading step: each open cell keeps the brightest of itself and its 8 neighbours (dimmed by one step; a diagonal
-// only between two cells that are not both walls), so light flows one cell per step around walls, never through them.
+// One spreading step: each open cell keeps the brightest of itself and its neighbours, each dimmed by its distance: the 8
+// next to it and the 8 a knight's move away (2 and 1 cells), so the light spreads in near circles, not octagons. A move
+// between two cells needs the cells it passes to be open (a diagonal: one of the two; a knight's move: both), so light
+// flows round walls, never through them.
 inline void gpuGiStep(const GpuFrame& f, const std::vector<float>& in, std::vector<float>& out) {
 	out = in;
-	const float dd = std::pow(f.giDecay, 1.41421356f);
+	const float dd = std::pow(f.giDecay, 1.41421356f), dk = std::pow(f.giDecay, 2.23606798f);
 	auto at = [&](int x, int y) { return &in[((size_t)y * f.giW + x) * 4]; };
+	auto open = [&](int x, int y) { return x >= 0 && y >= 0 && x < f.giW && y < f.giH && at(x, y)[3] >= 0; };
+	static const int mv[16][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 }, { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 },
+	                               { 2, 1 }, { 2, -1 }, { -2, 1 }, { -2, -1 }, { 1, 2 }, { -1, 2 }, { 1, -2 }, { -1, -2 } };
 	for (int y = 0; y < f.giH; ++y)
 		for (int x = 0; x < f.giW; ++x) {
 			const float* c = at(x, y);
 			if (c[3] < 0) continue;
 			float best[4] = { c[0], c[1], c[2], c[3] };
+			for (int m = 0; m < 16; ++m) {
+				const int dx = mv[m][0], dy = mv[m][1], nx = x + dx, ny = y + dy;
+				if (nx < 0 || ny < 0 || nx >= f.giW || ny >= f.giH) continue;
+				const float* nb = at(nx, ny);
+				if (nb[3] <= 0) continue;
+				float k = f.giDecay;
+				if (m >= 8) {                                // knight's move: through the two cells beside its path
+					const int sx = dx / (dx < 0 ? -dx : dx), sy = dy / (dy < 0 ? -dy : dy);
+					const bool wide = dx == 2 || dx == -2;
+					if (wide ? (!open(x + sx, y) || !open(x + sx, y + sy)) : (!open(x, y + sy) || !open(x + sx, y + sy))) continue;
+					k = dk;
+				} else if (dx && dy) {
+					if (!open(nx, y) && !open(x, ny)) continue;   // no slipping between diagonal walls
+					k = dd;
+				}
+				if (nb[3] * k > best[3]) { best[0] = nb[0] * k; best[1] = nb[1] * k; best[2] = nb[2] * k; best[3] = nb[3] * k; }
+			}
+			float* o = &out[((size_t)y * f.giW + x) * 4];
+			o[0] = best[0]; o[1] = best[1]; o[2] = best[2]; o[3] = best[3];
+		}
+}
+// Smoothing after the steps: each open cell becomes the 3 x 3 tent-weighted average of the open cells around it (walls
+// left out), which takes the creases out where light from different parts of a wall meets. kGiBlurPasses passes.
+constexpr int kGiBlurPasses = 3;
+inline void gpuGiBlur(const GpuFrame& f, const std::vector<float>& in, std::vector<float>& out) {
+	out = in;
+	auto at = [&](int x, int y) { return &in[((size_t)y * f.giW + x) * 4]; };
+	for (int y = 0; y < f.giH; ++y)
+		for (int x = 0; x < f.giW; ++x) {
+			if (at(x, y)[3] < 0) continue;
+			float acc[4] = { 0, 0, 0, 0 }, ws = 0;
 			for (int dy = -1; dy <= 1; ++dy)
 				for (int dx = -1; dx <= 1; ++dx) {
-					if (!dx && !dy) continue;
 					const int nx = x + dx, ny = y + dy;
 					if (nx < 0 || ny < 0 || nx >= f.giW || ny >= f.giH) continue;
 					const float* nb = at(nx, ny);
-					if (nb[3] <= 0) continue;
-					if (dx && dy && at(nx, y)[3] < 0 && at(x, ny)[3] < 0) continue;   // no slipping between diagonal walls
-					const float k = (dx && dy) ? dd : f.giDecay;
-					if (nb[3] * k > best[3]) { best[0] = nb[0] * k; best[1] = nb[1] * k; best[2] = nb[2] * k; best[3] = nb[3] * k; }
+					if (nb[3] < 0) continue;
+					const float w = (float)((2 - (dx ? 1 : 0)) * (2 - (dy ? 1 : 0)));
+					for (int m = 0; m < 4; ++m) acc[m] += w * nb[m];
+					ws += w;
 				}
 			float* o = &out[((size_t)y * f.giW + x) * 4];
-			o[0] = best[0]; o[1] = best[1]; o[2] = best[2]; o[3] = best[3];
+			for (int m = 0; m < 4; ++m) o[m] = acc[m] / ws;
 		}
 }
 // The whole grid: seeds, then giSteps steps. Empty when global illumination is off.
@@ -412,6 +447,7 @@ inline void gpuReferenceGi(const GpuFrame& f, std::vector<float>& gi) {
 	for (int y = 0; y < f.giH; ++y) for (int x = 0; x < f.giW; ++x) gpuGiSeed(f, x, y, &gi[((size_t)y * f.giW + x) * 4]);
 	std::vector<float> next;
 	for (int s = 0; s < f.giSteps; ++s) { gpuGiStep(f, gi, next); gi.swap(next); }
+	for (int s = 0; s < kGiBlurPasses; ++s) { gpuGiBlur(f, gi, next); gi.swap(next); }
 }
 // Brightness the spreading leaves at the reach (giDecay ^ giSteps). Sampling maps it to 0, so the bounced light fades out
 // smoothly instead of stopping at an edge where the steps run out.
@@ -421,26 +457,41 @@ inline bool gpuInAnyWall(const GpuFrame& f, float wx, float wy) {
 }
 // Bilinear sample of the grid at frame pixel (wx, wy). Wall cells are left out and the weights of the open ones scaled up
 // (with big cells, counting them as dark drew a dark rim up to a cell wide round every wall); kGiFloor and below become 0.
+// Cubic B-spline weights of the 4 cells around a position t (0..1) past the second: smooth, so the fade has no kinks at
+// cell edges (linear blending showed them as bands with big cells).
+inline void gpuGiWeights(float t, float w[4]) {
+	const float t2 = t * t, t3 = t2 * t;
+	w[0] = (1 - t) * (1 - t) * (1 - t) / 6; w[1] = (3 * t3 - 6 * t2 + 4) / 6; w[2] = (-3 * t3 + 3 * t2 + 3 * t + 1) / 6; w[3] = t3 / 6;
+}
 inline void gpuGiSample(const GpuFrame& f, const std::vector<float>& gi, float wx, float wy, float o[4]) {
 	const float u = wx / f.giCell - f.giX - 0.5f, v = wy / f.giCell - f.giY - 0.5f;
 	const int x0 = (int)std::floor(u), y0 = (int)std::floor(v);
-	const float ax = u - x0, ay = v - y0;
+	float wxs[4], wys[4];
+	gpuGiWeights(u - x0, wxs); gpuGiWeights(v - y0, wys);
 	o[0] = o[1] = o[2] = o[3] = 0;
 	float tw = 0;
-	for (int k = 0; k < 4; ++k) {
-		const int x = x0 + (k & 1), y = y0 + (k >> 1);
-		const float w = ((k & 1) ? ax : 1 - ax) * ((k >> 1) ? ay : 1 - ay);
-		if (x < 0 || y < 0 || x >= f.giW || y >= f.giH) continue;
-		const float* c = &gi[((size_t)y * f.giW + x) * 4];
-		if (c[3] < 0) continue;                       // a wall cell
-		tw += w;
-		for (int m = 0; m < 4; ++m) o[m] += w * c[m];
-	}
+	for (int j = 0; j < 4; ++j)
+		for (int i = 0; i < 4; ++i) {
+			const int x = x0 - 1 + i, y = y0 - 1 + j;
+			if (x < 0 || y < 0 || x >= f.giW || y >= f.giH) continue;
+			const float* c = &gi[((size_t)y * f.giW + x) * 4];
+			if (c[3] < 0) continue;                   // a wall cell
+			const float w = wxs[i] * wys[j];
+			tw += w;
+			for (int m = 0; m < 4; ++m) o[m] += w * c[m];
+		}
 	if (tw <= 0.0001f) { o[0] = o[1] = o[2] = o[3] = 0; return; }
 	for (int m = 0; m < 4; ++m) o[m] /= tw;
 	if (o[3] <= kGiFloor) { o[0] = o[1] = o[2] = o[3] = 0; return; }
 	const float k = (o[3] - kGiFloor) / (1 - kGiFloor) / o[3];
 	for (int m = 0; m < 4; ++m) o[m] *= k;
+}
+// A per-pixel offset of -0.5..0.5 (interleaved gradient noise): added to the coverage where bounced light is, so its
+// long dark gradients do not show the 8-bit steps of the output.
+inline float gpuDither(int i, int j) {
+	const float t = 0.06711056f * i + 0.00583715f * j;
+	const float a = 52.9829189f * (t - std::floor(t));
+	return a - std::floor(a) - 0.5f;
 }
 
 // The pixel shader, in C++: lightmap pixel (i, j) as ARGB (alpha = coverage). Mirrors Engine::computeLight and the colour
@@ -464,6 +515,7 @@ inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const Gp
 		}
 		if (L.haze > 0) { const float hv = L.haze * v; hw += hv; hzr += hv * r; hzg += hv * g; hzb += hv * b; }   // haze: lit parts only
 	}
+	bool giHere = false;
 	if (gi && !gi->empty() && f.giStrength > 0) {   // bounced light: added like one more light, in its colour
 		float s4[4] = { 0, 0, 0, 0 };
 		if (!gpuInAnyWall(f, wx, wy)) gpuGiSample(f, *gi, wx, wy, s4);
@@ -480,7 +532,7 @@ inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const Gp
 		}
 		if (s4[3] > 0) {
 			const float v = (std::min)(1.0f, f.giStrength * s4[3]), r = s4[0] / s4[3], g = s4[1] / s4[3], b = s4[2] / s4[3];
-			lit += v;
+			lit += v; giHere = true;
 			if (f.tint && (r < 1 || g < 1 || b < 1)) { const float w = 1 - (std::min)(r, (std::min)(g, b)), vw = v * w; tw += vw; tr += vw * r; tg += vw * g; tb += vw * b; }
 		}
 	}
@@ -500,6 +552,7 @@ inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const Gp
 		}
 		cov = c2;
 	}
+	if (giHere) cov = (std::min)(1.0f, (std::max)(0.0f, cov + gpuDither(i, j) / 255.0f));
 	if (f.premultiply) { cr *= cov; cg *= cov; cb *= cov; }
 	auto q = [](float x) { return (std::uint32_t)(std::min)(255.0f, (std::max)(0.0f, x * 255.0f + 0.5f)); };
 	return (q(cov) << 24) | (q(cr) << 16) | (q(cg) << 8) | q(cb);

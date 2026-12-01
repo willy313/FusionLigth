@@ -23,6 +23,15 @@ if mask_type:
 need("Texture2D<uint> gMaskTex" in hlsl, "shader obstacle map declaration")
 need("DXGI_FORMAT_R32_FLOAT" in d3d and "Texture2D<float> gHits" in hlsl, "ray texture format (R32_FLOAT)")
 need(re.search(r"c\.rays = \(float\)\(\(L\.hits \|\| f\.raysOnGpu\)", d3d), "lights must keep their ray count when the card casts the rays")
+asm = rd("ci/assemble.py")
+need("int4 gGiRect;" in hlsl and "float4 gGiP;" in hlsl and "float4 gGiQ;" in hlsl and "static_assert(sizeof(GiCB) == 48" in d3d and "gc.depth = f.giDepth" in d3d,
+     "global illumination constants: int4 rect + 2 float4 on both sides")
+need('"GISeedPS"' in asm and '"GIStepPS"' in asm and '"GIBlurPS"' in asm and "g_LumenGISeedPS" in d3d and "g_LumenGIStepPS" in d3d and "g_LumenGIBlurPS" in d3d,
+     "global illumination shaders compiled and used")
+need("Texture2D<float4> gGi : register(t5);" in hlsl and "PSSetShaderResources(0, 6, srvs)" in d3d, "global illumination grid bound at t5")
+need("constexpr float kGiFloor = 0.05f;" in hpp and "static const float GI_FLOOR = 0.05;" in hlsl, "global illumination fade-out floor: same on both sides")
+need("constexpr int kGiBlurPasses = 3;" in hpp and "kGiBlurPasses" in d3d and "decayKnight" in d3d, "smoothing passes and knight moves: the renderer runs what the reference does")
+need("soft shadow" in hlsl and "(L.c.x >> 24)" in hlsl and "<< 24)" in d3d, "soft shadow size packed above the colour")
 tile = re.search(r"constexpr int kGpuTile = (\d+);", hpp)
 need(tile and ("static const uint TILE = %s;" % tile.group(1)) in hlsl, "shader TILE must equal kGpuTile")
 maxl = re.search(r"constexpr int kGpuMaxLights = (\d+);", hpp)
