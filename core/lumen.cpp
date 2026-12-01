@@ -353,6 +353,10 @@ void Engine::gpuFrame(GpuFrame& f) {
 		if (!g.hits && !gpuRays_) g.rays = 0;
 		f.lights.push_back(g);
 	}
+	// Bounced light goes as deep into walls as the lights do ("depth into walls"); with lights of different depths, the
+	// largest (it is one light made of all of them).
+	f.giDepth = 0;
+	if (f.giStrength > 0) for (const GpuLight& g : f.lights) f.giDepth = std::max(f.giDepth, g.edge);
 	// Obstacle mask over the cells the output covers: bit k = layer k (layers above 14 share bit 14), bit 15 = backdrops. Built
 	// with a margin of 64 cells, so scrolling rebuilds and uploads it only every 64 cells, and only when some light casts
 	// rays (the shader reads it for nothing else).

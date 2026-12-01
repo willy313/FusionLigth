@@ -153,6 +153,7 @@ struct GpuFrame {
 	int giX = 0, giY = 0, giW = 0, giH = 0;   // the grid: first cell (in giCell units from the frame's corner) and size
 	int giSteps = 0;                     // spreading steps, one cell each
 	float giDecay = 1;                   // brightness kept per step (diagonal steps: giDecay ^ sqrt 2)
+	float giDepth = 0;                   // how deep bounced light reaches into walls: the lights' depth into walls (the largest)
 	// obstacle mask: 16 bits per grid cell, bit k = Lumen layer k (layers above 14 share bit 14), bit 15 = backdrops
 	int maskX = 0, maskY = 0, maskW = 0, maskH = 0;   // in cells
 	// Fills w x h cells from (x, y), relative to maskX / maskY, into out (row-major, w per row). Set by the engine, valid
@@ -415,8 +416,6 @@ inline void gpuReferenceGi(const GpuFrame& f, std::vector<float>& gi) {
 // Brightness the spreading leaves at the reach (giDecay ^ giSteps). Sampling maps it to 0, so the bounced light fades out
 // smoothly instead of stopping at an edge where the steps run out.
 constexpr float kGiFloor = 0.05f;
-// Bounced light reaches this many pixels into walls (their side facing it), like the default depth into walls.
-constexpr float kGiWallDepth = 16.0f;
 inline bool gpuInAnyWall(const GpuFrame& f, float wx, float wy) {
 	return f.maskAt((int)std::floor(wx / f.cell) - f.maskX, (int)std::floor(wy / f.cell) - f.maskY) != 0;
 }
@@ -469,10 +468,11 @@ inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const Gp
 		float s4[4] = { 0, 0, 0, 0 };
 		if (!gpuInAnyWall(f, wx, wy)) gpuGiSample(f, *gi, wx, wy, s4);
 		else {
-			// inside a wall: only within kGiWallDepth of open space, with the bounced light found there
+			// inside a wall: only within the depth into walls of open space, with the bounced light found there
 			static const float dir[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
 			for (const auto& d : dir) {
-				const float px = wx + d[0] * kGiWallDepth, py = wy + d[1] * kGiWallDepth;
+				if (f.giDepth <= 0) break;
+				const float px = wx + d[0] * f.giDepth, py = wy + d[1] * f.giDepth;
 				if (gpuInAnyWall(f, px, py)) continue;
 				float t4[4]; gpuGiSample(f, *gi, px, py, t4);
 				if (t4[3] > s4[3]) { s4[0] = t4[0]; s4[1] = t4[1]; s4[2] = t4[2]; s4[3] = t4[3]; }

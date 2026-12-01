@@ -858,17 +858,22 @@ static void test_global_illumination() {
 		g = { 0.1f, 0.1f, 0.1f, 0.1f }; gpuGiSample(f, g, 4, 4, o); CHECK(o[3] > 0.04f && o[3] < 0.06f && std::fabs(o[0] - o[3]) < 1e-6f);
 		g = { 1, 1, 1, 1 }; gpuGiSample(f, g, 4, 4, o); CHECK(std::fabs(o[3] - 1) < 1e-6f);
 	}
-	{   // inside a thick wall the bounced light reaches kGiWallDepth from its open side, not deeper
+	{   // inside a thick wall the bounced light reaches the lights' depth into walls from its open side, not deeper
 		Engine t(400, 400, S(2)), t0(400, 400, S(2));
 		for (Engine* e : { &t, &t0 }) {
 			e->addObstacle(0, { 250, 100, 350, 300 });
 			e->addObstacle(0, { 100, 330, 350, 340 });          // a floor below: lit, it bounces light at the block's lower part
-			Light L = mk(1, 150, 200, 320); L.edge = 0; e->setLight(L); e->setGpuMode(true);
+			Light L = mk(1, 150, 200, 320); L.edge = 16; e->setLight(L); e->setGpuMode(true);
 		}
 		t.setGlobalIllumination(1, 200); t.render(V); t0.render(V);
 		GpuFrame f, g0; t.gpuFrame(f); t0.gpuFrame(g0); std::vector<float> gi, none; gpuReferenceGi(f, gi);
 		CHECK(cov(f, gi, 300, 200) == cov(g0, none, 300, 200));   // 50 px deep: nothing
 		CHECK(cov(f, gi, 300, 290) < cov(g0, none, 300, 290));    // 10 px above the open space under it: lit
+		CHECK(f.giDepth == 16);
+		t.setEdge(1, 4); t0.setEdge(1, 4); t.render(V); t0.render(V);   // a shallower depth into walls: bounced light follows it
+		GpuFrame f2, g2; t.gpuFrame(f2); t0.gpuFrame(g2); gpuReferenceGi(f2, gi);
+		CHECK(f2.giDepth == 4 && cov(f2, gi, 300, 290) == cov(g2, none, 300, 290));   // 10 px is deeper than 4
+		CHECK(cov(f2, gi, 300, 302) < cov(g2, none, 300, 302));   // 2 px inside the wall (cells of 8 px end at 304): lit
 	}
 	// walls stop the spreading even where they are thinner than a grid cell
 	{

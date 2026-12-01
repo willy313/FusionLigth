@@ -48,8 +48,9 @@ static_assert(sizeof(RayCB) == 16 + 4 * kGpuMaxLights, "matches cbuffer Rays");
 struct GiCB {
 	INT giX, giY, giW, giH;
 	float cell, strength, decay, decayDiag;
+	float depth, pad0, pad1, pad2;
 };
-static_assert(sizeof(GiCB) == 32, "matches cbuffer GI");
+static_assert(sizeof(GiCB) == 48, "matches cbuffer GI");
 
 // The pipeline state this renderer changes, saved before drawing and put back afterwards.
 struct SavedState {
@@ -345,7 +346,7 @@ public:
 		giSteps_ = 0;
 		if (f.giStrength > 0 && f.giW > 0 && f.giH > 0 && giOk_ && ensureGi(f.giW, f.giH)) {
 			gc.giX = f.giX; gc.giY = f.giY; gc.giW = f.giW; gc.giH = f.giH;
-			gc.cell = f.giCell; gc.strength = f.giStrength; gc.decay = f.giDecay; gc.decayDiag = std::pow(f.giDecay, 1.41421356f);
+			gc.cell = f.giCell; gc.strength = f.giStrength; gc.decay = f.giDecay; gc.decayDiag = std::pow(f.giDecay, 1.41421356f); gc.depth = f.giDepth;
 			ctx_->UpdateSubresource(cbGi_, 0, nullptr, &gc, 0, 0);
 			passBytes_ += sizeof gc;
 			ID3D11ShaderResourceView* none6[6] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };

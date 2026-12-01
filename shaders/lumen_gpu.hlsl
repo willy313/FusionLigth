@@ -36,7 +36,6 @@ Texture2D<uint2> gTiles : register(t2);   // per 32 x 32 pixel tile: first entry
 Buffer<uint> gIndex : register(t3);       // light numbers (16-bit), tile after tile
 Texture2DArray<float4> gImages : register(t4);   // light images, 128 x 128, one slice per image (masks and projections) (see gpuBuildTiles in core/lumen_gpu.hpp)
 static const float GI_FLOOR = 0.05;           // kGiFloor in core/lumen_gpu.hpp
-static const float GI_WALL_DEPTH = 16.0;      // kGiWallDepth in core/lumen_gpu.hpp
 Texture2D<float4> gGi : register(t5);     // global illumination grid (PSMain: the result; GIStepPS: the previous step)
 static const uint TILE = 32;              // kGpuTile in core/lumen_gpu.hpp
 
@@ -48,6 +47,7 @@ cbuffer GI : register(b3)
 {
 	int4 gGiRect;   // first cell x, y (in cells of gGiP.x pixels from the frame's corner), width, height
 	float4 gGiP;    // cell size in pixels, strength (0 = off), brightness kept per step, per diagonal step
+	float4 gGiQ;    // x: depth into walls of the bounced light (pixels)
 };
 
 // Ray pass: which rows of the ray texture to recast (one instance per row) and the texture's size.
@@ -277,11 +277,12 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 		if (!InAnyWall(w)) g = GiSample(w);
 		else
 		{
-			// inside a wall: only within GI_WALL_DEPTH of open space, with the bounced light found there
+			// inside a wall: only within the depth into walls of open space, with the bounced light found there
 			[unroll] for (int k = 0; k < 4; ++k)
 			{
+				if (gGiQ.x <= 0) break;
 				const float2 d = k == 0 ? float2(1, 0) : k == 1 ? float2(-1, 0) : k == 2 ? float2(0, 1) : float2(0, -1);
-				const float2 p = w + d * GI_WALL_DEPTH;
+				const float2 p = w + d * gGiQ.x;
 				if (InAnyWall(p)) continue;
 				const float4 t = GiSample(p);
 				if (t.a > g.a) g = t;
