@@ -639,6 +639,23 @@ int main() {
 		g_mockDirect = false;
 		setenv("TMPDIR", dir1.c_str(), 1);
 	}
+	// ---- global illumination: backdrops are read out to the light's radius plus the bounced light's reach
+	{
+		const std::string dirG2 = makeDir("lumen_gi"); setenv("TMPDIR", dirG2.c_str(), 1);
+		Frame fr; fr.hdr.Flags = LEF_TOTALCOLMASK; RunHeader r; r.rhFrame = &fr; r.rh4.rh4ColMaskTestRect = &mockColMask; EDITDATA e; RunObject so;
+		const auto savedBd = g_backdrops; const int sl = g_maskL, st = g_maskT, sr = g_maskR, sb = g_maskB; const bool sf = g_colMaskFree;
+		g_backdrops = { { 700, 200, 740, 240, 0, 0 } }; g_maskL = 0; g_maskT = 0; g_maskR = 2000; g_maskB = 1500; g_colMaskFree = false;
+		Extension x(&r, &so, &e);
+		const int Bd = lumen::kBackdropLayer;
+		x.CreateLight(1, 200, 220, 100, 100, 0);
+		for (int i = 0; i < 60; ++i) x.LumenHandle();
+		CHECK(!x.lx->engine.grid().solid(Bd, 710 / CELL, 220 / CELL));     // beyond the light's radius: not read
+		x.SetGlobalIllumination(40, 600);
+		for (int i = 0; i < 400 && !x.lx->engine.grid().solid(Bd, 710 / CELL, 220 / CELL); ++i) x.LumenHandle();
+		CHECK(x.lx->engine.grid().solid(Bd, 710 / CELL, 220 / CELL));      // within radius + reach: read
+		g_backdrops = savedBd; g_maskL = sl; g_maskT = st; g_maskR = sr; g_maskB = sb; g_colMaskFree = sf;
+		setenv("TMPDIR", dir1.c_str(), 1);
+	}
 	// ---- files: by default Lumen writes nothing; the hidden debug actions still turn the old files on
 	{
 		lumenTestFiles(false);

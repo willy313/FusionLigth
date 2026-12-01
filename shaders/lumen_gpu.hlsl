@@ -36,6 +36,7 @@ Texture2D<uint2> gTiles : register(t2);   // per 32 x 32 pixel tile: first entry
 Buffer<uint> gIndex : register(t3);       // light numbers (16-bit), tile after tile
 Texture2DArray<float4> gImages : register(t4);   // light images, 128 x 128, one slice per image (masks and projections) (see gpuBuildTiles in core/lumen_gpu.hpp)
 static const float GI_FLOOR = 0.05;           // kGiFloor in core/lumen_gpu.hpp
+static const float GI_WALL_DEPTH = 16.0;      // kGiWallDepth in core/lumen_gpu.hpp
 Texture2D<float4> gGi : register(t5);     // global illumination grid (PSMain: the result; GIStepPS: the previous step)
 static const uint TILE = 32;              // kGpuTile in core/lumen_gpu.hpp
 
@@ -219,6 +220,13 @@ float LightValue(LightData L, float2 w, out float3 rgb)
 
 // gpuGiSample: bilinear sample of the global illumination grid at frame pixel w; wall cells left out, the open ones'
 // weights scaled up.
+// gpuInAnyWall: frame pixel w is inside a wall of any layer.
+bool InAnyWall(float2 w)
+{
+	const int2 c = int2(floor(w / gCell)) - gMask.xy;
+	return c.x >= 0 && c.y >= 0 && c.x < gMask.z && c.y < gMask.w && gMaskTex.Load(int3(c, 0)) != 0;
+}
+
 float4 GiSample(float2 w)
 {
 	const float u = w.x / gGiP.x - gGiRect.x - 0.5, v = w.y / gGiP.x - gGiRect.y - 0.5;
@@ -265,7 +273,20 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 	if (gGiP.y > 0)
 	{
 		// bounced light (global illumination): added like one more light, in its colour
-		const float4 g = GiSample(w);
+		float4 g = float4(0, 0, 0, 0);
+		if (!InAnyWall(w)) g = GiSample(w);
+		else
+		{
+			// inside a wall: only within GI_WALL_DEPTH of open space, with the bounced light found there
+			[unroll] for (int k = 0; k < 4; ++k)
+			{
+				const float2 d = k == 0 ? float2(1, 0) : k == 1 ? float2(-1, 0) : k == 2 ? float2(0, 1) : float2(0, -1);
+				const float2 p = w + d * GI_WALL_DEPTH;
+				if (InAnyWall(p)) continue;
+				const float4 t = GiSample(p);
+				if (t.a > g.a) g = t;
+			}
+		}
 		if (g.a > 0)
 		{
 			const float v = min(1.0, gGiP.y * g.a);

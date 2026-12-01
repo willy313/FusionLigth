@@ -1065,9 +1065,12 @@ static void updateExtCasters(Extension& e, LumenState& S) {
 	const int C = S.engine.grid().cell();
 	std::vector<std::pair<int, int>> oldCells, newCells;
 	// Light reach (frame pixels), for the re-check: walls no light reaches cast no shadow anyone sees.
+	// With global illumination on, bounced light travels its reach beyond the light: walls there matter too.
+	const float gr = S.engine.giStrength() > 0 ? S.engine.giReach() : 0.0f;
 	std::vector<lumen::IRect> reach;
 	S.engine.forEachEnabledLight([&](const lumen::Light& L) {
-		reach.push_back(lumen::IRect{ (int)std::floor(L.x - L.radius), (int)std::floor(L.y - L.radius), (int)std::ceil(L.x + L.radius), (int)std::ceil(L.y + L.radius) });
+		const float R = L.radius + gr;
+		reach.push_back(lumen::IRect{ (int)std::floor(L.x - R), (int)std::floor(L.y - R), (int)std::ceil(L.x + R), (int)std::ceil(L.y + R) });
 	});
 	std::vector<std::uint8_t> nearTile;
 	std::vector<int> nearList;
@@ -1406,10 +1409,14 @@ static void scanBackdrops(Extension& e, LumenState& S, const lumen::View& v) {
 	// that appears later gets its area scanned then (its shadows fill in over the next frames, as at the start).
 	const lumen::IRect base = total ? lumen::IRect{ 0, 0, S.frameW, S.frameH } : win;
 	const int tile = S.engine.grid().cell() * 16;
+	// With global illumination on, bounced light travels its reach beyond the light: backdrops there are read too (else
+	// they count as open space and the bounced light lights them up). Off: only the lights' own reach, as before.
+	const float gr = S.engine.giStrength() > 0 ? S.engine.giReach() : 0.0f;
 	std::vector<lumen::IRect> reach;
 	S.engine.forEachEnabledLight([&](const lumen::Light& L) {
-		const int l = (int)std::floor((L.x - L.radius) / tile) * tile, t = (int)std::floor((L.y - L.radius) / tile) * tile;
-		const int r = (int)std::ceil((L.x + L.radius) / tile) * tile, b = (int)std::ceil((L.y + L.radius) / tile) * tile;
+		const float R = L.radius + gr;
+		const int l = (int)std::floor((L.x - R) / tile) * tile, t = (int)std::floor((L.y - R) / tile) * tile;
+		const int r = (int)std::ceil((L.x + R) / tile) * tile, b = (int)std::ceil((L.y + R) / tile) * tile;
 		const lumen::IRect box{ (std::max)(base.l, l), (std::max)(base.t, t), (std::min)(base.r, r), (std::min)(base.b, b) };
 		if (!box.empty()) { S.scanner.request(box); reach.push_back(box); }
 	});

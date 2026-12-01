@@ -415,6 +415,11 @@ inline void gpuReferenceGi(const GpuFrame& f, std::vector<float>& gi) {
 // Brightness the spreading leaves at the reach (giDecay ^ giSteps). Sampling maps it to 0, so the bounced light fades out
 // smoothly instead of stopping at an edge where the steps run out.
 constexpr float kGiFloor = 0.05f;
+// Bounced light reaches this many pixels into walls (their side facing it), like the default depth into walls.
+constexpr float kGiWallDepth = 16.0f;
+inline bool gpuInAnyWall(const GpuFrame& f, float wx, float wy) {
+	return f.maskAt((int)std::floor(wx / f.cell) - f.maskX, (int)std::floor(wy / f.cell) - f.maskY) != 0;
+}
 // Bilinear sample of the grid at frame pixel (wx, wy). Wall cells are left out and the weights of the open ones scaled up
 // (with big cells, counting them as dark drew a dark rim up to a cell wide round every wall); kGiFloor and below become 0.
 inline void gpuGiSample(const GpuFrame& f, const std::vector<float>& gi, float wx, float wy, float o[4]) {
@@ -461,8 +466,18 @@ inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const Gp
 		if (L.haze > 0) { const float hv = L.haze * v; hw += hv; hzr += hv * r; hzg += hv * g; hzb += hv * b; }   // haze: lit parts only
 	}
 	if (gi && !gi->empty() && f.giStrength > 0) {   // bounced light: added like one more light, in its colour
-		float s4[4];
-		gpuGiSample(f, *gi, wx, wy, s4);
+		float s4[4] = { 0, 0, 0, 0 };
+		if (!gpuInAnyWall(f, wx, wy)) gpuGiSample(f, *gi, wx, wy, s4);
+		else {
+			// inside a wall: only within kGiWallDepth of open space, with the bounced light found there
+			static const float dir[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+			for (const auto& d : dir) {
+				const float px = wx + d[0] * kGiWallDepth, py = wy + d[1] * kGiWallDepth;
+				if (gpuInAnyWall(f, px, py)) continue;
+				float t4[4]; gpuGiSample(f, *gi, px, py, t4);
+				if (t4[3] > s4[3]) { s4[0] = t4[0]; s4[1] = t4[1]; s4[2] = t4[2]; s4[3] = t4[3]; }
+			}
+		}
 		if (s4[3] > 0) {
 			const float v = (std::min)(1.0f, f.giStrength * s4[3]), r = s4[0] / s4[3], g = s4[1] / s4[3], b = s4[2] / s4[3];
 			lit += v;

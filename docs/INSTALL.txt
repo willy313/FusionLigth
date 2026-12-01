@@ -229,7 +229,10 @@ round corners and through doorways, and a closed room stays dark. The bounced li
 How: on a coarse grid (cells of 4 lightmap pixels, at least 8 px, and at least reach / 48 so a long reach has bigger
 cells) over the window plus the reach, the open cells next to walls take the light that reaches them; that light then
 spreads one cell per step (reach / cell steps, at most 48) and fades out smoothly to nothing at the reach. All on the graphics card each frame; walls thinner than a cell still stop it. Lights
-outside the window do not add bounced light. Expressions: GlobalIllumination(, GlobalIlluminationReach(.
+outside the window do not add bounced light. Inside walls, bounced light reaches 16 px from their open side (like the
+default depth into walls). With global illumination on, backdrops are read out to each light's radius plus the reach
+(else walls beyond the light would count as open space and light up); off, only to the light's radius, as before.
+Global illumination off costs nothing: no extra passes, no extra wall reading. Expressions: GlobalIllumination(, GlobalIlluminationReach(.
 DebugInfo$( shows "global illumination WxH grid, N steps" in the gpu part.
 
 Light images (mask and projection)
