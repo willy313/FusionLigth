@@ -112,14 +112,14 @@ In the order of the action menu.
 ##### Lights > Update light > Set light effect
 - **Soft shadow**: Set soft shadow of light <Light ID> to <Soft shadow: the light's size in pixels>
   - Integer: Light ID
-  - Float: Soft shadow: the light's size in pixels (0 = hard shadows, up to 255). Shadows are sharp where they touch their wall and softer further away. Direct3D 11 only
+  - Float: Soft shadow: the light's size in pixels (0 = hard, up to 255); softer further from the wall. Direct3D 11 only
 - **Haze**: Set haze of light <Light ID> to <Haze>
   - Integer: Light ID
   - Float: Haze (0 to 100): a veil of the light's colour over what it lights, like light in dusty or foggy air; shadows stay clear. Direct3D 11 only
 - *Walls and shadows*
-- **Set light depth into walls**: Set depth into walls of light <Light ID> to <Depth into walls: how many pixels deep the light reaches into the walls that block it, so their side facing the light looks lit>
+- **Set light depth into walls**: Set depth into walls of light <Light ID> to <Depth into walls in pixels: how deep the light reaches into walls, lighting their side facing it>
   - Integer: Light ID
-  - Float: Depth into walls: how many pixels deep the light reaches into the walls that block it, so their side facing the light looks lit (0 = the shadow starts at the wall's edge)
+  - Float: Depth into walls in pixels: how deep the light reaches into walls, lighting their side facing it (0 = none)
 - *Light state*
 - **Set light Lumen layer**: Set Lumen layer of light <Light ID> to <Lumen layer>
   - Integer: Light ID
@@ -181,9 +181,9 @@ In the order of the action menu.
 
 ### Effects
 - *Global effects*
-- **Set global illumination**: Set global illumination to <Global illumination>, reach <Reach in pixels: how far the bounced light travels from the wall>
-  - Float: Global illumination (0 to 100; 0 = off): light that hits walls lights the space around them, so lit rooms fill with soft light and light comes round corners. Direct3D 11 only
-  - Float: Reach in pixels: how far the bounced light travels from the wall (16 to 1024; 160 = default)
+- **Set global illumination**: Set global illumination to <Global illumination in %> %, reach <Reach in pixels: how far the bounced light travels> px
+  - Float: Global illumination in % (0 = off): lit walls light the space around them, round corners too. Direct3D 11 only
+  - Float: Reach in pixels: how far the bounced light travels (16 to 2048, 160 = default)
 
 ### Performance
 - **Set lightmap pixel size**: Set lightmap pixel size to <Lightmap pixel size: screen pixels per lighting pixel>
@@ -198,8 +198,8 @@ In the order of the action menu.
   - Integer: Most frames the lighting may skip after an expensive update (0 = never, 3 = default; higher = smoother frame rate, moving lights trail more)
 - **Set maximum lightmap updates per second**: Set maximum lightmap updates per second to <Most lightmap updates per second>
   - Integer: Most lightmap updates per second (0 = no limit). Only for Direct3D 8/9 and Standard display modes; no effect in Direct3D 11
-- **Create crash report**: Create crash report at <File path of the report>
-  - Text: File path of the report (e.g. Appdir$ + "lumen-crash.txt"). Nothing is written unless the game crashes; then the report and a minidump (.dmp, same name) are written there
+- **Create crash report**: Create crash report at <Report file path>
+  - Text: Report file path (e.g. Appdir$ + "lumen-crash.txt"). Written only at a crash, with a .dmp of the same name
 - **Create log file**: Create log file at <File path of the log>
   - Text: File path of the log (e.g. Appdir$ + "lumen-log.txt"). Written once, now: Lumen's state, recent steps and warnings
 

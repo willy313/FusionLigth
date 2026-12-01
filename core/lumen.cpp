@@ -253,7 +253,7 @@ bool Engine::setRotation(int id, float degrees) {
 bool Engine::setMask(int id, std::shared_ptr<const LightImage> image) { LUMEN_EDIT(id, n.mask = std::move(image)) }
 bool Engine::setProjection(int id, std::shared_ptr<const LightImage> image) { LUMEN_EDIT(id, n.proj = std::move(image)) }
 void Engine::setGlobalIllumination(float strength, float reach) {
-	const float st = std::max(0.0f, std::min(1.0f, strength)), re = std::max(16.0f, std::min(1024.0f, reach));
+	const float st = std::max(0.0f, std::min(1.0f, strength)), re = std::max(16.0f, std::min(2048.0f, reach));
 	if (st != giStrength_ || re != giReach_) { giStrength_ = st; giReach_ = re; dirty_ = true; }
 }
 bool Engine::setShadowSoftness(int id, float px) { LUMEN_EDIT(id, n.shadowSoftness = std::max(0.0f, std::min(255.0f, px))) }
@@ -320,7 +320,8 @@ void Engine::gpuFrame(GpuFrame& f) {
 	// about 5% at the reach.
 	f.giStrength = giStrength_;
 	if (giStrength_ > 0) {
-		f.giReach = giReach_; f.giCell = std::max(8.0f, 4.0f * d);
+		// a long reach uses bigger cells (at most 48 steps), so the light always fades out fully within the steps
+		f.giReach = giReach_; f.giCell = std::max(std::max(8.0f, 4.0f * d), giReach_ / 48.0f);
 		f.giX = (int)std::floor((f.originX - giReach_) / f.giCell); f.giY = (int)std::floor((f.originY - giReach_) / f.giCell);
 		f.giW = (int)std::ceil((f.originX + gw_ * d + giReach_) / f.giCell) - f.giX;
 		f.giH = (int)std::ceil((f.originY + gh_ * d + giReach_) / f.giCell) - f.giY;

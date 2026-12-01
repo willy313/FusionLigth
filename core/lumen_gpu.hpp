@@ -409,7 +409,10 @@ inline void gpuReferenceGi(const GpuFrame& f, std::vector<float>& gi) {
 	std::vector<float> next;
 	for (int s = 0; s < f.giSteps; ++s) { gpuGiStep(f, gi, next); gi.swap(next); }
 }
-// Bilinear sample of the grid at frame pixel (wx, wy); wall cells count as dark.
+// Brightness the spreading leaves at the reach (giDecay ^ giSteps). Sampling maps it to 0, so the bounced light fades out
+// smoothly instead of stopping at an edge where the steps run out.
+constexpr float kGiFloor = 0.05f;
+// Bilinear sample of the grid at frame pixel (wx, wy); wall cells count as dark; kGiFloor and below become 0.
 inline void gpuGiSample(const GpuFrame& f, const std::vector<float>& gi, float wx, float wy, float o[4]) {
 	const float u = wx / f.giCell - f.giX - 0.5f, v = wy / f.giCell - f.giY - 0.5f;
 	const int x0 = (int)std::floor(u), y0 = (int)std::floor(v);
@@ -423,6 +426,9 @@ inline void gpuGiSample(const GpuFrame& f, const std::vector<float>& gi, float w
 		if (c[3] <= 0) continue;
 		for (int m = 0; m < 4; ++m) o[m] += w * c[m];
 	}
+	if (o[3] <= kGiFloor) { o[0] = o[1] = o[2] = o[3] = 0; return; }
+	const float k = (o[3] - kGiFloor) / (1 - kGiFloor) / o[3];
+	for (int m = 0; m < 4; ++m) o[m] *= k;
 }
 
 // The pixel shader, in C++: lightmap pixel (i, j) as ARGB (alpha = coverage). Mirrors Engine::computeLight and the colour

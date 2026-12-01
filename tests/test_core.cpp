@@ -842,6 +842,21 @@ static void test_global_illumination() {
 	CHECK(cov(f1, gi1, 340, 60) == 255 && cov(f0, gi0, 340, 60) == 255);   // nothing gets into the closed room
 	CHECK(cov(f1, gi1, 150, 150) <= cov(f0, gi0, 150, 150)); // in the light it only adds
 	CHECK(cov(f1, gi1, 392, 130) >= 248);                    // about the reach round the corner: faded out
+	// a long reach takes bigger cells, so the light always fades out within the steps (no edge where they run out)
+	{
+		on.setGlobalIllumination(0.8f, 1024); on.render(V);
+		GpuFrame f; on.gpuFrame(f);
+		CHECK(f.giSteps <= 48 && f.giCell >= 1024.0f / 48 - 0.01f && std::fabs(std::pow(f.giDecay, (float)f.giSteps) - kGiFloor) < 1e-3f);
+		on.setGlobalIllumination(5, 99999); CHECK(on.giStrength() == 1 && on.giReach() == 2048);
+		on.setGlobalIllumination(0.8f, 200); on.render(V);
+	}
+	{   // sampling maps the brightness left at the reach to 0, and grows smoothly above it
+		GpuFrame f; f.giW = 1; f.giH = 1; f.giCell = 8; f.giX = 0; f.giY = 0;
+		std::vector<float> g = { kGiFloor, kGiFloor, kGiFloor, kGiFloor };
+		float o[4]; gpuGiSample(f, g, 4, 4, o); CHECK(o[3] == 0);
+		g = { 0.1f, 0.1f, 0.1f, 0.1f }; gpuGiSample(f, g, 4, 4, o); CHECK(o[3] > 0.04f && o[3] < 0.06f && std::fabs(o[0] - o[3]) < 1e-6f);
+		g = { 1, 1, 1, 1 }; gpuGiSample(f, g, 4, 4, o); CHECK(std::fabs(o[3] - 1) < 1e-6f);
+	}
 	// walls stop the spreading even where they are thinner than a grid cell
 	{
 		Engine t(400, 400, S(2));

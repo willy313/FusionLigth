@@ -35,6 +35,7 @@ Texture2D<uint> gMaskTex : register(t1);  // 16 bits per cell: bit k = Lumen lay
 Texture2D<uint2> gTiles : register(t2);   // per 32 x 32 pixel tile: first entry in gIndex, number of lights
 Buffer<uint> gIndex : register(t3);       // light numbers (16-bit), tile after tile
 Texture2DArray<float4> gImages : register(t4);   // light images, 128 x 128, one slice per image (masks and projections) (see gpuBuildTiles in core/lumen_gpu.hpp)
+static const float GI_FLOOR = 0.05;           // kGiFloor in core/lumen_gpu.hpp
 Texture2D<float4> gGi : register(t5);     // global illumination grid (PSMain: the result; GIStepPS: the previous step)
 static const uint TILE = 32;              // kGpuTile in core/lumen_gpu.hpp
 
@@ -231,7 +232,8 @@ float4 GiSample(float2 w)
 		const float4 c = gGi.Load(int3(x, y, 0));
 		if (c.a > 0) o += wt * c;
 	}
-	return o;
+	if (o.a <= GI_FLOOR) return float4(0, 0, 0, 0);
+	return o * ((o.a - GI_FLOOR) / (1 - GI_FLOOR) / o.a);
 }
 
 float4 PSMain(float4 pos : SV_Position) : SV_Target
