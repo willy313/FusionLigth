@@ -171,10 +171,12 @@ ACTIONS = [
       (F, "Depth into walls in pixels: how deep the bounced light goes into walls (-1 = as deep as the lights)")], "Effects"),
  Act("DebugSceneCheck", "Debug: scene colour check (DX11)", "Debug: scene colour check %0",
      [(I, "On (1) or off (0): once a second DebugInfo shows what Fusion's screen holds when Lumen draws (size, colours at 5 points)")], "Light debug"),
- Act("SetLightArea", "Area light (DX11)", "Set area light of light %0 to %1 percent, mode %2, fade %3 s",
-     [(I, "Light ID"), (F, "Area light in percent of the light's brightness (0 = off)"),
-      (I, "Mode: 0 = fills the open space within the light's radius, 1 = fills the whole enclosed space the light is in"),
-      (F, "Fade in seconds when the lit space changes, e.g. a door opens (0 = at once; mode 1)")], "Lights"),
+ Act("SetLightArea", "Area light (DX11)", "Set area light of light %0 to %1 percent, fade %2 s, casts shadows %3",
+     [(I, "Light ID"), (F, "Area light in percent of the light's brightness (0 = off): fills the whole enclosed space the light is in"),
+      (F, "Fade in seconds when the lit space changes, e.g. a door opens (0 = at once)"),
+      (I, "Casts shadows (1 = the fill is shaded by the light's shadows, 0 = it lights the whole space evenly)")], "Lights"),
+ Act("SetLightSpill", "Light spill (DX11)", "Set light spill of light %0 to %1 percent",
+     [(I, "Light ID"), (F, "Light spill in percent of the light's brightness (0 = off): fills the open space within the light's radius, round corners too")], "Lights"),
 ]
 
 # Not in the menu: the retired ones, and "Set light radius" (replaced by Set light shape and size > Circle; still works in
@@ -205,7 +207,7 @@ ACTION_MENU = [
      "---", "(Effects)",
      ("Light mask", ["SetLightMaskAnimation", "RemoveLightMask"]),
      ("Light projection", ["SetLightProjectionAnimation", "RemoveLightProjection"]),
-     ("Light effect", ["(Effects on individual lights)", "SetLightSoftShadow", "SetLightHaze", "SetLightArea"]),
+     ("Light effect", ["(Effects on individual lights)", "SetLightSoftShadow", "SetLightHaze", "SetLightArea", "SetLightSpill"]),
      "---", "(Walls and shadows)",
      "SetLightEdge",
      "---", "(Light state)",
@@ -269,6 +271,7 @@ EXPRESSIONS = [
  Exp("GlobalIlluminationReach", "Global illumination reach", "GlobalIlluminationReach(", F, [], "Effects"),
  Exp("GlobalIlluminationDepth", "Global illumination depth into walls", "GlobalIlluminationDepth(", F, [], "Effects"),
  Exp("LightArea", "Area light", "LightArea(", F, [(I, "Light ID")], "Lights"),
+ Exp("LightSpill", "Light spill", "LightSpill(", F, [(I, "Light ID")], "Lights"),
 ]
 
 # The expression menu, laid out like the action menu ("---" separators, "(Heading)" greyed lines, (name, [...]) submenus).
@@ -286,7 +289,7 @@ EXPRESSION_MENU = [
      ("Light fade", ["LightFalloff", "LightSoftness"]),
      "---", "(Effects)",
      "LightMaskFrame", "LightProjectionFrame",
-     "LightSoftShadow", "LightHaze", "LightArea",
+     "LightSoftShadow", "LightHaze", "LightArea", "LightSpill",
      "---", "(Walls and shadows)",
      "LightDepthIntoWalls",
      "---", "(Light state)",

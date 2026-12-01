@@ -301,8 +301,8 @@ public:
 			// per light effects ride in the spare high bits: soft shadow size (pixels) above the colour, haze above the mask
 			c.color = (L.color & 0xFFFFFF) | ((UINT)(std::min)(255.0f, (std::max)(0.0f, L.shadowSoft)) << 24);
 			c.solidMask = (L.solidMask & 0xFFFF) | ((UINT)(std::min)(255.0f, (std::max)(0.0f, L.haze * 255.0f + 0.5f)) << 16) |
-			              ((UINT)(std::min)(255.0f, (std::max)(0.0f, L.area * 255.0f + 0.5f)) << 24);   // area light above the haze
-			c.shape = (UINT)L.sp.shape | ((UINT)imageSlot(L.mask) << 8) | ((UINT)imageSlot(L.proj) << 16) | (L.areaMode == 1 ? (1u << 24) : 0u);
+			              ((UINT)(std::min)(255.0f, (std::max)(0.0f, L.spill * 255.0f + 0.5f)) << 24);   // light spill above the haze
+			c.shape = (UINT)L.sp.shape | ((UINT)imageSlot(L.mask) << 8) | ((UINT)imageSlot(L.proj) << 16);
 			c.softness = L.sp.softness; c.p0 = L.sp.p0; c.p1 = L.sp.p1; c.cosR = L.sp.cosR; c.sinR = L.sp.sinR;
 		}
 		{
@@ -414,8 +414,8 @@ public:
 		ID3D11ShaderResourceView* arResult = nullptr;
 		arSteps_ = 0;
 		ID3D11ShaderResourceView* regResult = nullptr;
-		if (f.arW > 0 && f.arH > 0 && !f.arRegion.empty() && arOk_) {
-			// mode 1 fill: made on the processor, sent (8 bits per channel) only when it was filled again or is fading
+		if (f.arW > 0 && f.arH > 0 && f.arRegion && !f.arRegion->empty() && arOk_) {
+			// area light fill: made on the processor, sent (8 bits per channel) only when it changed or is fading
 			if (!regTex_ || regW_ != f.arW || regH_ != f.arH) {
 				release(regSrv_); release(regTex_);
 				D3D11_TEXTURE2D_DESC td = {};
@@ -428,8 +428,8 @@ public:
 				regBytes_.resize((size_t)f.arW * f.arH);
 				auto q = [](float x) { return (std::uint32_t)(std::min)(255.0f, (std::max)(0.0f, x * 255.0f + 0.5f)); };
 				for (size_t i = 0; i < regBytes_.size(); ++i) {
-					const float* c = &f.arRegion[i * 4];
-					regBytes_[i] = q(c[0]) | (q(c[1]) << 8) | (q(c[2]) << 16) | (q(c[3]) << 24);
+					const float* c = &(*f.arRegion)[i * 4];   // alpha as it is: 0 wall, 1 open, 2 + n shaded by light n's shadows
+					regBytes_[i] = q(c[0]) | (q(c[1]) << 8) | (q(c[2]) << 16) | ((std::uint32_t)(std::min)(255.0f, c[3] + 0.5f) << 24);
 				}
 				ctx_->UpdateSubresource(regTex_, 0, nullptr, regBytes_.data(), (UINT)(f.arW * 4), 0);
 				passBytes_ += regBytes_.size() * 4; regVersion_ = f.arRegionVersion; ++regUploads_;

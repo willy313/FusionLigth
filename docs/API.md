@@ -106,11 +106,14 @@ In the order of the action menu.
 - **Haze (DX11)**: Set haze of light <Light ID> to <Haze>
   - Integer: Light ID
   - Float: Haze (0 to 100): a veil of the light's colour over what it lights, like light in dusty or foggy air; shadows stay clear. Direct3D 11 only
-- **Area light (DX11)**: Set area light of light <Light ID> to <Area light in percent of the light's brightness> percent, mode <Mode: 0 = fills the open space within the light's radius, 1 = fills the whole enclosed space the light is in>, fade <Fade in seconds when the lit space changes, e.g. a door opens> s
+- **Area light (DX11)**: Set area light of light <Light ID> to <Area light in percent of the light's brightness> percent, fade <Fade in seconds when the lit space changes, e.g. a door opens> s, casts shadows <Casts shadows>
   - Integer: Light ID
-  - Float: Area light in percent of the light's brightness (0 = off)
-  - Integer: Mode: 0 = fills the open space within the light's radius, 1 = fills the whole enclosed space the light is in
-  - Float: Fade in seconds when the lit space changes, e.g. a door opens (0 = at once; mode 1)
+  - Float: Area light in percent of the light's brightness (0 = off): fills the whole enclosed space the light is in
+  - Float: Fade in seconds when the lit space changes, e.g. a door opens (0 = at once)
+  - Integer: Casts shadows (1 = the fill is shaded by the light's shadows, 0 = it lights the whole space evenly)
+- **Light spill (DX11)**: Set light spill of light <Light ID> to <Light spill in percent of the light's brightness> percent
+  - Integer: Light ID
+  - Float: Light spill in percent of the light's brightness (0 = off): fills the open space within the light's radius, round corners too
 - *Walls and shadows*
 - **Set light depth into walls**: Set depth into walls of light <Light ID> to <Depth into walls in pixels: how deep the light reaches into walls, lighting their side facing it>
   - Integer: Light ID
@@ -275,6 +278,7 @@ In the order of the action menu.
 - **Global illumination reach**: `GlobalIlluminationReach()` returns Float
 - **Global illumination depth into walls**: `GlobalIlluminationDepth()` returns Float
 - **Area light**: `LightArea(Light ID)` returns Float
+- **Light spill**: `LightSpill(Light ID)` returns Float
 
 ## Editor properties
 

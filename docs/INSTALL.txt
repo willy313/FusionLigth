@@ -240,20 +240,22 @@ DebugInfo$( shows "global illumination WxH grid, N steps" in the gpu part.
 
 Area light (Direct3D 11 only)
 -----------------------------
-Lights > Update light > Light effect > Area light (DX11): 0 to 100 % of the light's brightness (0 = off). The light also
-fills the open space it can reach within its radius by walking: round corners, through doorways, never through walls.
-A lit room lights up evenly, corners behind pillars included; when a door opens (a shadow caster removed) the fill
-flows through it, as far as the radius allows. It fades out over its last stretch (at least 32 px). How: on a grid like
-global illumination's (cells of at least 8 px and radius / 48), the walking distance from the light is spread cell by
-cell (the 8 cells around and the 8 a knight's move away, only through open cells), then smoothed twice. Expression:
-LightArea(. Costs graphics card time only while some light in view uses it.
-Mode 1 (the third value of the action) fills the whole enclosed space the light is in instead, however far: every open
-part of the screen (plus 256 px round it) connected to the light, evenly, walls of the light's own Lumen layer and
-backdrops (when they block it) stopping it; outside the frame counts as wall. Like a game where only the room the
-player is in is lit. Found with a flood fill on the processor, done again only when walls change or the light moves
-to another cell; sent to the graphics card as a small texture when it changes. When the lit space changes a lot (a
-door opens, another room entered), the old and new spaces cross-fade over the fade time (the fourth value, seconds;
-0 = at once); small changes (a shadow caster moving inside the room) apply at once.
+Lights > Update light > Light effect > Area light (DX11): strength 0 to 100 percent of the light's brightness (0 = off),
+a fade time in seconds and "casts shadows" (1/0). The light also fills the whole enclosed space it is in, however far:
+every open part of the screen (plus 256 px round it) connected to the light, evenly, like a game where only the room
+the player is in is lit. Walls of the light's own Lumen layer and backdrops (when they block it) stop it; outside the
+frame counts as wall. With "casts shadows" 1 the fill is shaded by the light's own shadows (a pillar in the room leaves a
+shadow; walls further than the light's radius do not shadow). When the lit space changes a lot (a door opens, another
+room entered) old and new cross-fade over the fade time (0 = at once); small changes (a shadow caster moving inside the
+room) apply at once. With an area light on, backdrops are read over the whole fill area, not only the lights' reach.
+Found with a flood fill on the processor, done again only when walls change or the light moves to a cell outside the
+fill; the wall grids and the fill are kept while nothing changes. Expression: LightArea(.
+
+Light spill (Direct3D 11 only)
+------------------------------
+Lights > Update light > Light effect > Light spill (DX11): 0 to 100 percent. The light fills the open space within its
+radius by walking distance: round corners, through doorways, never through walls, fading over its last stretch. On the
+graphics card (seeds, walking steps, smoothing), only while some light in view uses it. Expression: LightSpill(.
 
 Light images (mask and projection)
 ----------------------------------

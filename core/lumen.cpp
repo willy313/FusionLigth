@@ -257,9 +257,10 @@ void Engine::setGlobalIllumination(float strength, float reach) {
 	if (st != giStrength_ || re != giReach_) { giStrength_ = st; giReach_ = re; dirty_ = true; }
 }
 bool Engine::setShadowSoftness(int id, float px) { LUMEN_EDIT(id, n.shadowSoftness = std::max(0.0f, std::min(255.0f, px))) }
-bool Engine::setAreaMode(int id, int mode, float fadeSeconds) {
-	LUMEN_EDIT(id, n.areaMode = mode == 1 ? 1 : 0; n.areaFade = std::max(0.0f, std::min(60.0f, fadeSeconds)))
+bool Engine::setAreaFill(int id, float fadeSeconds, bool shadows) {
+	LUMEN_EDIT(id, n.areaFade = std::max(0.0f, std::min(60.0f, fadeSeconds)); n.areaShadows = shadows)
 }
+bool Engine::setSpill(int id, float amount) { LUMEN_EDIT(id, n.spill = std::max(0.0f, std::min(1.0f, amount))) }
 void Engine::advanceTime(double seconds) {
 	time_ += std::max(0.0, seconds);
 	for (const auto& kv : regions_) if (kv.second.fadeStart >= 0) { dirty_ = true; break; }   // a fade in progress: draw again
@@ -358,22 +359,23 @@ void Engine::gpuFrame(GpuFrame& f) {
 		g.shadowSoft = std::round(std::min(255.0f, std::max(0.0f, L->shadowSoftness)));
 		g.haze = std::round(std::min(1.0f, std::max(0.0f, L->haze)) * 255.0f) / 255.0f;
 		g.area = std::round(std::min(1.0f, std::max(0.0f, L->area)) * 255.0f) / 255.0f;
-		g.areaMode = L->areaMode;
+		g.spill = std::round(std::min(1.0f, std::max(0.0f, L->spill)) * 255.0f) / 255.0f;
+		g.areaShadows = L->areaShadows;
 		g.rays = std::min(c.rays, kGpuMaxRays); g.hits = c.hits.empty() ? nullptr : c.hits.data(); g.hitsVersion = c.hitsVersion;
 		if (!g.hits && !gpuRays_) g.rays = 0;
 		f.lights.push_back(g);
 	}
 	// Area lights: a grid over the output plus the largest area light's radius (the fill of a light off screen can reach
 	// in), cells of at least 8 px and radius / 48, one step per cell of radius.
-	// Mode 1 area lights (the whole enclosed space) need a margin of kAreaRegionMargin pixels instead.
+	// Area lights (the whole enclosed space) need a margin of kAreaRegionMargin pixels.
 	{
 		float maxR = 0, depth = 0; bool region = false;
-		for (const GpuLight& g : f.lights) if (g.area > 0) {
-			depth = std::max(depth, g.edge);
-			if (g.areaMode == 1) region = true; else maxR = std::max(maxR, g.radius);
+		for (const GpuLight& g : f.lights) {
+			if (g.area > 0) { region = true; depth = std::max(depth, g.edge); }
+			if (g.spill > 0) { maxR = std::max(maxR, g.radius); depth = std::max(depth, g.edge); }
 		}
 		const float margin = std::max(maxR, region ? kAreaRegionMargin : 0.0f);
-		f.arRegion.clear();
+		f.arRegion.reset();
 		if (margin > 0) {
 			f.arCell = std::max(std::max(8.0f, 4.0f * d), maxR / 48.0f);
 			f.arX = (int)std::floor((f.originX - margin) / f.arCell); f.arY = (int)std::floor((f.originY - margin) / f.arCell);
@@ -384,7 +386,7 @@ void Engine::gpuFrame(GpuFrame& f) {
 			f.arDepth = depth;
 		} else { f.arW = f.arH = 0; f.arSteps = 0; }
 		if (region) fillAreaRegions(f);
-		else regions_.clear();
+		else { regions_.clear(); regionCache_.reset(); }
 	}
 	// Bounced light goes as deep into walls as the lights do ("depth into walls"); with lights of different depths, the
 	// largest (it is one light made of all of them).
@@ -466,84 +468,118 @@ void Engine::fillGpuMask(int cx, int cy, int w, int h, std::uint16_t* out) const
 	}
 }
 
-// Mode 1 area lights: the cells of the area grid connected to the light's cell through open space (walls of its own Lumen
-// layer, and backdrops when they block it), found with a flood fill on the processor. Filled again only when the walls,
-// the grid or the light's cell change; a change that moves more than a few cells (another room entered, a door opened)
-// fades over the light's fade time, smaller ones (a shadow caster moving inside the room) apply at once.
+// Area lights: the cells of the area grid connected to the light's cell through open space (walls of its own Lumen layer,
+// and backdrops when they block it), found with a flood fill on the processor. Filled again only when the walls, the
+// grid or the light's cell change; a change that moves more than a few cells (another room entered, a door opened) fades
+// over the light's fade time, smaller ones (a shadow caster moving inside the room) apply at once. The wall grids and the
+// composed fill are kept and reused while nothing changes.
 void Engine::fillAreaRegions(GpuFrame& f) {
 	const int W = f.arW, H = f.arH;
 	const float cell = f.arCell, C = (float)grid_.cell();
 	const int cw = grid_.cellsWide(), ch = grid_.cellsHigh();
-	std::unordered_map<int, std::vector<std::uint8_t>> solidByLayer;   // per Lumen layer, this frame
+	const GridKey key{ f.arX, f.arY, W, H, cell, wallsVersion_ };
+	if (!(key == solidKey_)) { solidCache_.clear(); solidKey_ = key; }
+	// Wall cells of the fill area for one Lumen layer (and backdrops when they block it), or of any layer (-2): any of 4 x 4
+	// points across the cell in a wall; outside the frame counts as wall (there is no way round there).
 	auto solidFor = [&](int layer) -> const std::vector<std::uint8_t>& {
-		auto it = solidByLayer.find(layer);
-		if (it != solidByLayer.end()) return it->second;
-		std::vector<std::uint8_t>& s = solidByLayer[layer];
-		s.assign((size_t)W * H, 0);
-		const ObstacleGrid::Count* a = grid_.layerData(layer);
-		const ObstacleGrid::Count* b = backdropAffects(layer) ? grid_.layerData(kBackdropLayer) : nullptr;
-		for (int y = 0; y < H; ++y)
+		auto it = solidCache_.find(layer);
+		if (it != solidCache_.end()) return it->second;
+		std::vector<std::uint8_t>& sv = solidCache_[layer];
+		sv.assign((size_t)W * H, 0);
+		std::vector<const ObstacleGrid::Count*> src;
+		if (layer == -2) { for (int id : grid_.layerIds()) if (const ObstacleGrid::Count* d = grid_.layerData(id)) src.push_back(d); }
+		else {
+			if (const ObstacleGrid::Count* d = grid_.layerData(layer)) src.push_back(d);
+			if (backdropAffects(layer)) if (const ObstacleGrid::Count* d = grid_.layerData(kBackdropLayer)) src.push_back(d);
+		}
+		int pxs[4], pys[4];
+		for (int y = 0; y < H; ++y) {
+			for (int sy = 0; sy < 4; ++sy) pys[sy] = (int)std::floor(((f.arY + y) + (sy + 0.5f) / 4) * cell / C);
 			for (int x = 0; x < W; ++x) {
+				for (int sx = 0; sx < 4; ++sx) pxs[sx] = (int)std::floor(((f.arX + x) + (sx + 0.5f) / 4) * cell / C);
 				bool hit = false;
 				for (int sy = 0; sy < 4 && !hit; ++sy)
 					for (int sx = 0; sx < 4 && !hit; ++sx) {
-						const int px = (int)std::floor(((f.arX + x) + (sx + 0.5f) / 4) * cell / C), py = (int)std::floor(((f.arY + y) + (sy + 0.5f) / 4) * cell / C);
-						if (px < 0 || py < 0 || px >= cw || py >= ch) { hit = true; continue; }   // outside the frame: a wall (no way round)
-						if (!a && !b) continue;
+						const int px = pxs[sx], py = pys[sy];
+						if (px < 0 || py < 0 || px >= cw || py >= ch) { hit = layer != -2; continue; }   // outside the frame
 						const size_t i = (size_t)py * cw + px;
-						hit = (a && a[i]) || (b && b[i]);
+						for (const ObstacleGrid::Count* d : src) if (d[i]) { hit = true; break; }
 					}
-				s[(size_t)y * W + x] = hit;
+				sv[(size_t)y * W + x] = hit;
 			}
-		return s;
+		}
+		return sv;
 	};
-	f.arRegion.assign((size_t)W * H * 4, 0.0f);
-	for (int y = 0; y < H; ++y)                       // open / wall for the sampling: walls of any layer, as on the card
-		for (int x = 0; x < W; ++x) f.arRegion[((size_t)y * W + x) * 4 + 3] = gpuGridSolid(f, f.arX + x, f.arY + y, cell) ? 0.0f : 1.0f;
+	bool changed = false, fading = false;
 	std::unordered_map<int, AreaRegion> keep;
-	for (const GpuLight& g : f.lights) {
-		if (g.area <= 0 || g.areaMode != 1) continue;
+	std::string params;
+	for (size_t li = 0; li < f.lights.size(); ++li) {
+		const GpuLight& g = f.lights[li];
+		if (g.area <= 0) continue;
 		const Light* L = find(g.id);
+		char pk[160];
+		std::snprintf(pk, sizeof pk, "%d:%zu:%.4f:%.4f:%06x:%d;", g.id, li, g.area, g.brightness, (unsigned)g.color, g.areaShadows ? 1 : 0);
+		params += pk;
 		AreaRegion R; { auto it = regions_.find(g.id); if (it != regions_.end()) R = std::move(it->second); }
 		const int sx = (int)std::floor(g.x / cell) - f.arX, sy = (int)std::floor(g.y / cell) - f.arY;
 		const int layer = L ? L->layer : 0;
 		const bool sameGrid = R.cell == cell && R.gx0 == f.arX && R.gy0 == f.arY && R.w == W && R.h == H;
 		const bool seedInside = R.isIn(f.arX + sx, f.arY + sy);
-		if (!sameGrid || R.wallsVer != wallsVersion_ || R.layer != layer || !seedInside || (sx != R.seedX || sy != R.seedY)) {
-			// fill again (unless only the light moved inside the same filled space with nothing else changed)
-			if (!(sameGrid && R.wallsVer == wallsVersion_ && R.layer == layer && seedInside)) {
-				const std::vector<std::uint8_t>& solid = solidFor(layer);
-				std::vector<std::uint8_t> fill((size_t)W * H, 0);
-				if (sx >= 0 && sy >= 0 && sx < W && sy < H && !solid[(size_t)sy * W + sx]) {
-					std::vector<int> q; q.reserve(1024);
-					q.push_back(sy * W + sx); fill[(size_t)sy * W + sx] = 1;
-					for (size_t h = 0; h < q.size(); ++h) {
-						const int x = q[h] % W, y = q[h] / W;
-						const int nx[4] = { x + 1, x - 1, x, x }, ny[4] = { y, y, y + 1, y - 1 };
-						for (int k = 0; k < 4; ++k) {
-							if (nx[k] < 0 || ny[k] < 0 || nx[k] >= W || ny[k] >= H) continue;
-							const size_t i = (size_t)ny[k] * W + nx[k];
-							if (fill[i] || solid[i]) continue;
-							fill[i] = 1; q.push_back(ny[k] * W + nx[k]);
-						}
+		if (!(sameGrid && R.wallsVer == wallsVersion_ && R.layer == layer && seedInside)) {
+			const std::vector<std::uint8_t>& solid = solidFor(layer);
+			std::vector<std::uint8_t> fill((size_t)W * H, 0);
+			if (sx >= 0 && sy >= 0 && sx < W && sy < H && !solid[(size_t)sy * W + sx]) {
+				std::vector<int> q; q.reserve(4096);
+				q.push_back(sy * W + sx); fill[(size_t)sy * W + sx] = 1;
+				for (size_t h = 0; h < q.size(); ++h) {
+					const int x = q[h] % W, y = q[h] / W;
+					const int nx[4] = { x + 1, x - 1, x, x }, ny[4] = { y, y, y + 1, y - 1 };
+					for (int k = 0; k < 4; ++k) {
+						if (nx[k] < 0 || ny[k] < 0 || nx[k] >= W || ny[k] >= H) continue;
+						const size_t i = (size_t)ny[k] * W + nx[k];
+						if (fill[i] || solid[i]) continue;
+						fill[i] = 1; q.push_back(ny[k] * W + nx[k]);
 					}
 				}
-				// how many cells changed (where both grids overlap, plus new or lost cells)
-				long changed = 0, count = 0;
+			}
+			if (fill != R.cur || !sameGrid) {
+				long diff = 0, count = 0;
 				for (int y = 0; y < H; ++y)
 					for (int x = 0; x < W; ++x) {
 						const bool now = fill[(size_t)y * W + x] != 0, before = R.isIn(f.arX + x, f.arY + y);
-						count += now; changed += now != before && (sameGrid || (f.arX + x >= R.gx0 && f.arY + y >= R.gy0 && f.arX + x < R.gx0 + R.w && f.arY + y < R.gy0 + R.h));
+						count += now;
+						diff += now != before && (sameGrid || (f.arX + x >= R.gx0 && f.arY + y >= R.gy0 && f.arX + x < R.gx0 + R.w && f.arY + y < R.gy0 + R.h));
 					}
-				const bool big = !R.cur.empty() && changed > std::max(16L, count / 50) && g.areaMode == 1 && L && L->areaFade > 0;
-				if (big) {   // fade from the old space to the new one
+				if (!R.cur.empty() && diff > std::max(16L, count / 50) && L && L->areaFade > 0) {   // fade from the old space to the new
 					R.old = std::move(R.cur); R.ogx0 = R.gx0; R.ogy0 = R.gy0; R.ow = R.w; R.oh = R.h; R.fadeStart = time_;
 				}
-				R.cur = std::move(fill); R.gx0 = f.arX; R.gy0 = f.arY; R.w = W; R.h = H; R.cell = cell;
-				R.wallsVer = wallsVersion_; R.layer = layer;
+				R.cur = std::move(fill); changed = true;
 			}
-			R.seedX = sx; R.seedY = sy;
+			R.gx0 = f.arX; R.gy0 = f.arY; R.w = W; R.h = H; R.cell = cell; R.wallsVer = wallsVersion_; R.layer = layer;
 		}
+		R.seedX = sx; R.seedY = sy;
+		if (R.fadeStart >= 0) fading = true;
+		keep[g.id] = std::move(R);
+	}
+	if (keep.size() != regions_.size()) changed = true;
+	regions_.swap(keep);
+	if (!changed && !fading && regionCache_ && params == regionParams_ && solidKey_ == key && !solidCache_.empty()) {
+		f.arRegion = regionCache_; f.arRegionVersion = arRegionVersion_;      // nothing changed: the same fill
+		return;
+	}
+	// compose: per cell rgb = the fills (colour x strength, faded), a = 0 wall (any layer), 1 open, or 2 + the index of the
+	// light whose fill is strongest there when that fill is shaded by its shadows
+	const std::vector<std::uint8_t>& any = solidFor(-2);
+	auto out = std::make_shared<std::vector<float>>((size_t)W * H * 4, 0.0f);
+	std::vector<float> best((size_t)W * H, 0.0f);
+	for (size_t i = 0; i < any.size(); ++i) (*out)[i * 4 + 3] = any[i] ? 0.0f : 1.0f;
+	for (size_t li = 0; li < f.lights.size(); ++li) {
+		const GpuLight& g = f.lights[li];
+		if (g.area <= 0) continue;
+		auto it = regions_.find(g.id);
+		if (it == regions_.end()) continue;
+		AreaRegion& R = it->second;
+		const Light* L = find(g.id);
 		float t = 1;
 		if (R.fadeStart >= 0) {
 			const float fade = L ? L->areaFade : 0;
@@ -556,14 +592,15 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 			for (int x = 0; x < W; ++x) {
 				const float w = (R.isIn(f.arX + x, f.arY + y) ? t : 0.0f) + (R.fadeStart >= 0 && R.wasIn(f.arX + x, f.arY + y) ? 1 - t : 0.0f);
 				if (w <= 0) continue;
-				float* o = &f.arRegion[((size_t)y * W + x) * 4];
+				const size_t i = (size_t)y * W + x;
+				float* o = &(*out)[i * 4];
 				o[0] = std::min(1.0f, o[0] + cr * w); o[1] = std::min(1.0f, o[1] + cg * w); o[2] = std::min(1.0f, o[2] + cb * w);
+				if (o[3] > 0 && k * w > best[i]) { best[i] = k * w; o[3] = g.areaShadows && li < 254 ? (float)(li + 2) : 1.0f; }
 			}
-		keep[g.id] = std::move(R);
 	}
-	regions_.swap(keep);
+	regionCache_ = out; regionParams_ = params;
 	++arRegionVersion_;
-	f.arRegionVersion = arRegionVersion_;
+	f.arRegion = regionCache_; f.arRegionVersion = arRegionVersion_;
 }
 
 Engine::Memory Engine::memory() const {

@@ -823,7 +823,7 @@ static void test_area_light() {
 		else e.addObstacle(0, { 292, 100, 300, 300 });
 		e.addObstacle(0, { 210, 190, 240, 220 });          // the pillar
 		Light L = mk(1, 150, 200, 260); L.edge = 0; L.falloff = 0.5f; e.setLight(L);
-		e.setArea(1, area); e.setGpuMode(true); e.render(V);
+		e.setSpill(1, area); e.setGpuMode(true); e.render(V);
 	};
 	auto cov = [](const GpuFrame& f, const std::vector<float>& ar, float wx, float wy) {
 		const int i = (int)((wx - f.originX) / f.pixel), j = (int)((wy - f.originY) / f.pixel);
@@ -832,7 +832,7 @@ static void test_area_light() {
 	Engine off(400, 400, S(2)), on(400, 400, S(2));
 	build(off, 0, false); build(on, 0.5f, false);
 	GpuFrame f0, f1; off.gpuFrame(f0); on.gpuFrame(f1);
-	CHECK(f0.arW == 0 && f1.arW > 0 && f1.arSteps > 0 && f1.lights[0].area > 0.49f && f1.lights[0].area < 0.51f);
+	CHECK(f0.arW == 0 && f1.arW > 0 && f1.arSteps > 0 && f1.lights[0].spill > 0.49f && f1.lights[0].spill < 0.51f);
 	std::vector<float> a0, a1; gpuReferenceArea(f0, a0); gpuReferenceArea(f1, a1);
 	CHECK(a0.empty() && a1.size() == (size_t)f1.arW * f1.arH * 4);
 	CHECK(cov(f0, a0, 270, 205) == 255);                       // behind the pillar: no direct light
@@ -848,12 +848,12 @@ static void test_area_light() {
 	// a wall too thick to walk round within the radius keeps it out
 	Engine far(400, 400, S(2));
 	far.addObstacle(0, { 0, 196, 400, 204 });                // a wall across the whole frame
-	{ Light L = mk(1, 200, 100, 150); L.edge = 0; far.setLight(L); far.setArea(1, 1); far.setGpuMode(true); far.render(V); }
+	{ Light L = mk(1, 200, 100, 150); L.edge = 0; far.setLight(L); far.setSpill(1, 1); far.setGpuMode(true); far.render(V); }
 	GpuFrame ff; far.gpuFrame(ff); std::vector<float> af; gpuReferenceArea(ff, af);
 	CHECK(cov(ff, af, 200, 230) == 255 && cov(ff, af, 200, 150) < 255);
-	CHECK(on.setArea(1, 7) && on.find(1)->area == 1 && !on.setArea(99, 0.5f));
+	CHECK(on.setSpill(1, 7) && on.find(1)->spill == 1 && !on.setSpill(99, 0.5f) && !on.setArea(99, 0.5f));
 
-	// mode 1: the whole enclosed space, however far; a door opening fades the next room in over the fade time
+	// area light: the whole enclosed space, however far; a door opening fades the next room in over the fade time
 	{
 		auto rooms = [](Engine& e, bool open) {          // room A 0..200, room B 216..400 (x), a wall between with a door at y 180..220
 			e.addObstacle(0, { 200, 0, 216, 180 }); e.addObstacle(0, { 200, 220, 216, 400 });
@@ -862,10 +862,10 @@ static void test_area_light() {
 		Engine e(400, 400, S(2));
 		rooms(e, false);
 		Light L = mk(1, 60, 60, 60); L.edge = 0; e.setLight(L);  // a small radius: mode 0 would not reach far
-		e.setArea(1, 0.5f); e.setAreaMode(1, 1, 0.5f); e.setGpuMode(true); e.render(V);
+		e.setArea(1, 0.5f); e.setAreaFill(1, 0.5f, false); e.setGpuMode(true); e.render(V);
 		GpuFrame f; e.gpuFrame(f);
-		CHECK(!f.arRegion.empty() && f.arSteps == 0);           // no mode 0 light: no walking steps on the card
-		{ std::vector<float> g; gpuReferenceArea(f, g); float c2[3]; CHECK(g.empty() || gpuAreaValue(f, g, 60, 60, c2) == 0); }   // and no mode 0 fill from it
+		CHECK(f.arRegion && !f.arRegion->empty() && f.arSteps == 0);   // no light spill: no walking steps on the card
+		{ std::vector<float> g; gpuReferenceArea(f, g); float c2[3]; CHECK(g.empty() || gpuAreaValue(f, g, 60, 60, c2) == 0); }   // and no spill from it
 		float c[3];
 		CHECK(gpuRegionValue(f, 180, 380, c) > 0.45f);           // room A's far corner, far beyond the radius
 		CHECK(gpuRegionValue(f, 300, 200, c) == 0);              // room B: closed off
@@ -880,10 +880,10 @@ static void test_area_light() {
 		GpuFrame f4; e.gpuFrame(f4);
 		CHECK(gpuRegionValue(f4, 300, 200, c) > 0.45f && gpuRegionValue(f4, 180, 380, c) > 0.45f);   // both rooms lit
 		// a fade time of 0: at once; and a small change (a caster moving in the room) never fades
-		e.setAreaMode(1, 1, 0); e.addObstacle(0, { 200, 180, 216, 220 }); e.render(V);
+		e.setAreaFill(1, 0, false); e.addObstacle(0, { 200, 180, 216, 220 }); e.render(V);
 		GpuFrame f5; e.gpuFrame(f5);
 		CHECK(gpuRegionValue(f5, 300, 200, c) == 0);
-		e.setAreaMode(1, 1, 0.5f); e.addObstacle(0, { 100, 300, 108, 308 }); e.render(V);
+		e.setAreaFill(1, 0.5f, false); e.addObstacle(0, { 100, 300, 108, 308 }); e.render(V);
 		GpuFrame f6; e.gpuFrame(f6);
 		CHECK(gpuRegionValue(f6, 150, 300, c) > 0.45f);          // still lit straight away
 		// the pixel shader adds it: behind a wall in room A, where no ray reaches
@@ -891,6 +891,14 @@ static void test_area_light() {
 		GpuFrame f7; e.gpuFrame(f7);
 		const int i = (int)((150 - f7.originX) / f7.pixel), j = (int)((40 - f7.originY) / f7.pixel);
 		CHECK((int)(gpuReferencePixel(f7, i, j) >> 24) < 160);
+		// casting shadows: the same spot behind that wall (in the light's shadow) stays dark; in its light it is filled
+		e.setAreaFill(1, 0, true); e.render(V);
+		GpuFrame f8; e.gpuFrame(f8);
+		CHECK((int)(gpuReferencePixel(f8, i, j) >> 24) > 230);
+		{ const int i2 = (int)((60 - f8.originX) / f8.pixel), j2 = (int)((300 - f8.originY) / f8.pixel); CHECK((int)(gpuReferencePixel(f8, i2, j2) >> 24) < 160); }
+		// nothing changed: the same fill, not made again
+		GpuFrame f9; e.render(V); e.gpuFrame(f9);
+		CHECK(f9.arRegion == f8.arRegion && f9.arRegionVersion == f8.arRegionVersion);
 	}
 }
 

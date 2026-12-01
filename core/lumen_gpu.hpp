@@ -135,8 +135,9 @@ struct GpuLight {
 	const LightImage* proj = nullptr;
 	float shadowSoft = 0;                // soft shadow: light size in whole pixels, 0..255 (0 = hard)
 	float haze = 0;                      // haze veil, 0..1 in steps of 1/255
-	float area = 0;                      // area light, 0..1 of the brightness in steps of 1/255
-	int areaMode = 0;                    // 0 = within the radius, 1 = the whole enclosed space (filled on the processor)
+	float area = 0;                      // area light (the whole enclosed space, filled on the processor), 0..1 in steps of 1/255
+	bool areaShadows = false;            // area light: the fill is shaded by this light's shadows
+	float spill = 0;                     // light spill (within the radius, by walking), 0..1 in steps of 1/255
 };
 
 struct GpuFrame {
@@ -162,9 +163,10 @@ struct GpuFrame {
 	int arSteps = 0;                     // spreading steps
 	float arFade = 32;                   // the fill fades out over its last arFade pixels of walking distance
 	float arDepth = 0;                   // how deep the fill reaches into walls (the area lights' largest depth into walls)
-	// Mode 1 area lights: per grid cell rgb = the fill (colour x strength, faded), a = 1 open, 0 a wall (left out when
-	// sampling). Empty when no light uses mode 1; arRegionVersion changes whenever it is filled again.
-	std::vector<float> arRegion;
+	// Area lights: per grid cell rgb = the fill (colour x strength, faded), a = 0 a wall (left out when sampling), 1 open,
+	// 2 + n: open, and the strongest fill there is light n's, shaded by its shadows. Null when no light uses it;
+	// arRegionVersion changes whenever it changes (kept by the engine, shared, never copied).
+	std::shared_ptr<const std::vector<float>> arRegion;
 	std::uint64_t arRegionVersion = 0;
 	float giDepth = 0;                   // how deep bounced light reaches into walls: the lights' depth into walls (the largest)
 	// obstacle mask: 16 bits per grid cell, bit k = Lumen layer k (layers above 14 share bit 14), bit 15 = backdrops
@@ -525,10 +527,10 @@ inline void gpuAreaSeed(const GpuFrame& f, int x, int y, float o[4]) {
 	const std::uint32_t n = (std::uint32_t)(std::min)((size_t)kGpuMaxLights, f.lights.size());
 	for (std::uint32_t q = 0; q < n; ++q) {
 		const GpuLight& L = f.lights[q];
-		if (L.area <= 0 || L.areaMode == 1) continue;   // mode 1 is filled on the processor
+		if (L.spill <= 0) continue;
 		if ((int)std::floor(L.x / f.arCell) != gx || (int)std::floor(L.y / f.arCell) != gy) continue;
 		if (L.radius <= o[3]) continue;
-		const float k = L.area * (std::min)(1.0f, L.brightness);
+		const float k = L.spill * (std::min)(1.0f, L.brightness);
 		o[0] = ((L.color >> 16) & 0xFF) / 255.0f * k; o[1] = ((L.color >> 8) & 0xFF) / 255.0f * k; o[2] = (L.color & 0xFF) / 255.0f * k;
 		o[3] = L.radius;
 	}
@@ -580,10 +582,13 @@ inline void gpuReferenceArea(const GpuFrame& f, std::vector<float>& g) {
 	for (int s = 0; s < f.arSteps; ++s) { gpuAreaStep(f, g, next); g.swap(next); }
 	for (int s = 0; s < kAreaBlurPasses; ++s) { gpuGridBlur(f.arW, f.arH, g, next); g.swap(next); }
 }
-// Mode 1 area lights: the fill at frame pixel (wx, wy) from arRegion, cubic over the open cells (walls left out).
-inline float gpuRegionValue(const GpuFrame& f, float wx, float wy, float rgb[3]) {
+// Area lights: the fill at frame pixel (wx, wy) from arRegion, cubic over the open cells (walls left out). owner: the
+// light whose fill is strongest in the nearest cell when it is shaded by that light's shadows, else -1.
+inline float gpuRegionValue(const GpuFrame& f, float wx, float wy, float rgb[3], int* owner = nullptr) {
 	rgb[0] = rgb[1] = rgb[2] = 1;
-	if (f.arRegion.empty()) return 0;
+	if (owner) *owner = -1;
+	if (!f.arRegion || f.arRegion->empty()) return 0;
+	const std::vector<float>& R = *f.arRegion;
 	const float u = wx / f.arCell - f.arX - 0.5f, v = wy / f.arCell - f.arY - 0.5f;
 	const int x0 = (int)std::floor(u), y0 = (int)std::floor(v);
 	float wxs[4], wys[4];
@@ -593,7 +598,7 @@ inline float gpuRegionValue(const GpuFrame& f, float wx, float wy, float rgb[3])
 		for (int i = 0; i < 4; ++i) {
 			const int x = x0 - 1 + i, y = y0 - 1 + j;
 			if (x < 0 || y < 0 || x >= f.arW || y >= f.arH) continue;
-			const float* c = &f.arRegion[((size_t)y * f.arW + x) * 4];
+			const float* c = &R[((size_t)y * f.arW + x) * 4];
 			if (c[3] < 0.5f) continue;                // a wall cell
 			const float w = wxs[i] * wys[j];
 			tw += w; o[0] += w * c[0]; o[1] += w * c[1]; o[2] += w * c[2];
@@ -602,7 +607,26 @@ inline float gpuRegionValue(const GpuFrame& f, float wx, float wy, float rgb[3])
 	const float m = (std::max)(o[0], (std::max)(o[1], o[2])) / tw;
 	if (m <= 0) return 0;
 	rgb[0] = o[0] / tw / m; rgb[1] = o[1] / tw / m; rgb[2] = o[2] / tw / m;
+	if (owner) {
+		const int nx = (int)std::floor(u + 0.5f), ny = (int)std::floor(v + 0.5f);
+		if (nx >= 0 && ny >= 0 && nx < f.arW && ny < f.arH) { const float a = R[((size_t)ny * f.arW + nx) * 4 + 3]; if (a >= 1.5f) *owner = (int)(a + 0.5f) - 2; }
+	}
 	return (std::min)(1.0f, m);
+}
+// How much of light L reaches frame pixel (wx, wy) past its shadows (0..1), from its rays; beyond its radius, walls
+// within it still shadow. 1 for a light that casts no rays.
+inline float gpuShadowVis(const GpuFrame& f, const GpuLight& L, float wx, float wy) {
+	if (L.rays <= 0 || !L.hits) return 1;
+	const float kPi = 3.14159265358979f;
+	const float dx = wx - L.x, dy = wy - L.y, dist = std::sqrt(dx * dx + dy * dy);
+	const float fpos = (std::atan2(dy, dx) + kPi) * L.rays / (2 * kPi);
+	int k0 = (int)fpos;
+	const float fr = fpos - (float)k0;
+	if (k0 >= L.rays) k0 -= L.rays; else if (k0 < 0) k0 += L.rays;
+	const int k1 = k0 + 1 == L.rays ? 0 : k0 + 1;
+	const float v0 = (std::min)(1.0f, (std::max)(0.0f, (L.hits[k0] + f.soft - dist) / f.soft));
+	const float v1 = (std::min)(1.0f, (std::max)(0.0f, (L.hits[k1] + f.soft - dist) / f.soft));
+	return v0 + (v1 - v0) * fr;
 }
 // The fill at frame pixel (wx, wy): brightness (0..1) and colour; it fades out over the last arFade pixels of walking.
 inline float gpuAreaValue(const GpuFrame& f, const std::vector<float>& g, float wx, float wy, float rgb[3]) {
@@ -657,14 +681,17 @@ inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const Gp
 			if (f.tint && (r < 1 || g < 1 || b < 1)) { const float w = 1 - (std::min)(r, (std::min)(g, b)), vw = v * w; tw += vw; tr += vw * r; tg += vw * g; tb += vw * b; }
 		}
 	}
-	auto fillAt = [&](float px, float py, float c[3]) {   // both kinds of area fill, the brighter one
+	auto fillAt = [&](float px, float py, float c[3]) {   // light spill and area light, the brighter one's colour
 		float c1[3], c2[3];
-		const float v1 = area && !area->empty() ? gpuAreaValue(f, *area, px, py, c1) : 0.0f, v2 = gpuRegionValue(f, px, py, c2);
+		int owner = -1;
+		const float v1 = area && !area->empty() ? gpuAreaValue(f, *area, px, py, c1) : 0.0f;
+		float v2 = gpuRegionValue(f, px, py, c2, &owner);
+		if (owner >= 0 && owner < (int)f.lights.size()) v2 *= gpuShadowVis(f, f.lights[owner], px, py);   // the fill casts shadows
 		const float* cc = v1 >= v2 ? c1 : c2;
 		c[0] = cc[0]; c[1] = cc[1]; c[2] = cc[2];
 		return (std::min)(1.0f, v1 + v2);
 	};
-	if ((area && !area->empty()) || !f.arRegion.empty()) {   // area lights: their fill, added like one more light, in its colour
+	if ((area && !area->empty()) || (f.arRegion && !f.arRegion->empty())) {   // area lights: their fill, added like one more light, in its colour
 		float rgb[3] = { 1, 1, 1 }, v = 0;
 		if (!gpuInAnyWall(f, wx, wy)) v = fillAt(wx, wy, rgb);
 		else if (f.arDepth > 0) {

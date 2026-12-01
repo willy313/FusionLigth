@@ -21,7 +21,7 @@ struct LightData
 	float4 a;   // x, y, radius (reach), brightness
 	float4 b;   // falloff, edge, rays, hits row
 	uint4 c;    // colour 0xRRGGBB | soft shadow size in pixels << 24, solid mask (16 bits) | haze 0-255 << 16,
-	            // shape (bits 0-7) | mask image slot + 1 (8-15) | projection slot + 1 (16-23) | area mode 1 (bit 24), edge fade (asfloat)
+	            // shape (bits 0-7) | mask image slot + 1 (8-15) | projection slot + 1 (16-23), edge fade (asfloat)
 	float4 d;   // shape: ellipse / rectangle X and Y radius, or cone sin / cos of half its width; then cos / sin of the rotation
 };
 
@@ -57,7 +57,7 @@ cbuffer Area : register(b4)
 	float4 gArP;    // cell size in pixels, fade length in pixels, depth into walls, flags: 1 = mode 0 grid, 2 = mode 1 fill
 };
 Texture2D<float4> gArea : register(t6);   // area light grid (PSMain: the result; AreaStepPS / AreaBlurPS: the previous step)
-Texture2D<float4> gRegion : register(t7); // mode 1 area lights: the fill per cell (rgb), a = 1 open, 0 wall (made on the processor)
+Texture2D<float4> gRegion : register(t7); // area lights: the fill per cell (rgb); a x 255 = 0 wall, 1 open, 2 + n shaded by light n (made on the processor)
 
 // Ray pass: which rows of the ray texture to recast (one instance per row) and the texture's size.
 cbuffer Rays : register(b2)
@@ -275,10 +275,29 @@ float Dither(float2 px)
 	return a - floor(a) - 0.5;
 }
 
-// gpuRegionValue: the mode 1 fill at frame pixel w (brightness; rgb its colour).
-float RegionValue(float2 w, out float3 rgb)
+// gpuShadowVis: how much of light L reaches w past its shadows (its rays; 1 without rays).
+float ShadowVis(LightData L, float2 w)
+{
+	const int rays = (int)L.b.z;
+	if (rays <= 0) return 1;
+	const float2 dv = w - L.a.xy;
+	const float dist = length(dv);
+	const float fpos = (atan2(dv.y, dv.x) + PI) * rays / (2 * PI);
+	int k0 = (int)fpos;
+	const float fr = fpos - (float)k0;
+	if (k0 >= rays) k0 -= rays; else if (k0 < 0) k0 += rays;
+	const int k1 = (k0 + 1 == rays) ? 0 : k0 + 1;
+	const int row = (int)L.b.w;
+	const float v0 = saturate((gHits.Load(int3(k0, row, 0)) + gSoft - dist) / gSoft), v1 = saturate((gHits.Load(int3(k1, row, 0)) + gSoft - dist) / gSoft);
+	return v0 + (v1 - v0) * fr;
+}
+
+// gpuRegionValue: the area light fill at frame pixel w (brightness; rgb its colour; owner: the light whose shadows
+// shade it, or -1).
+float RegionValue(float2 w, out float3 rgb, out int owner)
 {
 	rgb = float3(1, 1, 1);
+	owner = -1;
 	const float u = w.x / gArP.x - gArRect.x - 0.5, v = w.y / gArP.x - gArRect.y - 0.5;
 	const int x0 = (int)floor(u), y0 = (int)floor(v);
 	const float4 wx = GiWeights(u - x0), wy = GiWeights(v - y0);
@@ -290,7 +309,7 @@ float RegionValue(float2 w, out float3 rgb)
 			const int x = x0 - 1 + i, y = y0 - 1 + j;
 			if (x < 0 || y < 0 || x >= gArRect.z || y >= gArRect.w) continue;
 			const float4 c = gRegion.Load(int3(x, y, 0));
-			if (c.a < 0.5) continue;
+			if (c.a * 255 < 0.5) continue;
 			const float wt = wx[i] * wy[j];
 			tw += wt; o += wt * c.rgb;
 		}
@@ -298,6 +317,12 @@ float RegionValue(float2 w, out float3 rgb)
 	const float m = max(o.r, max(o.g, o.b)) / tw;
 	if (m <= 0) return 0;
 	rgb = o / tw / m;
+	const int nx = (int)floor(u + 0.5), ny = (int)floor(v + 0.5);
+	if (nx >= 0 && ny >= 0 && nx < gArRect.z && ny < gArRect.w)
+	{
+		const float a = gRegion.Load(int3(nx, ny, 0)).a * 255;
+		if (a >= 1.5) owner = (int)(a + 0.5) - 2;
+	}
 	return min(1.0, m);
 }
 
@@ -328,12 +353,15 @@ float AreaValue(float2 w, out float3 rgb)
 	return m * min(1.0, o.a / gArP.y);
 }
 
-// fillAt in gpuReferencePixel: both kinds of area fill, the brighter one's colour.
+// fillAt in gpuReferencePixel: light spill and area light, the brighter one's colour.
 float FillAt(float2 p, out float3 rgb)
 {
 	float3 c1 = float3(1, 1, 1), c2 = float3(1, 1, 1);
 	const uint fl = (uint)gArP.w;
-	const float v1 = (fl & 1) ? AreaValue(p, c1) : 0, v2 = (fl & 2) ? RegionValue(p, c2) : 0;
+	int owner = -1;
+	const float v1 = (fl & 1) ? AreaValue(p, c1) : 0;
+	float v2 = (fl & 2) ? RegionValue(p, c2, owner) : 0;
+	if (owner >= 0 && owner < (int)gLightCount) v2 *= ShadowVis(gLights[owner], p);   // the fill casts shadows
 	rgb = v1 >= v2 ? c1 : c2;
 	return min(1.0, v1 + v2);
 }
@@ -542,8 +570,8 @@ float4 AreaSeedPS(float4 pos : SV_Position) : SV_Target
 	[loop] for (uint q = 0; q < gLightCount; ++q)
 	{
 		const LightData L = gLights[q];
-		const float area = (float)((L.c.y >> 24) & 0xFF) / 255.0;
-		if (area <= 0 || ((L.c.z >> 24) & 1) != 0) continue;   // mode 1 is filled on the processor
+		const float area = (float)((L.c.y >> 24) & 0xFF) / 255.0;   // light spill
+		if (area <= 0) continue;
 		if ((int)floor(L.a.x / gArP.x) != gx || (int)floor(L.a.y / gArP.x) != gy) continue;
 		if (L.a.z <= o.a) continue;
 		const float k = area * min(1.0, L.a.w);
