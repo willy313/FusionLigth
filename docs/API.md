@@ -184,6 +184,8 @@ In the order of the action menu.
 - **Set global illumination**: Set global illumination to <Strength in %: brightness of the bounced light compared with the light hitting the walls> %, reach <Reach in pixels: how far the bounced light travels> px
   - Float: Strength in %: brightness of the bounced light compared with the light hitting the walls (0 = off, 100 = as bright)
   - Float: Reach in pixels: how far the bounced light travels (16 to 2048, 160 = default)
+- **Set global illumination wall colours**: Set global illumination wall colours: <On>
+  - Integer: On (1) or off (0): bounced light takes the colour of the lit walls it comes from (read from the screen)
 
 ### Performance
 - **Set lightmap pixel size**: Set lightmap pixel size to <Lightmap pixel size: screen pixels per lighting pixel>

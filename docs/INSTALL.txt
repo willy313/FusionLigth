@@ -232,7 +232,14 @@ spreads one cell per step (reach / cell steps, at most 48) and fades out smoothl
 outside the window do not add bounced light. Inside walls, bounced light reaches as deep as the lights' "depth into walls" (with
 lights of different depths, the largest: the bounced light is one light made of all of them). With global illumination on, backdrops are read out to each light's radius plus the reach
 (else walls beyond the light would count as open space and light up); off, only to the light's radius, as before.
-Global illumination off costs nothing: no extra passes, no extra wall reading. Expressions: GlobalIllumination(, GlobalIlluminationReach(.
+Global illumination off costs nothing: no extra passes, no extra wall reading.
+Wall colours (Effects > Set global illumination wall colours, on by default): bounced light takes the colour of the lit
+wall it comes from, so a red wall bounces red light. The colour is read from the screen: at the start of each frame
+Lumen copies the previous frame's finished picture and its own overlay (on the graphics card, a fraction of a
+millisecond) and works the scene's colour back from both where the wall is lit. Anything drawn on screen counts,
+backdrops, objects and other extensions' walls (a Tiled map) alike. Limits: one frame behind; objects drawn above Lumen
+(HUD) over a lit wall are taken as its colour; a wall pixel in full darkness has no colour (with depth into walls 0 the
+wall bounces the light's own colour); white walls bounce all the light, dark walls little. Expressions: GlobalIllumination(, GlobalIlluminationReach(.
 DebugInfo$( shows "global illumination WxH grid, N steps" in the gpu part.
 
 Light images (mask and projection)

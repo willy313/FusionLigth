@@ -36,7 +36,9 @@ Texture2D<uint2> gTiles : register(t2);   // per 32 x 32 pixel tile: first entry
 Buffer<uint> gIndex : register(t3);       // light numbers (16-bit), tile after tile
 Texture2DArray<float4> gImages : register(t4);   // light images, 128 x 128, one slice per image (masks and projections) (see gpuBuildTiles in core/lumen_gpu.hpp)
 static const float GI_FLOOR = 0.05;           // kGiFloor in core/lumen_gpu.hpp
-Texture2D<float4> gGi : register(t5);     // global illumination grid (PSMain: the result; GIStepPS: the previous step)
+Texture2D<float4> gGi : register(t5);
+Texture2D<float4> gScene : register(t6);  // wall colours: the previous frame's finished picture (a copy)
+Texture2D<float4> gPrevLm : register(t7); // wall colours: Lumen's overlay of that frame (a copy)     // global illumination grid (PSMain: the result; GIStepPS: the previous step)
 static const uint TILE = 32;              // kGpuTile in core/lumen_gpu.hpp
 
 static const float PI = 3.14159265358979;
@@ -47,7 +49,9 @@ cbuffer GI : register(b3)
 {
 	int4 gGiRect;   // first cell x, y (in cells of gGiP.x pixels from the frame's corner), width, height
 	float4 gGiP;    // cell size in pixels, strength (0 = off), brightness kept per step, per diagonal step
-	float4 gGiQ;    // x: depth into walls of the bounced light (pixels)
+	float4 gGiQ;    // x: depth into walls of the bounced light (pixels); y: overlay premultiplied (1/0); z: wall colours (1/0);
+	                // w: the previous lightmap's pixel size
+	float4 gGiS;    // previous frame: frame pixel at the picture's top-left (x, y), at the lightmap's top-left (z, w)
 };
 
 // Ray pass: which rows of the ray texture to recast (one instance per row) and the texture's size.
@@ -332,6 +336,35 @@ bool GiSolid(int gx, int gy)
 	return false;
 }
 
+// gpuUndoOverlay + the renderer's lookup: the scene's colour at frame pixel w under the previous frame's overlay; false
+// where unknown (outside the picture, or the overlay nearly opaque there).
+static const float GI_OPAQUE = 0.9;       // kGiOpaque in core/lumen_gpu.hpp
+bool WallColourAt(float2 w, out float3 rgb)
+{
+	rgb = float3(1, 1, 1);
+	uint sw, sh, lw, lh;
+	gScene.GetDimensions(sw, sh); gPrevLm.GetDimensions(lw, lh);
+	const int2 sp = int2(floor(w - gGiS.xy)), lp = int2(floor((w - gGiS.zw) / gGiQ.w));
+	if (sp.x < 0 || sp.y < 0 || sp.x >= (int)sw || sp.y >= (int)sh || lp.x < 0 || lp.y < 0 || lp.x >= (int)lw || lp.y >= (int)lh) return false;
+	const float4 pic = gScene.Load(int3(sp, 0)), ov = gPrevLm.Load(int3(lp, 0));
+	if (ov.a > GI_OPAQUE) return false;
+	rgb = saturate((pic.rgb - (gGiQ.y != 0 ? ov.rgb : ov.rgb * ov.a)) / (1 - ov.a));
+	return true;
+}
+
+// gpuGiWallColour: step from open point w towards d to the first wall pixel, then 2 pixels into the wall.
+bool GiWallColour(float2 w, float2 d, out float3 rgb)
+{
+	rgb = float3(1, 1, 1);
+	[loop] for (int t = 1; t <= 8; ++t)
+	{
+		const float2 p = w + d * (t * gGiP.x / 8);
+		if (!InAnyWall(p)) continue;
+		return WallColourAt(p + d * 2, rgb);
+	}
+	return false;
+}
+
 float4 GISeedPS(float4 pos : SV_Position) : SV_Target
 {
 	const int gx = gGiRect.x + (int)pos.x, gy = gGiRect.y + (int)pos.y;
@@ -349,7 +382,28 @@ float4 GISeedPS(float4 pos : SV_Position) : SV_Target
 	}
 	if (sum <= 0) return float4(0, 0, 0, 0);
 	const float k = min(1.0, sum) / sum;
-	return float4(c * k, sum * k);
+	float4 o = float4(c * k, sum * k);
+	if (gGiQ.z != 0)
+	{
+		// wall colours: see gpuGiSeed
+		float3 al = float3(0, 0, 0);
+		int n = 0;
+		[unroll] for (int i = 0; i < 4; ++i)
+		{
+			const int2 d = i == 0 ? int2(1, 0) : i == 1 ? int2(-1, 0) : i == 2 ? int2(0, 1) : int2(0, -1);
+			if (!GiSolid(gx + d.x, gy + d.y)) continue;
+			float3 cw;
+			if (!GiWallColour(w, float2(d), cw)) continue;
+			al += cw; ++n;
+		}
+		if (n > 0)
+		{
+			al /= n;
+			o.rgb *= al;
+			o.a *= max(al.r, max(al.g, al.b));
+		}
+	}
+	return o;
 }
 
 float4 GIStepPS(float4 pos : SV_Position) : SV_Target

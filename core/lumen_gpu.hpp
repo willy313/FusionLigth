@@ -154,6 +154,10 @@ struct GpuFrame {
 	int giSteps = 0;                     // spreading steps, one cell each
 	float giDecay = 1;                   // brightness kept per step (diagonal steps: giDecay ^ sqrt 2)
 	float giDepth = 0;                   // how deep bounced light reaches into walls: the lights' depth into walls (the largest)
+	bool giWallColours = false;          // bounced light takes the walls' colours (from the previous frame's picture)
+	// Reference only (the tests): a wall's colour at a frame pixel, as the renderer works it back from the previous frame
+	// (gpuUndoOverlay); false = not known there. The renderer reads the picture and Lumen's last overlay instead.
+	std::function<bool(float wx, float wy, float rgb[3])> wallColourAt;
 	// obstacle mask: 16 bits per grid cell, bit k = Lumen layer k (layers above 14 share bit 14), bit 15 = backdrops
 	int maskX = 0, maskY = 0, maskW = 0, maskH = 0;   // in cells
 	// Fills w x h cells from (x, y), relative to maskX / maskY, into out (row-major, w per row). Set by the engine, valid
@@ -183,6 +187,10 @@ public:
 	// Debug: at the start of the next frame, the same five pixels of the target remembered by probeScene (does it still
 	// hold the finished previous frame?), Lumen's own overlay there, and the colour worked back from both.
 	virtual std::string probeHeld(int camX, int camY) { (void)camX; (void)camY; return "not available"; }
+	// Wall colours for global illumination: noteTarget (when Lumen starts drawing) remembers Fusion's target; captureScene
+	// (at the start of the next frame, before Fusion draws) copies it and Lumen's overlay, with the camera of that frame.
+	virtual void noteTarget() {}
+	virtual void captureScene(int camX, int camY) { (void)camX; (void)camY; }
 	virtual ~GpuRenderer() = default;
 	// Draws the frame into the render target currently bound on the device context (Fusion's BeginRendering).
 	virtual bool render(const GpuFrame& f, std::string& error) = 0;
@@ -352,6 +360,9 @@ inline float gpuLightValue(const GpuFrame& f, const GpuLight& L, float wx, float
 }
 
 // ---- global illumination (the shader's GISeedPS / GIStepPS and the sampling in PSMain mirror these)
+inline bool gpuInAnyWall(const GpuFrame& f, float wx, float wy) {
+	return f.maskAt((int)std::floor(wx / f.cell) - f.maskX, (int)std::floor(wy / f.cell) - f.maskY) != 0;
+}
 // A grid cell is a wall when any of 4 x 4 points across it is in a wall of any layer (so thin walls stop bounced light).
 inline bool gpuGiSolid(const GpuFrame& f, int gx, int gy) {
 	for (int sy = 0; sy < 4; ++sy)
@@ -363,6 +374,26 @@ inline bool gpuGiSolid(const GpuFrame& f, int gx, int gy) {
 }
 // Seed of grid cell (x, y): a wall cell is marked a < 0; an open cell next to a wall takes the direct light there (that
 // is the light the wall bounces back); other cells start dark. rgb = colour times brightness, a = brightness (at most 1).
+// The scene's colour under Lumen's overlay, worked back from the finished picture: picture = scene x (1 - a) + overlay x a
+// (the overlay's colour is already multiplied by a when premultiplied). Unknown where the overlay is nearly opaque.
+constexpr float kGiOpaque = 0.9f;
+inline bool gpuUndoOverlay(const float pic[3], const float ov[4], bool premultiplied, float out[3]) {
+	const float a = ov[3];
+	if (a > kGiOpaque) return false;
+	for (int c = 0; c < 3; ++c) out[c] = (std::min)(1.0f, (std::max)(0.0f, (pic[c] - (premultiplied ? ov[c] : ov[c] * a)) / (1 - a)));
+	return true;
+}
+// A wall's colour as seen from the open point (wx, wy), towards direction (dx, dy): step out until the first wall pixel,
+// then 2 pixels into the wall (where the light's depth into walls lights it). White when not known (no lit wall there).
+inline void gpuGiWallColour(const GpuFrame& f, float wx, float wy, float dx, float dy, float out[3], bool& known) {
+	known = false; out[0] = out[1] = out[2] = 1;
+	for (int t = 1; t <= 8; ++t) {
+		const float px = wx + dx * t * f.giCell / 8, py = wy + dy * t * f.giCell / 8;
+		if (!gpuInAnyWall(f, px, py)) continue;
+		if (f.wallColourAt && f.wallColourAt(px + dx * 2, py + dy * 2, out)) known = true;
+		return;
+	}
+}
 inline void gpuGiSeed(const GpuFrame& f, int x, int y, float o[4]) {
 	const int gx = f.giX + x, gy = f.giY + y;
 	o[0] = o[1] = o[2] = o[3] = 0;
@@ -380,6 +411,24 @@ inline void gpuGiSeed(const GpuFrame& f, int x, int y, float o[4]) {
 	if (sum <= 0) return;
 	const float k = (std::min)(1.0f, sum) / sum;
 	o[0] = r * k; o[1] = g * k; o[2] = b * k; o[3] = sum * k;
+	if (f.giWallColours) {
+		// the light bounced by the wall(s) next to this cell takes their colour: rgb times the wall colour, brightness times
+		// its brightest channel (a white or a pure red wall bounces all, a dark one little)
+		float al[3] = { 0, 0, 0 }; int n2 = 0;
+		static const int nd[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+		for (const auto& d : nd) {
+			if (!gpuGiSolid(f, gx + d[0], gy + d[1])) continue;
+			float c[3]; bool known;
+			gpuGiWallColour(f, wx, wy, (float)d[0], (float)d[1], c, known);
+			if (!known) continue;
+			al[0] += c[0]; al[1] += c[1]; al[2] += c[2]; ++n2;
+		}
+		if (n2 > 0) {
+			al[0] /= n2; al[1] /= n2; al[2] /= n2;
+			o[0] *= al[0]; o[1] *= al[1]; o[2] *= al[2];
+			o[3] *= (std::max)(al[0], (std::max)(al[1], al[2]));
+		}
+	}
 }
 // One spreading step: each open cell keeps the brightest of itself and its 8 neighbours (dimmed by one step; a diagonal
 // only between two cells that are not both walls), so light flows one cell per step around walls, never through them.
@@ -419,9 +468,6 @@ inline void gpuReferenceGi(const GpuFrame& f, std::vector<float>& gi) {
 // Brightness the spreading leaves at the reach (giDecay ^ giSteps). Sampling maps it to 0, so the bounced light fades out
 // smoothly instead of stopping at an edge where the steps run out.
 constexpr float kGiFloor = 0.05f;
-inline bool gpuInAnyWall(const GpuFrame& f, float wx, float wy) {
-	return f.maskAt((int)std::floor(wx / f.cell) - f.maskX, (int)std::floor(wy / f.cell) - f.maskY) != 0;
-}
 // Bilinear sample of the grid at frame pixel (wx, wy). Wall cells are left out and the weights of the open ones scaled up
 // (with big cells, counting them as dark drew a dark rim up to a cell wide round every wall); kGiFloor and below become 0.
 inline void gpuGiSample(const GpuFrame& f, const std::vector<float>& gi, float wx, float wy, float o[4]) {

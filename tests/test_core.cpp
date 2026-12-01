@@ -875,6 +875,34 @@ static void test_global_illumination() {
 		CHECK(f2.giDepth == 4 && cov(f2, gi, 300, 290) == cov(g2, none, 300, 290));   // 10 px is deeper than 4
 		CHECK(cov(f2, gi, 300, 302) < cov(g2, none, 300, 302));   // 2 px inside the wall (cells of 8 px end at 304): lit
 	}
+	{   // wall colours: the bounced light takes the colour of the lit wall it comes from
+		auto run = [&](bool colours, float out[3]) {
+			Engine t(400, 400, S(2));
+			t.addObstacle(0, { 250, 0, 400, 400 });             // a wall right of the light
+			Light L = mk(1, 150, 200, 320); L.edge = 8; t.setLight(L); t.setGlobalIllumination(1, 200); t.setGiWallColours(colours);
+			t.setGpuMode(true); t.render(V);
+			GpuFrame f; t.gpuFrame(f);
+			f.wallColourAt = [](float wx, float, float rgb[3]) {   // as if worked back from the picture: red where x >= 250
+				if (wx < 250) return false;
+				rgb[0] = 1; rgb[1] = 0.1f; rgb[2] = 0.1f; return true;
+			};
+			std::vector<float> gi; gpuReferenceGi(f, gi);
+			float s4[4]; gpuGiSample(f, gi, 235, 200, s4);
+			out[0] = s4[0] / s4[3]; out[1] = s4[1] / s4[3]; out[2] = s4[2] / s4[3];
+			CHECK(f.giWallColours == colours && s4[3] > 0);
+		};
+		float plain[3], red[3]; run(false, plain); run(true, red);
+		CHECK(std::fabs(plain[0] - 1) < 1e-3f && std::fabs(plain[1] - 1) < 1e-3f);   // white light, no colours: white
+		CHECK(red[0] > 0.99f && red[1] < 0.15f && red[2] < 0.15f);                    // the red wall's colour
+	}
+	{   // working the scene back from the picture and the overlay
+		const float pic[3] = { 0.5f, 0.3f, 0.1f }, ov[4] = { 0, 0, 0, 0.5f }; float out[3];
+		CHECK(gpuUndoOverlay(pic, ov, false, out) && std::fabs(out[0] - 1) < 1e-5f && std::fabs(out[1] - 0.6f) < 1e-5f && std::fabs(out[2] - 0.2f) < 1e-5f);
+		const float ovC[4] = { 0.2f, 0.2f, 0.2f, 0.5f };   // a coloured overlay (ambient colour), not premultiplied
+		CHECK(gpuUndoOverlay(pic, ovC, false, out) && std::fabs(out[0] - 0.8f) < 1e-5f);
+		CHECK(gpuUndoOverlay(pic, ovC, true, out) && std::fabs(out[0] - 0.6f) < 1e-5f);   // premultiplied: 0.2 is already x a
+		const float dark[4] = { 0, 0, 0, 0.95f }; CHECK(!gpuUndoOverlay(pic, dark, false, out));
+	}
 	// walls stop the spreading even where they are thinner than a grid cell
 	{
 		Engine t(400, 400, S(2));

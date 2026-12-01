@@ -48,15 +48,16 @@ static_assert(sizeof(RayCB) == 16 + 4 * kGpuMaxLights, "matches cbuffer Rays");
 struct GiCB {
 	INT giX, giY, giW, giH;
 	float cell, strength, decay, decayDiag;
-	float depth, pad0, pad1, pad2;
+	float depth, premultiplied, wallColours, prevPixel;
+	float sceneX, sceneY, lmX, lmY;
 };
-static_assert(sizeof(GiCB) == 48, "matches cbuffer GI");
+static_assert(sizeof(GiCB) == 64, "matches cbuffer GI");
 
 // The pipeline state this renderer changes, saved before drawing and put back afterwards.
 struct SavedState {
 	ID3D11InputLayout* layout = nullptr; D3D11_PRIMITIVE_TOPOLOGY topo = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
 	ID3D11VertexShader* vs = nullptr; ID3D11PixelShader* ps = nullptr; ID3D11GeometryShader* gs = nullptr;
-	ID3D11Buffer* psCB[4] = { nullptr, nullptr, nullptr, nullptr }; ID3D11Buffer* vsCB[3] = { nullptr, nullptr, nullptr }; ID3D11ShaderResourceView* psSRV[6] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
+	ID3D11Buffer* psCB[4] = { nullptr, nullptr, nullptr, nullptr }; ID3D11Buffer* vsCB[3] = { nullptr, nullptr, nullptr }; ID3D11ShaderResourceView* psSRV[8] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
 	ID3D11RasterizerState* rs = nullptr; D3D11_VIEWPORT vp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]; UINT vpCount = 0;
 	ID3D11BlendState* bs = nullptr; FLOAT blendFactor[4] = { 0, 0, 0, 0 }; UINT sampleMask = 0xFFFFFFFF;
 	ID3D11DepthStencilState* dss = nullptr; UINT stencilRef = 0;
@@ -64,7 +65,7 @@ struct SavedState {
 	void save(ID3D11DeviceContext* c) {
 		c->IAGetInputLayout(&layout); c->IAGetPrimitiveTopology(&topo);
 		c->VSGetShader(&vs, nullptr, nullptr); c->PSGetShader(&ps, nullptr, nullptr); c->GSGetShader(&gs, nullptr, nullptr);
-		c->PSGetConstantBuffers(0, 4, psCB); c->VSGetConstantBuffers(0, 3, vsCB); c->PSGetShaderResources(0, 6, psSRV);
+		c->PSGetConstantBuffers(0, 4, psCB); c->VSGetConstantBuffers(0, 3, vsCB); c->PSGetShaderResources(0, 8, psSRV);
 		c->RSGetState(&rs); vpCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE; c->RSGetViewports(&vpCount, vp);
 		c->OMGetBlendState(&bs, blendFactor, &sampleMask); c->OMGetDepthStencilState(&dss, &stencilRef);
 		c->OMGetRenderTargets(1, &rtv, &dsv);
@@ -72,7 +73,7 @@ struct SavedState {
 	void restore(ID3D11DeviceContext* c) {
 		c->IASetInputLayout(layout); c->IASetPrimitiveTopology(topo);
 		c->VSSetShader(vs, nullptr, 0); c->PSSetShader(ps, nullptr, 0); c->GSSetShader(gs, nullptr, 0);
-		c->PSSetConstantBuffers(0, 4, psCB); c->VSSetConstantBuffers(0, 3, vsCB); c->PSSetShaderResources(0, 6, psSRV);
+		c->PSSetConstantBuffers(0, 4, psCB); c->VSSetConstantBuffers(0, 3, vsCB); c->PSSetShaderResources(0, 8, psSRV);
 		c->RSSetState(rs); if (vpCount) c->RSSetViewports(vpCount, vp);
 		c->OMSetBlendState(bs, blendFactor, sampleMask); c->OMSetDepthStencilState(dss, stencilRef);
 		c->OMSetRenderTargets(1, &rtv, dsv);
@@ -86,7 +87,7 @@ public:
 	D3D11Renderer(ID3D11Device* d, ID3D11DeviceContext* c) : dev_(d), ctx_(c) { dev_->AddRef(); ctx_->AddRef(); }
 	~D3D11Renderer() override {
 		release(vs_); release(ps_); release(rayVs_); release(rayPs_); release(cbFrame_); release(cbLights_); release(cbRays_); release(rs_); release(dss_);
-		release(heldTex_); release(lmTex_);
+		release(heldTex_); release(lmTex_); release(sceneSrv_); release(sceneCopy_); release(lmSrv_); release(lmCopy_);
 		release(hitsRtv_); release(giSeedPs_); release(giStepPs_); release(cbGi_);
 		for (int i = 0; i < 2; ++i) { release(giRtv_[i]); release(giSrv_[i]); release(giTex_[i]); }
 		release(hitsTex_); release(hitsSrv_); release(maskTex_); release(maskSrv_);
@@ -149,13 +150,13 @@ public:
 	bool canCastRays() const override { return rayOk_; }
 	std::uint64_t memoryBytes() const override {
 		return (std::uint64_t)kGpuMaxRays * hitsRows_ * 4 + (std::uint64_t)maskW_ * maskH_ * 2 + (std::uint64_t)tilesW_ * tilesH_ * 8 +
-			(std::uint64_t)indexCap_ * 2 + sizeof(FrameCB) + sizeof(LightCB) * kGpuMaxLights + (std::uint64_t)kImageSlots * kLightImageSize * kLightImageSize * 4 + (std::uint64_t)giW_ * giH_ * 8 * 2;
+			(std::uint64_t)indexCap_ * 2 + sizeof(FrameCB) + sizeof(LightCB) * kGpuMaxLights + (std::uint64_t)kImageSlots * kLightImageSize * kLightImageSize * 4 + (std::uint64_t)giW_ * giH_ * 8 * 2 + copyBytes();
 	}
 	std::string stats() const override {
 		return std::string(rayOk_ ? "ray pass ready" : "ray pass not available") + ", light rows recast on the card " + std::to_string(raysCast_) +
 			", light images sent " + std::to_string(imageUploads_) + (imagesDropped_ ? ", images left out (over " + std::to_string(kImageSlots) + " in one pass) " + std::to_string(imagesDropped_) : std::string()) +
 			", obstacle map sent whole " + std::to_string(maskFullUploads_) + " times, in pieces " + std::to_string(maskPartial_) +
-			", global illumination " + (!giOk_ ? std::string("not available") : giSteps_ ? std::to_string(giW_) + "x" + std::to_string(giH_) + " grid, " + std::to_string(giSteps_) + " steps" : std::string("off"));
+			", global illumination " + (!giOk_ ? std::string("not available") : giSteps_ ? std::to_string(giW_) + "x" + std::to_string(giH_) + " grid, " + std::to_string(giSteps_) + " steps" + (wallColoursUsed_ ? ", wall colours from the previous frame (" + std::to_string(captures_) + " copies)" : std::string(", plain light colour")) : std::string("off"));
 	}
 
 	std::string describe() const override {
@@ -221,6 +222,50 @@ public:
 		else out += " (" + why + ")";
 		release(tex);
 		return out;
+	}
+	// Wall colours: the target bound when Lumen starts drawing is Fusion's picture of the frame (the scene colour check
+	// showed it holds the finished frame until the next one starts).
+	void noteTarget() override {
+		ID3D11RenderTargetView* rtv = nullptr; ID3D11DepthStencilView* dsv = nullptr;
+		ctx_->OMGetRenderTargets(1, &rtv, &dsv);
+		release(dsv);
+		if (!rtv) return;
+		ID3D11Resource* res = nullptr; rtv->GetResource(&res); release(rtv);
+		ID3D11Texture2D* tex = nullptr;
+		if (res && SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&tex)) && tex) {
+			if (tex != heldTex_) { release(heldTex_); heldTex_ = tex; heldTex_->AddRef(); }
+			release(tex);
+		}
+		release(res);
+	}
+	std::uint64_t copyBytes() const {
+		std::uint64_t b = 0; D3D11_TEXTURE2D_DESC d = {};
+		if (sceneCopy_) { sceneCopy_->GetDesc(&d); b += (std::uint64_t)d.Width * d.Height * 4; }
+		if (lmCopy_) { lmCopy_->GetDesc(&d); b += (std::uint64_t)d.Width * d.Height * 4; }
+		return b;
+	}
+	// A copy of a texture we can read in a shader, recreated when the source's size or format changes.
+	bool ensureCopy(ID3D11Texture2D* src, ID3D11Texture2D*& dst, ID3D11ShaderResourceView*& srv) {
+		D3D11_TEXTURE2D_DESC d = {}; src->GetDesc(&d);
+		if (dst) { D3D11_TEXTURE2D_DESC c = {}; dst->GetDesc(&c); if (c.Width == d.Width && c.Height == d.Height && c.Format == d.Format) return true; }
+		release(srv); release(dst);
+		if (d.SampleDesc.Count != 1) return false;
+		D3D11_TEXTURE2D_DESC n = {};
+		n.Width = d.Width; n.Height = d.Height; n.MipLevels = 1; n.ArraySize = 1; n.Format = d.Format; n.SampleDesc.Count = 1;
+		n.Usage = D3D11_USAGE_DEFAULT; n.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+		if (FAILED(dev_->CreateTexture2D(&n, nullptr, &dst)) || FAILED(dev_->CreateShaderResourceView(dst, nullptr, &srv))) { release(srv); release(dst); return false; }
+		return true;
+	}
+	void captureScene(int camX, int camY) override {
+		sceneValid_ = false;
+		if (!heldTex_ || !lmTex_ || lastPixel_ <= 0) return;
+		if (!ensureCopy(heldTex_, sceneCopy_, sceneSrv_) || !ensureCopy(lmTex_, lmCopy_, lmSrv_)) return;
+		ctx_->CopyResource(sceneCopy_, heldTex_);
+		ctx_->CopyResource(lmCopy_, lmTex_);
+		{ D3D11_TEXTURE2D_DESC d = {}; heldTex_->GetDesc(&d); captureBytes_ += (std::uint64_t)d.Width * d.Height * 4; }
+		sceneCamX_ = (float)camX; sceneCamY_ = (float)camY;
+		sceneLmX_ = lastOriginX_; sceneLmY_ = lastOriginY_; sceneLmPixel_ = lastPixel_;
+		sceneValid_ = true; ++captures_;
 	}
 	std::string probeHeld(int camX, int camY) override {
 		if (!heldTex_) return "no target remembered yet";
@@ -402,19 +447,25 @@ public:
 		if (f.giStrength > 0 && f.giW > 0 && f.giH > 0 && giOk_ && ensureGi(f.giW, f.giH)) {
 			gc.giX = f.giX; gc.giY = f.giY; gc.giW = f.giW; gc.giH = f.giH;
 			gc.cell = f.giCell; gc.strength = f.giStrength; gc.decay = f.giDecay; gc.decayDiag = std::pow(f.giDecay, 1.41421356f); gc.depth = f.giDepth;
+			const bool colours = f.giWallColours && sceneValid_;
+			gc.premultiplied = f.premultiply ? 1.0f : 0.0f; gc.wallColours = colours ? 1.0f : 0.0f; gc.prevPixel = sceneLmPixel_;
+			gc.sceneX = sceneCamX_; gc.sceneY = sceneCamY_; gc.lmX = sceneLmX_; gc.lmY = sceneLmY_;
+			wallColoursUsed_ = colours;
 			ctx_->UpdateSubresource(cbGi_, 0, nullptr, &gc, 0, 0);
 			passBytes_ += sizeof gc;
-			ID3D11ShaderResourceView* none6[6] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
-			ctx_->PSSetShaderResources(0, 6, none6);
+			ID3D11ShaderResourceView* none8[8] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
+			ctx_->PSSetShaderResources(0, 8, none8);
 			ctx_->VSSetShader(vs_, nullptr, 0); ctx_->PSSetShader(giSeedPs_, nullptr, 0);
 			ID3D11Buffer* gcb[4] = { cbFrame_, cbLights_, nullptr, cbGi_ };
 			ctx_->PSSetConstantBuffers(0, 4, gcb);
 			D3D11_VIEWPORT gvp = { 0, 0, (FLOAT)f.giW, (FLOAT)f.giH, 0, 1 };
 			ctx_->RSSetViewports(1, &gvp);
 			ctx_->OMSetRenderTargets(1, &giRtv_[0], nullptr);
-			ID3D11ShaderResourceView* seedIn[5] = { hitsSrv_, maskSrv_, nullptr, nullptr, imagesSrv_ };
-			ctx_->PSSetShaderResources(0, 5, seedIn);
+			ID3D11ShaderResourceView* seedIn[8] = { hitsSrv_, maskSrv_, nullptr, nullptr, imagesSrv_, nullptr, colours ? sceneSrv_ : nullptr, colours ? lmSrv_ : nullptr };
+			ctx_->PSSetShaderResources(0, 8, seedIn);
 			ctx_->Draw(3, 0);
+			ID3D11ShaderResourceView* noCopies[2] = { nullptr, nullptr };
+			ctx_->PSSetShaderResources(6, 2, noCopies);
 			ctx_->PSSetShader(giStepPs_, nullptr, 0);
 			int cur = 0;
 			for (int s = 0; s < f.giSteps; ++s) {
@@ -447,8 +498,8 @@ public:
 		ctx_->OMSetRenderTargets(1, &rtv, nullptr);
 		ctx_->Draw(3, 0);
 		if (tm) { ctx_->End(tm->end); ctx_->End(tm->disjoint); tm->pending = true; }
-		ID3D11ShaderResourceView* none[6] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
-		ctx_->PSSetShaderResources(0, 6, none);
+		ID3D11ShaderResourceView* none[8] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
+		ctx_->PSSetShaderResources(0, 8, none);
 		st.restore(ctx_);
 		return true;
 	}
@@ -571,7 +622,11 @@ private:
 	ID3D11PixelShader* giSeedPs_ = nullptr; ID3D11PixelShader* giStepPs_ = nullptr; ID3D11Buffer* cbGi_ = nullptr;
 	ID3D11Texture2D* giTex_[2] = { nullptr, nullptr }; ID3D11ShaderResourceView* giSrv_[2] = { nullptr, nullptr }; ID3D11RenderTargetView* giRtv_[2] = { nullptr, nullptr };
 	bool giOk_ = false; int giW_ = 0, giH_ = 0, giTexW_ = 0, giTexH_ = 0, giSteps_ = 0;
-	ID3D11Texture2D* heldTex_ = nullptr;     // scene colour check: Fusion's target when Lumen draws
+	ID3D11Texture2D* heldTex_ = nullptr;     // Fusion's target when Lumen draws (wall colours, scene colour check)
+	ID3D11Texture2D* sceneCopy_ = nullptr; ID3D11ShaderResourceView* sceneSrv_ = nullptr;   // wall colours: the previous frame
+	ID3D11Texture2D* lmCopy_ = nullptr; ID3D11ShaderResourceView* lmSrv_ = nullptr;         // and Lumen's overlay of it
+	bool sceneValid_ = false, wallColoursUsed_ = false; long captures_ = 0; std::uint64_t captureBytes_ = 0;
+	float sceneCamX_ = 0, sceneCamY_ = 0, sceneLmX_ = 0, sceneLmY_ = 0, sceneLmPixel_ = 0;
 	ID3D11Texture2D* lmTex_ = nullptr;       // scene colour check: Lumen's lightmap target
 	float lastOriginX_ = 0, lastOriginY_ = 0, lastPixel_ = 0;
 	ID3D11Texture2D* maskTex_ = nullptr; ID3D11ShaderResourceView* maskSrv_ = nullptr; int maskW_ = 0, maskH_ = 0;

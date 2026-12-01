@@ -179,6 +179,8 @@ public:
 	void setGlobalIllumination(float strength, float reach);
 	float giStrength() const { return giStrength_; }
 	float giReach() const { return giReach_; }
+	void setGiWallColours(bool on) { if (on != giWallColours_) { giWallColours_ = on; dirty_ = true; } }   // bounced light takes the walls' colours
+	bool giWallColours() const { return giWallColours_; }
 	bool colorInUse() const { return colorUsed_; }   // the last composed lightmap has colour (needs an RGBA texture)
 	void setDivisor(int d);                    // runtime quality change; drops all cached light buffers
 	void setAlign(int a);                      // see Settings::align
@@ -285,6 +287,7 @@ private:
 	bool colorUsed_ = false;
 	bool tintEnabled_ = true;
 	float giStrength_ = 0, giReach_ = 160;
+	bool giWallColours_ = true;
 	int backdropTarget_ = -1;
 	bool dirty_ = true;
 	bool moved_ = false;       // the lightmap's window moved (scrolling); recomposed unless the picture is uniform

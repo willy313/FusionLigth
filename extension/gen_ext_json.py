@@ -170,6 +170,8 @@ ACTIONS = [
       (F, "Reach in pixels: how far the bounced light travels (16 to 2048, 160 = default)")], "Effects"),
  Act("DebugSceneCheck", "Debug: scene colour check", "Debug: scene colour check %0",
      [(I, "On (1) or off (0): once a second DebugInfo shows what Fusion's screen holds when Lumen draws (size, colours at 5 points)")], "Light debug"),
+ Act("SetGiWallColours", "Set global illumination wall colours", "Set global illumination wall colours: %0",
+     [(I, "On (1) or off (0): bounced light takes the colour of the lit walls it comes from (read from the screen)")], "Effects"),
 ]
 
 # Not in the menu: the retired ones, and "Set light radius" (replaced by Set light shape and size > Circle; still works in
@@ -219,7 +221,7 @@ ACTION_MENU = [
    ("Remove shadow casting objects", ["RemoveShadowCasterObject", "RemoveObstacleRect", "---", "RemoveAllShadowCasterObjects", "ClearObstacles"]),
    ("Shadow settings", ["SetShadowShape", "SetObjectShadowLayer"]),
  ]),
- ("Effects", ["(Global effects)", "SetGlobalIllumination"]),
+ ("Effects", ["(Global effects)", "SetGlobalIllumination", "SetGiWallColours"]),
  ("Performance", ["SetQuality", "SetMaxRays", "SetShadowPrecision", "SetColoredLights", "SetFrameSkipping", "SetMaxTextureUpdates", "---", "CreateCrashReport", "CreateLogFile"]),
  ("Light debug", ["SetRenderOptions", "ShowBlendTest", "DebugShadowMask", "DebugShadowSource", "DebugBackdropMeaning", "DebugGpuPremultiply", "DebugGpuRays", "DebugStandardDrawing", "DebugSceneCheck", "---", "DebugCrashNow"]),
  "---",
