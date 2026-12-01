@@ -841,6 +841,7 @@ static void test_global_illumination() {
 	CHECK(cov(f1, gi1, 260, 280) < 235);                     // bounced light came round the end of the wall
 	CHECK(cov(f1, gi1, 340, 60) == 255 && cov(f0, gi0, 340, 60) == 255);   // nothing gets into the closed room
 	CHECK(cov(f1, gi1, 150, 150) <= cov(f0, gi0, 150, 150)); // in the light it only adds
+	for (int x = 150; x < 200; x += 2) CHECK(cov(f1, gi1, (float)x, 150) <= cov(f0, gi0, (float)x, 150));   // no dark rim beside the wall
 	CHECK(cov(f1, gi1, 392, 130) >= 248);                    // about the reach round the corner: faded out
 	// a long reach takes bigger cells, so the light always fades out within the steps (no edge where they run out)
 	{

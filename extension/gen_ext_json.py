@@ -166,8 +166,10 @@ ACTIONS = [
  Act("SetLightHaze", "Haze", "Set haze of light %0 to %1",
      [(I, "Light ID"), (F, "Haze (0 to 100): a veil of the light's colour over what it lights, like light in dusty or foggy air; shadows stay clear. Direct3D 11 only")], "Lights"),
  Act("SetGlobalIllumination", "Set global illumination", "Set global illumination to %0 %, reach %1 px",
-     [(F, "Global illumination in % (0 = off): lit walls light the space around them, round corners too. Direct3D 11 only"),
+     [(F, "Strength in %: brightness of the bounced light compared with the light hitting the walls (0 = off, 100 = as bright)"),
       (F, "Reach in pixels: how far the bounced light travels (16 to 2048, 160 = default)")], "Effects"),
+ Act("DebugSceneCheck", "Debug: scene colour check", "Debug: scene colour check %0",
+     [(I, "On (1) or off (0): once a second DebugInfo shows what Fusion's screen holds when Lumen draws (size, colours at 5 points)")], "Light debug"),
 ]
 
 # Not in the menu: the retired ones, and "Set light radius" (replaced by Set light shape and size > Circle; still works in
@@ -219,7 +221,7 @@ ACTION_MENU = [
  ]),
  ("Effects", ["(Global effects)", "SetGlobalIllumination"]),
  ("Performance", ["SetQuality", "SetMaxRays", "SetShadowPrecision", "SetColoredLights", "SetFrameSkipping", "SetMaxTextureUpdates", "---", "CreateCrashReport", "CreateLogFile"]),
- ("Light debug", ["SetRenderOptions", "ShowBlendTest", "DebugShadowMask", "DebugShadowSource", "DebugBackdropMeaning", "DebugGpuPremultiply", "DebugGpuRays", "DebugStandardDrawing", "---", "DebugCrashNow"]),
+ ("Light debug", ["SetRenderOptions", "ShowBlendTest", "DebugShadowMask", "DebugShadowSource", "DebugBackdropMeaning", "DebugGpuPremultiply", "DebugGpuRays", "DebugStandardDrawing", "DebugSceneCheck", "---", "DebugCrashNow"]),
  "---",
 ]
 

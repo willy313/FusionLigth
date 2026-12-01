@@ -217,21 +217,26 @@ float LightValue(LightData L, float2 w, out float3 rgb)
 	return v;
 }
 
-// gpuGiSample: bilinear sample of the global illumination grid at frame pixel w; wall cells count as dark.
+// gpuGiSample: bilinear sample of the global illumination grid at frame pixel w; wall cells left out, the open ones'
+// weights scaled up.
 float4 GiSample(float2 w)
 {
 	const float u = w.x / gGiP.x - gGiRect.x - 0.5, v = w.y / gGiP.x - gGiRect.y - 0.5;
 	const int x0 = (int)floor(u), y0 = (int)floor(v);
 	const float ax = u - x0, ay = v - y0;
 	float4 o = float4(0, 0, 0, 0);
+	float tw = 0;
 	[unroll] for (int k = 0; k < 4; ++k)
 	{
 		const int x = x0 + (k & 1), y = y0 + (k >> 1);
 		const float wt = ((k & 1) ? ax : 1 - ax) * ((k >> 1) ? ay : 1 - ay);
 		if (x < 0 || y < 0 || x >= gGiRect.z || y >= gGiRect.w) continue;
 		const float4 c = gGi.Load(int3(x, y, 0));
-		if (c.a > 0) o += wt * c;
+		if (c.a < 0) continue;
+		tw += wt; o += wt * c;
 	}
+	if (tw <= 0.0001) return float4(0, 0, 0, 0);
+	o /= tw;
 	if (o.a <= GI_FLOOR) return float4(0, 0, 0, 0);
 	return o * ((o.a - GI_FLOOR) / (1 - GI_FLOOR) / o.a);
 }

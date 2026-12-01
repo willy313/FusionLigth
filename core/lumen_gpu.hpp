@@ -176,6 +176,9 @@ struct GpuFrame {
 
 class GpuRenderer {
 public:
+	// Debug: what is in the render target bound when Lumen starts drawing (size, format, colours at five points of the
+	// window), to check whether Fusion's scene can be read there (colour bleeding of global illumination).
+	virtual std::string probeScene(int winW, int winH) { (void)winW; (void)winH; return "not available"; }
 	virtual ~GpuRenderer() = default;
 	// Draws the frame into the render target currently bound on the device context (Fusion's BeginRendering).
 	virtual bool render(const GpuFrame& f, std::string& error) = 0;
@@ -412,20 +415,25 @@ inline void gpuReferenceGi(const GpuFrame& f, std::vector<float>& gi) {
 // Brightness the spreading leaves at the reach (giDecay ^ giSteps). Sampling maps it to 0, so the bounced light fades out
 // smoothly instead of stopping at an edge where the steps run out.
 constexpr float kGiFloor = 0.05f;
-// Bilinear sample of the grid at frame pixel (wx, wy); wall cells count as dark; kGiFloor and below become 0.
+// Bilinear sample of the grid at frame pixel (wx, wy). Wall cells are left out and the weights of the open ones scaled up
+// (with big cells, counting them as dark drew a dark rim up to a cell wide round every wall); kGiFloor and below become 0.
 inline void gpuGiSample(const GpuFrame& f, const std::vector<float>& gi, float wx, float wy, float o[4]) {
 	const float u = wx / f.giCell - f.giX - 0.5f, v = wy / f.giCell - f.giY - 0.5f;
 	const int x0 = (int)std::floor(u), y0 = (int)std::floor(v);
 	const float ax = u - x0, ay = v - y0;
 	o[0] = o[1] = o[2] = o[3] = 0;
+	float tw = 0;
 	for (int k = 0; k < 4; ++k) {
 		const int x = x0 + (k & 1), y = y0 + (k >> 1);
 		const float w = ((k & 1) ? ax : 1 - ax) * ((k >> 1) ? ay : 1 - ay);
 		if (x < 0 || y < 0 || x >= f.giW || y >= f.giH) continue;
 		const float* c = &gi[((size_t)y * f.giW + x) * 4];
-		if (c[3] <= 0) continue;
+		if (c[3] < 0) continue;                       // a wall cell
+		tw += w;
 		for (int m = 0; m < 4; ++m) o[m] += w * c[m];
 	}
+	if (tw <= 0.0001f) { o[0] = o[1] = o[2] = o[3] = 0; return; }
+	for (int m = 0; m < 4; ++m) o[m] /= tw;
 	if (o[3] <= kGiFloor) { o[0] = o[1] = o[2] = o[3] = 0; return; }
 	const float k = (o[3] - kGiFloor) / (1 - kGiFloor) / o[3];
 	for (int m = 0; m < 4; ++m) o[m] *= k;

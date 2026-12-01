@@ -16,6 +16,7 @@
 #include "lumen_gpu_giseed_ps.h"   // g_LumenGISeedPS: global illumination, seeds
 #include "lumen_gpu_gistep_ps.h"   // g_LumenGIStepPS: global illumination, one spreading step
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <vector>
 
@@ -158,6 +159,52 @@ public:
 	std::string describe() const override {
 		const char* lv = level_ >= D3D_FEATURE_LEVEL_11_0 ? "11" : level_ >= D3D_FEATURE_LEVEL_10_1 ? "10.1" : "10";
 		return std::string("Direct3D 11, graphics level ") + lv;
+	}
+
+	// Debug: reads five pixels of the render target bound right now (before Lumen binds its own), through a small staging
+	// texture. Waits for the graphics card, so it runs only while "Debug: scene colour check" is on, once a second.
+	std::string probeScene(int winW, int winH) override {
+		ID3D11RenderTargetView* rtv = nullptr; ID3D11DepthStencilView* dsv = nullptr;
+		ctx_->OMGetRenderTargets(1, &rtv, &dsv);
+		release(dsv);
+		if (!rtv) return "no render target bound";
+		ID3D11Resource* res = nullptr; rtv->GetResource(&res); release(rtv);
+		ID3D11Texture2D* tex = nullptr;
+		if (!res || FAILED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&tex)) || !tex) { release(res); return "bound target is not a 2D texture"; }
+		release(res);
+		D3D11_TEXTURE2D_DESC d = {}; tex->GetDesc(&d);
+		char head[200];
+		std::snprintf(head, sizeof head, "bound target %ux%u, format %d, samples %u, window %dx%d", d.Width, d.Height, (int)d.Format, d.SampleDesc.Count, winW, winH);
+		std::string out = head;
+		const bool rgba8 = d.Format == DXGI_FORMAT_R8G8B8A8_UNORM || d.Format == DXGI_FORMAT_B8G8R8A8_UNORM || d.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || d.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ||
+		                   d.Format == DXGI_FORMAT_B8G8R8X8_UNORM;
+		if (d.SampleDesc.Count != 1 || !rgba8) { release(tex); return out + " (colours not read: not a plain 8-bit colour target)"; }
+		D3D11_TEXTURE2D_DESC sd = {};
+		sd.Width = 5; sd.Height = 1; sd.MipLevels = 1; sd.ArraySize = 1; sd.Format = d.Format; sd.SampleDesc.Count = 1;
+		sd.Usage = D3D11_USAGE_STAGING; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		ID3D11Texture2D* st = nullptr;
+		if (FAILED(dev_->CreateTexture2D(&sd, nullptr, &st))) { release(tex); return out + " (staging texture not created)"; }
+		const int px[5][2] = { { 1, 1 }, { 3, 1 }, { 2, 2 }, { 1, 3 }, { 3, 3 } };   // quarters of the target
+		for (int i = 0; i < 5; ++i) {
+			const UINT x = d.Width * px[i][0] / 4, y = d.Height * px[i][1] / 4;
+			D3D11_BOX b = { x, y, 0, x + 1, y + 1, 1 };
+			ctx_->CopySubresourceRegion(st, 0, (UINT)i, 0, 0, tex, 0, &b);
+		}
+		D3D11_MAPPED_SUBRESOURCE ms = {};
+		if (SUCCEEDED(ctx_->Map(st, 0, D3D11_MAP_READ, 0, &ms))) {
+			const unsigned char* p = (const unsigned char*)ms.pData;
+			const bool bgr = d.Format == DXGI_FORMAT_B8G8R8A8_UNORM || d.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB || d.Format == DXGI_FORMAT_B8G8R8X8_UNORM;
+			for (int i = 0; i < 5; ++i) {
+				const unsigned char* q = p + i * 4;
+				const int r = bgr ? q[2] : q[0], g = q[1], b = bgr ? q[0] : q[2];
+				char t[96];
+				std::snprintf(t, sizeof t, "; at %u,%u: R%d G%d B%d", d.Width * px[i][0] / 4, d.Height * px[i][1] / 4, r, g, b);
+				out += t;
+			}
+			ctx_->Unmap(st, 0);
+		} else out += " (could not read the colours)";
+		release(st); release(tex);
+		return out;
 	}
 
 	bool render(const GpuFrame& f, std::string& err) override {

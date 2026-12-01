@@ -181,8 +181,8 @@ In the order of the action menu.
 
 ### Effects
 - *Global effects*
-- **Set global illumination**: Set global illumination to <Global illumination in %> %, reach <Reach in pixels: how far the bounced light travels> px
-  - Float: Global illumination in % (0 = off): lit walls light the space around them, round corners too. Direct3D 11 only
+- **Set global illumination**: Set global illumination to <Strength in %: brightness of the bounced light compared with the light hitting the walls> %, reach <Reach in pixels: how far the bounced light travels> px
+  - Float: Strength in %: brightness of the bounced light compared with the light hitting the walls (0 = off, 100 = as bright)
   - Float: Reach in pixels: how far the bounced light travels (16 to 2048, 160 = default)
 
 ### Performance
@@ -226,6 +226,8 @@ In the order of the action menu.
   - Integer: 1 = the graphics card casts them (default), 0 = the processor does
 - **Debug: Standard mode drawing**: Debug: Standard display mode drawing <0 = Fusion blit with a full redraw every frame>
   - Integer: 0 = Fusion blit with a full redraw every frame (default), 1 = experimental: Lumen blends into the frame (faster, shows glitches)
+- **Debug: scene colour check**: Debug: scene colour check <On>
+  - Integer: On (1) or off (0): once a second DebugInfo shows what Fusion's screen holds when Lumen draws (size, colours at 5 points)
 - **Debug: crash now**: Debug: crash now (tests Create crash report)
 
 ## Conditions
