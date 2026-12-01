@@ -53,7 +53,9 @@ def compile_shaders(hlsl, proj):
     outs = (("vs_4_0", "VSMain", "g_LumenVS", "lumen_gpu_vs.h"), ("ps_4_0", "PSMain", "g_LumenPS", "lumen_gpu_ps.h"),
             ("vs_4_0", "RayVS", "g_LumenRayVS", "lumen_gpu_ray_vs.h"), ("ps_4_0", "RayPS", "g_LumenRayPS", "lumen_gpu_ray_ps.h"),
             ("ps_4_0", "GISeedPS", "g_LumenGISeedPS", "lumen_gpu_giseed_ps.h"), ("ps_4_0", "GIStepPS", "g_LumenGIStepPS", "lumen_gpu_gistep_ps.h"),
-            ("ps_4_0", "GIBlurPS", "g_LumenGIBlurPS", "lumen_gpu_giblur_ps.h"))
+            ("ps_4_0", "GIBlurPS", "g_LumenGIBlurPS", "lumen_gpu_giblur_ps.h"),
+            ("ps_4_0", "AreaSeedPS", "g_LumenAreaSeedPS", "lumen_gpu_arseed_ps.h"), ("ps_4_0", "AreaStepPS", "g_LumenAreaStepPS", "lumen_gpu_arstep_ps.h"),
+            ("ps_4_0", "AreaBlurPS", "g_LumenAreaBlurPS", "lumen_gpu_arblur_ps.h"))
     fxc = find_fxc() if sys.platform == "win32" else None
     if not fxc:
         if sys.platform == "win32":

@@ -257,6 +257,7 @@ void Engine::setGlobalIllumination(float strength, float reach) {
 	if (st != giStrength_ || re != giReach_) { giStrength_ = st; giReach_ = re; dirty_ = true; }
 }
 bool Engine::setShadowSoftness(int id, float px) { LUMEN_EDIT(id, n.shadowSoftness = std::max(0.0f, std::min(255.0f, px))) }
+bool Engine::setArea(int id, float amount) { LUMEN_EDIT(id, n.area = std::max(0.0f, std::min(1.0f, amount))) }
 bool Engine::setHaze(int id, float amount) { LUMEN_EDIT(id, n.haze = std::max(0.0f, std::min(1.0f, amount))) }
 bool Engine::setSoftness(int id, float px) { LUMEN_EDIT(id, n.softness = std::max(0.0f, std::min(10000.0f, px))) }
 bool Engine::setBrightness(int id, float b) { LUMEN_EDIT(id, n.brightness = std::max(0.0f, b)) }
@@ -349,9 +350,25 @@ void Engine::gpuFrame(GpuFrame& f) {
 		// per light effects, at the precision the graphics card gets them (8 bits each)
 		g.shadowSoft = std::round(std::min(255.0f, std::max(0.0f, L->shadowSoftness)));
 		g.haze = std::round(std::min(1.0f, std::max(0.0f, L->haze)) * 255.0f) / 255.0f;
+		g.area = std::round(std::min(1.0f, std::max(0.0f, L->area)) * 255.0f) / 255.0f;
 		g.rays = std::min(c.rays, kGpuMaxRays); g.hits = c.hits.empty() ? nullptr : c.hits.data(); g.hitsVersion = c.hitsVersion;
 		if (!g.hits && !gpuRays_) g.rays = 0;
 		f.lights.push_back(g);
+	}
+	// Area lights: a grid over the output plus the largest area light's radius (the fill of a light off screen can reach
+	// in), cells of at least 8 px and radius / 48, one step per cell of radius.
+	{
+		float maxR = 0, depth = 0;
+		for (const GpuLight& g : f.lights) if (g.area > 0) { maxR = std::max(maxR, g.radius); depth = std::max(depth, g.edge); }
+		if (maxR > 0) {
+			f.arCell = std::max(std::max(8.0f, 4.0f * d), maxR / 48.0f);
+			f.arX = (int)std::floor((f.originX - maxR) / f.arCell); f.arY = (int)std::floor((f.originY - maxR) / f.arCell);
+			f.arW = (int)std::ceil((f.originX + gw_ * d + maxR) / f.arCell) - f.arX;
+			f.arH = (int)std::ceil((f.originY + gh_ * d + maxR) / f.arCell) - f.arY;
+			f.arSteps = std::min(64, (int)std::ceil(maxR / f.arCell) + 2);
+			f.arFade = std::max(32.0f, 2 * f.arCell);
+			f.arDepth = depth;
+		} else { f.arW = f.arH = 0; f.arSteps = 0; }
 	}
 	// Bounced light goes as deep into walls as the lights do ("depth into walls"); with lights of different depths, the
 	// largest (it is one light made of all of them).
@@ -367,6 +384,7 @@ void Engine::gpuFrame(GpuFrame& f) {
 		std::min(grid_.cellsWide(), ceilDiv((ox_ + gw_) * d, C)), std::min(grid_.cellsHigh(), ceilDiv((oy_ + gh_) * d, C)) };
 	bool anyRays = gpuRays_;                         // with rays on the card the mask is kept up to date all the time
 	for (const GpuLight& g : f.lights) if (g.rays > 0) { anyRays = true; break; }
+	if (f.giStrength > 0 || f.arW > 0) anyRays = true;     // global illumination and area lights read the map too
 	const IRect& m = gpuMaskRect_;
 	const bool inside = gpuRays_ ? (m.l == 0 && m.t == 0 && m.r == grid_.cellsWide() && m.b == grid_.cellsHigh())
 	                             : (r.l >= m.l && r.t >= m.t && r.r <= m.r && r.b <= m.b);

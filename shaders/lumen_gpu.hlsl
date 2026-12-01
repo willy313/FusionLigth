@@ -50,6 +50,14 @@ cbuffer GI : register(b3)
 	float4 gGiQ;    // x: depth into walls of the bounced light (pixels); y: brightness kept per knight's move (2 and 1 cells)
 };
 
+// Area lights (see gpuReferenceArea in core/lumen_gpu.hpp)
+cbuffer Area : register(b4)
+{
+	int4 gArRect;   // first cell x, y (in cells of gArP.x pixels), width, height
+	float4 gArP;    // cell size in pixels, fade length in pixels, depth into walls, 1 = area lights in this frame
+};
+Texture2D<float4> gArea : register(t6);   // area light grid (PSMain: the result; AreaStepPS / AreaBlurPS: the previous step)
+
 // Ray pass: which rows of the ray texture to recast (one instance per row) and the texture's size.
 cbuffer Rays : register(b2)
 {
@@ -266,6 +274,33 @@ float Dither(float2 px)
 	return a - floor(a) - 0.5;
 }
 
+// gpuAreaValue: the area fill at frame pixel w (brightness; rgb its colour).
+float AreaValue(float2 w, out float3 rgb)
+{
+	rgb = float3(1, 1, 1);
+	const float u = w.x / gArP.x - gArRect.x - 0.5, v = w.y / gArP.x - gArRect.y - 0.5;
+	const int x0 = (int)floor(u), y0 = (int)floor(v);
+	const float4 wx = GiWeights(u - x0), wy = GiWeights(v - y0);
+	float4 o = float4(0, 0, 0, 0);
+	float tw = 0;
+	[unroll] for (int j = 0; j < 4; ++j)
+		[unroll] for (int i = 0; i < 4; ++i)
+		{
+			const int x = x0 - 1 + i, y = y0 - 1 + j;
+			if (x < 0 || y < 0 || x >= gArRect.z || y >= gArRect.w) continue;
+			const float4 c = gArea.Load(int3(x, y, 0));
+			if (c.a < 0) continue;
+			const float wt = wx[i] * wy[j];
+			tw += wt; o += wt * c;
+		}
+	if (tw <= 0.0001) return 0;
+	o /= tw;
+	const float m = max(o.r, max(o.g, o.b));
+	if (o.a <= 0 || m <= 0) return 0;
+	rgb = o.rgb / m;
+	return m * min(1.0, o.a / gArP.y);
+}
+
 float4 PSMain(float4 pos : SV_Position) : SV_Target
 {
 	const float2 w = gOrigin + (floor(pos.xy) + 0.5) * gPixel;
@@ -314,6 +349,31 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 			if (gTint != 0 && (rgb.r < 1 || rgb.g < 1 || rgb.b < 1)) { const float wt = 1 - min(rgb.r, min(rgb.g, rgb.b)), vw = v * wt; tw += vw; tc += vw * rgb; }
 		}
 	}
+	if (gArP.w > 0)
+	{
+		// area lights: their fill, added like one more light, in its colour
+		float3 rgb = float3(1, 1, 1);
+		float v = 0;
+		if (!InAnyWall(w)) v = AreaValue(w, rgb);
+		else
+		{
+			[unroll] for (int k = 0; k < 4; ++k)
+			{
+				if (gArP.z <= 0) break;
+				const float2 d = k == 0 ? float2(1, 0) : k == 1 ? float2(-1, 0) : k == 2 ? float2(0, 1) : float2(0, -1);
+				const float2 p = w + d * gArP.z;
+				if (InAnyWall(p)) continue;
+				float3 c;
+				const float t = AreaValue(p, c);
+				if (t > v) { v = t; rgb = c; }
+			}
+		}
+		if (v > 0)
+		{
+			lit += v;
+			if (gTint != 0 && (rgb.r < 1 || rgb.g < 1 || rgb.b < 1)) { const float wt = 1 - min(rgb.r, min(rgb.g, rgb.b)), vw = v * wt; tw += vw; tc += vw * rgb; }
+		}
+	}
 	const float a = 1 - min(1.0, gAmbient + lit);
 	float3 col = gAmbientColor;
 	float cov = a;
@@ -339,17 +399,18 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 // ---------------------------------------------------------------------------------------------------- global illumination
 // gpuGiSolid / gpuGiSeed / gpuGiStep in core/lumen_gpu.hpp, line for line. The seed pass draws one pixel per grid cell;
 // the step pass runs giSteps times, reading the previous step (gGi) and writing the next.
-bool GiSolid(int gx, int gy)
+bool GridSolid(int gx, int gy, float cell)
 {
 	[unroll] for (int sy = 0; sy < 4; ++sy)
 		[unroll] for (int sx = 0; sx < 4; ++sx)
 		{
-			const float2 p = float2(gx + (sx + 0.5) / 4, gy + (sy + 0.5) / 4) * gGiP.x;
+			const float2 p = float2(gx + (sx + 0.5) / 4, gy + (sy + 0.5) / 4) * cell;
 			const int2 c = int2(floor(p / gCell)) - gMask.xy;
 			if (c.x >= 0 && c.y >= 0 && c.x < gMask.z && c.y < gMask.w && gMaskTex.Load(int3(c, 0)) != 0) return true;
 		}
 	return false;
 }
+bool GiSolid(int gx, int gy) { return GridSolid(gx, gy, gGiP.x); }
 
 float4 GISeedPS(float4 pos : SV_Position) : SV_Target
 {
@@ -427,6 +488,86 @@ float4 GIBlurPS(float4 pos : SV_Position) : SV_Target
 			const int2 n = p + int2(dx, dy);
 			if (n.x < 0 || n.y < 0 || n.x >= gGiRect.z || n.y >= gGiRect.w) continue;
 			const float4 nb = gGi.Load(int3(n, 0));
+			if (nb.a < 0) continue;
+			const float wt = (2 - (dx != 0 ? 1 : 0)) * (2 - (dy != 0 ? 1 : 0));
+			acc += wt * nb; ws += wt;
+		}
+	return acc / ws;
+}
+
+// ---------------------------------------------------------------------------------------------------- area lights
+// gpuAreaSeed / gpuAreaStep / gpuGridBlur in core/lumen_gpu.hpp, line for line.
+float4 AreaSeedPS(float4 pos : SV_Position) : SV_Target
+{
+	const int gx = gArRect.x + (int)pos.x, gy = gArRect.y + (int)pos.y;
+	if (GridSolid(gx, gy, gArP.x)) return float4(0, 0, 0, -1);
+	float4 o = float4(0, 0, 0, 0);
+	[loop] for (uint q = 0; q < gLightCount; ++q)
+	{
+		const LightData L = gLights[q];
+		const float area = (float)((L.c.y >> 24) & 0xFF) / 255.0;
+		if (area <= 0) continue;
+		if ((int)floor(L.a.x / gArP.x) != gx || (int)floor(L.a.y / gArP.x) != gy) continue;
+		if (L.a.z <= o.a) continue;
+		const float k = area * min(1.0, L.a.w);
+		o = float4(float3((L.c.x >> 16) & 0xFF, (L.c.x >> 8) & 0xFF, L.c.x & 0xFF) / 255.0 * k, L.a.z);
+	}
+	return o;
+}
+
+bool ArOpen(int2 c)
+{
+	return c.x >= 0 && c.y >= 0 && c.x < gArRect.z && c.y < gArRect.w && gArea.Load(int3(c, 0)).a >= 0;
+}
+
+float4 AreaStepPS(float4 pos : SV_Position) : SV_Target
+{
+	const int2 p = int2(pos.xy);
+	const float4 c = gArea.Load(int3(p, 0));
+	if (c.a < 0) return c;
+	float4 best = c;
+	[unroll] for (int m = 0; m < 16; ++m)
+	{
+		const int2 d = m == 0 ? int2(1, 0) : m == 1 ? int2(-1, 0) : m == 2 ? int2(0, 1) : m == 3 ? int2(0, -1) :
+		               m == 4 ? int2(1, 1) : m == 5 ? int2(1, -1) : m == 6 ? int2(-1, 1) : m == 7 ? int2(-1, -1) :
+		               m == 8 ? int2(2, 1) : m == 9 ? int2(2, -1) : m == 10 ? int2(-2, 1) : m == 11 ? int2(-2, -1) :
+		               m == 12 ? int2(1, 2) : m == 13 ? int2(-1, 2) : m == 14 ? int2(1, -2) : int2(-1, -2);
+		const int2 n = p + d;
+		if (n.x < 0 || n.y < 0 || n.x >= gArRect.z || n.y >= gArRect.w) continue;
+		const float4 nb = gArea.Load(int3(n, 0));
+		if (nb.a <= 0) continue;
+		float len = gArP.x;
+		if (m >= 8)
+		{
+			const int2 sg = int2(sign(d.x), sign(d.y));
+			const bool wide = abs(d.x) == 2;
+			if (wide ? (!ArOpen(int2(p.x + sg.x, p.y)) || !ArOpen(p + sg)) : (!ArOpen(int2(p.x, p.y + sg.y)) || !ArOpen(p + sg))) continue;
+			len = gArP.x * 2.23606798;
+		}
+		else if (d.x != 0 && d.y != 0)
+		{
+			if (!ArOpen(int2(n.x, p.y)) && !ArOpen(int2(p.x, n.y))) continue;
+			len = gArP.x * 1.41421356;
+		}
+		const float left = nb.a - len;
+		if (left > best.a) best = float4(nb.rgb, left);
+	}
+	return best;
+}
+
+float4 AreaBlurPS(float4 pos : SV_Position) : SV_Target
+{
+	const int2 p = int2(pos.xy);
+	const float4 c = gArea.Load(int3(p, 0));
+	if (c.a < 0) return c;
+	float4 acc = float4(0, 0, 0, 0);
+	float ws = 0;
+	[unroll] for (int dy = -1; dy <= 1; ++dy)
+		[unroll] for (int dx = -1; dx <= 1; ++dx)
+		{
+			const int2 n = p + int2(dx, dy);
+			if (n.x < 0 || n.y < 0 || n.x >= gArRect.z || n.y >= gArRect.w) continue;
+			const float4 nb = gArea.Load(int3(n, 0));
 			if (nb.a < 0) continue;
 			const float wt = (2 - (dx != 0 ? 1 : 0)) * (2 - (dy != 0 ? 1 : 0));
 			acc += wt * nb; ws += wt;

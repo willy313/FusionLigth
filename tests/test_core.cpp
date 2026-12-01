@@ -815,6 +815,45 @@ static void test_light_shapes() {
 }
 
 // Light images: a mask (black blocks, transparent passes) and a projection (tints), turning with the light.
+static void test_area_light() {
+	// A closed room (walls 8 px thick round 100..300) with a pillar; the light is inside, left of the pillar.
+	auto build = [](Engine& e, float area, bool door) {
+		e.addObstacle(0, { 100, 100, 300, 108 }); e.addObstacle(0, { 100, 292, 300, 300 }); e.addObstacle(0, { 100, 100, 108, 300 });
+		if (door) { e.addObstacle(0, { 292, 100, 300, 180 }); e.addObstacle(0, { 292, 240, 300, 300 }); }   // a gap 180..240
+		else e.addObstacle(0, { 292, 100, 300, 300 });
+		e.addObstacle(0, { 210, 190, 240, 220 });          // the pillar
+		Light L = mk(1, 150, 200, 260); L.edge = 0; L.falloff = 0.5f; e.setLight(L);
+		e.setArea(1, area); e.setGpuMode(true); e.render(V);
+	};
+	auto cov = [](const GpuFrame& f, const std::vector<float>& ar, float wx, float wy) {
+		const int i = (int)((wx - f.originX) / f.pixel), j = (int)((wy - f.originY) / f.pixel);
+		return (int)(gpuReferencePixel(f, i, j, nullptr, nullptr, ar.empty() ? nullptr : &ar) >> 24);
+	};
+	Engine off(400, 400, S(2)), on(400, 400, S(2));
+	build(off, 0, false); build(on, 0.5f, false);
+	GpuFrame f0, f1; off.gpuFrame(f0); on.gpuFrame(f1);
+	CHECK(f0.arW == 0 && f1.arW > 0 && f1.arSteps > 0 && f1.lights[0].area > 0.49f && f1.lights[0].area < 0.51f);
+	std::vector<float> a0, a1; gpuReferenceArea(f0, a0); gpuReferenceArea(f1, a1);
+	CHECK(a0.empty() && a1.size() == (size_t)f1.arW * f1.arH * 4);
+	CHECK(cov(f0, a0, 270, 205) == 255);                       // behind the pillar: no direct light
+	CHECK(cov(f1, a1, 270, 205) < 160);                        // the room's fill lights it
+	CHECK(cov(f1, a1, 350, 205) == 255 && cov(f0, a0, 350, 205) == 255);   // outside the closed room: nothing
+	{ float c[3]; const float v1 = gpuAreaValue(f1, a1, 270, 205, c), v2 = gpuAreaValue(f1, a1, 130, 280, c), v3 = gpuAreaValue(f1, a1, 150, 200, c);
+	  CHECK(v1 > 0.45f && std::fabs(v1 - v2) < 0.02f && std::fabs(v1 - v3) < 0.02f); }   // evenly: the fill is the same everywhere in the room
+	// the door opens: the fill flows out through it (and only within the radius, by walking)
+	Engine door(400, 400, S(2)); build(door, 0.5f, true);
+	GpuFrame fd; door.gpuFrame(fd); std::vector<float> ad; gpuReferenceArea(fd, ad);
+	CHECK(cov(fd, ad, 320, 210) < 200);                        // just outside the door
+	CHECK(cov(fd, ad, 320, 120) < cov(fd, ad, 390, 390) || cov(fd, ad, 390, 390) == 255);   // fades with walking distance
+	// a wall too thick to walk round within the radius keeps it out
+	Engine far(400, 400, S(2));
+	far.addObstacle(0, { 0, 196, 400, 204 });                // a wall across the whole frame
+	{ Light L = mk(1, 200, 100, 150); L.edge = 0; far.setLight(L); far.setArea(1, 1); far.setGpuMode(true); far.render(V); }
+	GpuFrame ff; far.gpuFrame(ff); std::vector<float> af; gpuReferenceArea(ff, af);
+	CHECK(cov(ff, af, 200, 230) == 255 && cov(ff, af, 200, 150) < 255);
+	CHECK(on.setArea(1, 7) && on.find(1)->area == 1 && !on.setArea(99, 0.5f));
+}
+
 static void test_global_illumination() {
 	// A wall from the top down to y 300 with a gap below; the light is left of it. Right of the wall, near the gap, no
 	// direct light arrives, but light bounced off the wall's lit side comes round its end. A closed room gets none.
@@ -1253,7 +1292,7 @@ int main() {
 	test_light_inside_caster(); test_culling_and_cache(); test_selective_invalidation();
 	test_upsert_and_limits(); test_brightness_sum_clamps(); test_attachment(); test_dynamic_caster();
 	test_clear_obstacles_and_resize(); test_divisors(); test_set_divisor(); test_huge_radius(); test_shaped_casters(); test_resize_changes_cell();
-	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_backdrop_recheck(); test_align(); test_mask_decoders(); test_direct_writers(); test_gpu_matches_cpu(); test_uniform_scroll(); test_soft_compositor(); test_gpu_tiles_edges(); test_gpu_rays(); test_light_shapes(); test_light_images(); test_light_effects(); test_global_illumination();
+	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_backdrop_recheck(); test_align(); test_mask_decoders(); test_direct_writers(); test_gpu_matches_cpu(); test_uniform_scroll(); test_soft_compositor(); test_gpu_tiles_edges(); test_gpu_rays(); test_light_shapes(); test_light_images(); test_light_effects(); test_global_illumination(); test_area_light();
 	std::printf("%d checks, %d failed\n", g_checks, g_fail);
 	bench();
 	return g_fail ? 1 : 0;

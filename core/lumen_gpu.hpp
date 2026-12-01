@@ -135,6 +135,7 @@ struct GpuLight {
 	const LightImage* proj = nullptr;
 	float shadowSoft = 0;                // soft shadow: light size in whole pixels, 0..255 (0 = hard)
 	float haze = 0;                      // haze veil, 0..1 in steps of 1/255
+	float area = 0;                      // area light, 0..1 of the brightness in steps of 1/255
 };
 
 struct GpuFrame {
@@ -153,6 +154,13 @@ struct GpuFrame {
 	int giX = 0, giY = 0, giW = 0, giH = 0;   // the grid: first cell (in giCell units from the frame's corner) and size
 	int giSteps = 0;                     // spreading steps, one cell each
 	float giDecay = 1;                   // brightness kept per step (diagonal steps: giDecay ^ sqrt 2)
+	// Area lights: the open space each reaches within its radius by walking (round corners, through openings, never
+	// through walls), on a grid like global illumination's over the output plus the largest area light radius.
+	int arX = 0, arY = 0, arW = 0, arH = 0;   // the grid: first cell, size (0 = no area lights)
+	float arCell = 8;                    // pixels per cell
+	int arSteps = 0;                     // spreading steps
+	float arFade = 32;                   // the fill fades out over its last arFade pixels of walking distance
+	float arDepth = 0;                   // how deep the fill reaches into walls (the area lights' largest depth into walls)
 	float giDepth = 0;                   // how deep bounced light reaches into walls: the lights' depth into walls (the largest)
 	// obstacle mask: 16 bits per grid cell, bit k = Lumen layer k (layers above 14 share bit 14), bit 15 = backdrops
 	int maskX = 0, maskY = 0, maskW = 0, maskH = 0;   // in cells
@@ -350,14 +358,15 @@ inline float gpuLightValue(const GpuFrame& f, const GpuLight& L, float wx, float
 
 // ---- global illumination (the shader's GISeedPS / GIStepPS and the sampling in PSMain mirror these)
 // A grid cell is a wall when any of 4 x 4 points across it is in a wall of any layer (so thin walls stop bounced light).
-inline bool gpuGiSolid(const GpuFrame& f, int gx, int gy) {
+inline bool gpuGridSolid(const GpuFrame& f, int gx, int gy, float cell) {
 	for (int sy = 0; sy < 4; ++sy)
 		for (int sx = 0; sx < 4; ++sx) {
-			const float wx = (gx + (sx + 0.5f) / 4) * f.giCell, wy = (gy + (sy + 0.5f) / 4) * f.giCell;
+			const float wx = (gx + (sx + 0.5f) / 4) * cell, wy = (gy + (sy + 0.5f) / 4) * cell;
 			if (f.maskAt((int)std::floor(wx / f.cell) - f.maskX, (int)std::floor(wy / f.cell) - f.maskY) != 0) return true;
 		}
 	return false;
 }
+inline bool gpuGiSolid(const GpuFrame& f, int gx, int gy) { return gpuGridSolid(f, gx, gy, f.giCell); }
 // Seed of grid cell (x, y): a wall cell is marked a < 0; an open cell next to a wall takes the direct light there (that
 // is the light the wall bounces back); other cells start dark. rgb = colour times brightness, a = brightness (at most 1).
 inline void gpuGiSeed(const GpuFrame& f, int x, int y, float o[4]) {
@@ -418,27 +427,28 @@ inline void gpuGiStep(const GpuFrame& f, const std::vector<float>& in, std::vect
 // Smoothing after the steps: each open cell becomes the 3 x 3 tent-weighted average of the open cells around it (walls
 // left out), which takes the creases out where light from different parts of a wall meets. kGiBlurPasses passes.
 constexpr int kGiBlurPasses = 3;
-inline void gpuGiBlur(const GpuFrame& f, const std::vector<float>& in, std::vector<float>& out) {
+inline void gpuGridBlur(int W, int H, const std::vector<float>& in, std::vector<float>& out) {
 	out = in;
-	auto at = [&](int x, int y) { return &in[((size_t)y * f.giW + x) * 4]; };
-	for (int y = 0; y < f.giH; ++y)
-		for (int x = 0; x < f.giW; ++x) {
+	auto at = [&](int x, int y) { return &in[((size_t)y * W + x) * 4]; };
+	for (int y = 0; y < H; ++y)
+		for (int x = 0; x < W; ++x) {
 			if (at(x, y)[3] < 0) continue;
 			float acc[4] = { 0, 0, 0, 0 }, ws = 0;
 			for (int dy = -1; dy <= 1; ++dy)
 				for (int dx = -1; dx <= 1; ++dx) {
 					const int nx = x + dx, ny = y + dy;
-					if (nx < 0 || ny < 0 || nx >= f.giW || ny >= f.giH) continue;
+					if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
 					const float* nb = at(nx, ny);
 					if (nb[3] < 0) continue;
 					const float w = (float)((2 - (dx ? 1 : 0)) * (2 - (dy ? 1 : 0)));
 					for (int m = 0; m < 4; ++m) acc[m] += w * nb[m];
 					ws += w;
 				}
-			float* o = &out[((size_t)y * f.giW + x) * 4];
+			float* o = &out[((size_t)y * W + x) * 4];
 			for (int m = 0; m < 4; ++m) o[m] = acc[m] / ws;
 		}
 }
+inline void gpuGiBlur(const GpuFrame& f, const std::vector<float>& in, std::vector<float>& out) { gpuGridBlur(f.giW, f.giH, in, out); }
 // The whole grid: seeds, then giSteps steps. Empty when global illumination is off.
 inline void gpuReferenceGi(const GpuFrame& f, std::vector<float>& gi) {
 	gi.clear();
@@ -463,8 +473,10 @@ inline void gpuGiWeights(float t, float w[4]) {
 	const float t2 = t * t, t3 = t2 * t;
 	w[0] = (1 - t) * (1 - t) * (1 - t) / 6; w[1] = (3 * t3 - 6 * t2 + 4) / 6; w[2] = (-3 * t3 + 3 * t2 + 3 * t + 1) / 6; w[3] = t3 / 6;
 }
-inline void gpuGiSample(const GpuFrame& f, const std::vector<float>& gi, float wx, float wy, float o[4]) {
-	const float u = wx / f.giCell - f.giX - 0.5f, v = wy / f.giCell - f.giY - 0.5f;
+// Cubic B-spline sample of a grid (W x H cells of `cell` pixels, first cell at gx0, gy0) at frame pixel (wx, wy); wall
+// cells (a < 0) left out and the open ones' weights scaled up.
+inline void gpuGridSample(const std::vector<float>& g, int W, int H, int gx0, int gy0, float cell, float wx, float wy, float o[4]) {
+	const float u = wx / cell - gx0 - 0.5f, v = wy / cell - gy0 - 0.5f;
 	const int x0 = (int)std::floor(u), y0 = (int)std::floor(v);
 	float wxs[4], wys[4];
 	gpuGiWeights(u - x0, wxs); gpuGiWeights(v - y0, wys);
@@ -473,8 +485,8 @@ inline void gpuGiSample(const GpuFrame& f, const std::vector<float>& gi, float w
 	for (int j = 0; j < 4; ++j)
 		for (int i = 0; i < 4; ++i) {
 			const int x = x0 - 1 + i, y = y0 - 1 + j;
-			if (x < 0 || y < 0 || x >= f.giW || y >= f.giH) continue;
-			const float* c = &gi[((size_t)y * f.giW + x) * 4];
+			if (x < 0 || y < 0 || x >= W || y >= H) continue;
+			const float* c = &g[((size_t)y * W + x) * 4];
 			if (c[3] < 0) continue;                   // a wall cell
 			const float w = wxs[i] * wys[j];
 			tw += w;
@@ -482,6 +494,9 @@ inline void gpuGiSample(const GpuFrame& f, const std::vector<float>& gi, float w
 		}
 	if (tw <= 0.0001f) { o[0] = o[1] = o[2] = o[3] = 0; return; }
 	for (int m = 0; m < 4; ++m) o[m] /= tw;
+}
+inline void gpuGiSample(const GpuFrame& f, const std::vector<float>& gi, float wx, float wy, float o[4]) {
+	gpuGridSample(gi, f.giW, f.giH, f.giX, f.giY, f.giCell, wx, wy, o);
 	if (o[3] <= kGiFloor) { o[0] = o[1] = o[2] = o[3] = 0; return; }
 	const float k = (o[3] - kGiFloor) / (1 - kGiFloor) / o[3];
 	for (int m = 0; m < 4; ++m) o[m] *= k;
@@ -494,10 +509,86 @@ inline float gpuDither(int i, int j) {
 	return a - std::floor(a) - 0.5f;
 }
 
+// ---- area lights (the shader's AreaSeedPS / AreaStepPS / AreaBlurPS and the sampling in PSMain mirror these)
+// A cell holds rgb = colour x area strength x brightness of the area light that reaches it furthest, a = walking distance
+// still left (pixels; > 0 reached, 0 not, < 0 a wall).
+// Seed of cell (x, y): a light with an area strength whose centre is in this cell starts there with its radius to walk.
+inline void gpuAreaSeed(const GpuFrame& f, int x, int y, float o[4]) {
+	const int gx = f.arX + x, gy = f.arY + y;
+	o[0] = o[1] = o[2] = o[3] = 0;
+	if (gpuGridSolid(f, gx, gy, f.arCell)) { o[3] = -1; return; }
+	const std::uint32_t n = (std::uint32_t)(std::min)((size_t)kGpuMaxLights, f.lights.size());
+	for (std::uint32_t q = 0; q < n; ++q) {
+		const GpuLight& L = f.lights[q];
+		if (L.area <= 0) continue;
+		if ((int)std::floor(L.x / f.arCell) != gx || (int)std::floor(L.y / f.arCell) != gy) continue;
+		if (L.radius <= o[3]) continue;
+		const float k = L.area * (std::min)(1.0f, L.brightness);
+		o[0] = ((L.color >> 16) & 0xFF) / 255.0f * k; o[1] = ((L.color >> 8) & 0xFF) / 255.0f * k; o[2] = (L.color & 0xFF) / 255.0f * k;
+		o[3] = L.radius;
+	}
+}
+// One step: each open cell takes the neighbour that leaves the most walking distance after the move (the move's length
+// in pixels taken off), over the same 16 moves and wall rules as global illumination.
+inline void gpuAreaStep(const GpuFrame& f, const std::vector<float>& in, std::vector<float>& out) {
+	out = in;
+	const int W = f.arW, H = f.arH;
+	auto at = [&](int x, int y) { return &in[((size_t)y * W + x) * 4]; };
+	auto open = [&](int x, int y) { return x >= 0 && y >= 0 && x < W && y < H && at(x, y)[3] >= 0; };
+	static const int mv[16][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 }, { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 },
+	                               { 2, 1 }, { 2, -1 }, { -2, 1 }, { -2, -1 }, { 1, 2 }, { -1, 2 }, { 1, -2 }, { -1, -2 } };
+	for (int y = 0; y < H; ++y)
+		for (int x = 0; x < W; ++x) {
+			const float* c = at(x, y);
+			if (c[3] < 0) continue;
+			float best[4] = { c[0], c[1], c[2], c[3] };
+			for (int m = 0; m < 16; ++m) {
+				const int dx = mv[m][0], dy = mv[m][1], nx = x + dx, ny = y + dy;
+				if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+				const float* nb = at(nx, ny);
+				if (nb[3] <= 0) continue;
+				float len = f.arCell;
+				if (m >= 8) {
+					const int sx = dx / (dx < 0 ? -dx : dx), sy = dy / (dy < 0 ? -dy : dy);
+					const bool wide = dx == 2 || dx == -2;
+					if (wide ? (!open(x + sx, y) || !open(x + sx, y + sy)) : (!open(x, y + sy) || !open(x + sx, y + sy))) continue;
+					len = f.arCell * 2.23606798f;
+				} else if (dx && dy) {
+					if (!open(nx, y) && !open(x, ny)) continue;
+					len = f.arCell * 1.41421356f;
+				}
+				const float left = nb[3] - len;
+				if (left > best[3]) { best[0] = nb[0]; best[1] = nb[1]; best[2] = nb[2]; best[3] = left; }
+			}
+			float* o = &out[((size_t)y * W + x) * 4];
+			o[0] = best[0]; o[1] = best[1]; o[2] = best[2]; o[3] = best[3];
+		}
+}
+constexpr int kAreaBlurPasses = 2;
+inline void gpuReferenceArea(const GpuFrame& f, std::vector<float>& g) {
+	g.clear();
+	if (f.arW <= 0 || f.arH <= 0) return;
+	g.assign((size_t)f.arW * f.arH * 4, 0.0f);
+	for (int y = 0; y < f.arH; ++y) for (int x = 0; x < f.arW; ++x) gpuAreaSeed(f, x, y, &g[((size_t)y * f.arW + x) * 4]);
+	std::vector<float> next;
+	for (int s = 0; s < f.arSteps; ++s) { gpuAreaStep(f, g, next); g.swap(next); }
+	for (int s = 0; s < kAreaBlurPasses; ++s) { gpuGridBlur(f.arW, f.arH, g, next); g.swap(next); }
+}
+// The fill at frame pixel (wx, wy): brightness (0..1) and colour; it fades out over the last arFade pixels of walking.
+inline float gpuAreaValue(const GpuFrame& f, const std::vector<float>& g, float wx, float wy, float rgb[3]) {
+	float s[4]; gpuGridSample(g, f.arW, f.arH, f.arX, f.arY, f.arCell, wx, wy, s);
+	rgb[0] = rgb[1] = rgb[2] = 1;
+	const float m = (std::max)(s[0], (std::max)(s[1], s[2]));
+	if (s[3] <= 0 || m <= 0) return 0;
+	rgb[0] = s[0] / m; rgb[1] = s[1] / m; rgb[2] = s[2] / m;
+	return m * (std::min)(1.0f, s[3] / f.arFade);
+}
+
 // The pixel shader, in C++: lightmap pixel (i, j) as ARGB (alpha = coverage). Mirrors Engine::computeLight and the colour
 // composition in Engine::render, in floating point.
 // With tiles (as the shader uses them) only the tile's lights are visited; without, every light.
-inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const GpuTiles* tiles = nullptr, const std::vector<float>* gi = nullptr) {
+inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const GpuTiles* tiles = nullptr, const std::vector<float>* gi = nullptr,
+                                       const std::vector<float>* area = nullptr) {
 	const float wx = f.originX + (i + 0.5f) * f.pixel, wy = f.originY + (j + 0.5f) * f.pixel;
 	float lit = 0, tw = 0, tr = 0, tg = 0, tb = 0, hw = 0, hzr = 0, hzg = 0, hzb = 0;
 	std::uint32_t first = 0, count = (std::uint32_t)(std::min)((size_t)kGpuMaxLights, f.lights.size());
@@ -534,6 +625,27 @@ inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const Gp
 			const float v = (std::min)(1.0f, f.giStrength * s4[3]), r = s4[0] / s4[3], g = s4[1] / s4[3], b = s4[2] / s4[3];
 			lit += v; giHere = true;
 			if (f.tint && (r < 1 || g < 1 || b < 1)) { const float w = 1 - (std::min)(r, (std::min)(g, b)), vw = v * w; tw += vw; tr += vw * r; tg += vw * g; tb += vw * b; }
+		}
+	}
+	if (area && !area->empty()) {   // area lights: their fill, added like one more light, in its colour
+		float rgb[3], v = 0;
+		if (!gpuInAnyWall(f, wx, wy)) v = gpuAreaValue(f, *area, wx, wy, rgb);
+		else if (f.arDepth > 0) {
+			// inside a wall: only within the depth into walls of open space, with the fill found there
+			static const float dir[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+			for (const auto& d : dir) {
+				const float px = wx + d[0] * f.arDepth, py = wy + d[1] * f.arDepth;
+				if (gpuInAnyWall(f, px, py)) continue;
+				float c[3]; const float t = gpuAreaValue(f, *area, px, py, c);
+				if (t > v) { v = t; rgb[0] = c[0]; rgb[1] = c[1]; rgb[2] = c[2]; }
+			}
+		}
+		if (v > 0) {
+			lit += v;
+			if (f.tint && (rgb[0] < 1 || rgb[1] < 1 || rgb[2] < 1)) {
+				const float w = 1 - (std::min)(rgb[0], (std::min)(rgb[1], rgb[2])), vw = v * w;
+				tw += vw; tr += vw * rgb[0]; tg += vw * rgb[1]; tb += vw * rgb[2];
+			}
 		}
 	}
 	const float a = 1 - (std::min)(1.0f, f.ambient + lit);

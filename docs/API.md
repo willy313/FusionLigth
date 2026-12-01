@@ -7,17 +7,9 @@ Object parameters make Fusion run the action once for every selected instance of
 
 In the order of the action menu.
 
-### Ambient light
-- **Set ambient brightness**: Set ambient brightness to <Ambient brightness>
-  - Float: Ambient brightness (0 = pitch black, 100 = no darkness at all)
-- **Set ambient color**: Set ambient color to R=<Red>, G=<Green>, B=<Blue>
-  - Integer: Red (0 to 255) of the darkness
-  - Integer: Green (0 to 255) of the darkness
-  - Integer: Blue (0 to 255) of the darkness
-
 ### Lights
 
-#### Lights > Create lights
+#### Lights > Create or delete lights
 - **Create light at position**: Create light <Light ID> at X=<X position>, Y=<Y position>, radius <Radius in pixels>, brightness <Brightness>, Lumen layer <Lumen layer>
   - Integer: Light ID (-1 = pick a free one; LastCreatedLightID( gives it)
   - Float: X position
@@ -33,8 +25,6 @@ In the order of the action menu.
   - Integer: Lumen layer (lights and objects on the same Lumen layer interact: the objects cast shadows from those lights)
   - Float: Offset X from the object's hot spot
   - Float: Offset Y from the object's hot spot
-
-#### Lights > Delete lights
 - **Delete light**: Delete light <Light ID>
   - Integer: Light ID
 - **Delete all lights**: Delete all lights
@@ -82,7 +72,7 @@ In the order of the action menu.
 - **Set edge fade**: Set edge fade of light <Light ID> to <Edge fade in pixels: the light's outline fades out over this distance>
   - Integer: Light ID
   - Float: Edge fade in pixels: the light's outline fades out over this distance (cone sides, rectangle corners; 0 = a hard outline)
-- *Light images*
+- *Effects*
 
 ##### Lights > Update light > Light mask
 - **Set light mask**: Set mask of light <Light ID> to animation <Animation number>, direction <Direction> of <Active object whose animation is the mask>, <Frames per second> fps, loop <Loop>, start frame <Start frame>
@@ -107,15 +97,18 @@ In the order of the action menu.
   - Integer: Start frame (-1 = random, so lights do not move in step)
 - **Remove light projection**: Remove projection of light <Light ID>
   - Integer: Light ID
-- *Per light effects*
 
-##### Lights > Update light > Set light effect
-- **Soft shadow**: Set soft shadow of light <Light ID> to <Soft shadow: the light's size in pixels>
+##### Lights > Update light > Light effect
+- *Effects on individual lights*
+- **Soft shadow (DX11)**: Set soft shadow of light <Light ID> to <Soft shadow: the light's size in pixels>
   - Integer: Light ID
   - Float: Soft shadow: the light's size in pixels (0 = hard, up to 255); softer further from the wall. Direct3D 11 only
-- **Haze**: Set haze of light <Light ID> to <Haze>
+- **Haze (DX11)**: Set haze of light <Light ID> to <Haze>
   - Integer: Light ID
   - Float: Haze (0 to 100): a veil of the light's colour over what it lights, like light in dusty or foggy air; shadows stay clear. Direct3D 11 only
+- **Area light (DX11)**: Set area light of light <Light ID> to <Area light in % of the light's brightness> %
+  - Integer: Light ID
+  - Float: Area light in % of the light's brightness (0 = off): fills the open space the light reaches within its radius, round corners too
 - *Walls and shadows*
 - **Set light depth into walls**: Set depth into walls of light <Light ID> to <Depth into walls in pixels: how deep the light reaches into walls, lighting their side facing it>
   - Integer: Light ID
@@ -127,6 +120,12 @@ In the order of the action menu.
 - **Enable / disable light**: Set light <Light ID> on: <On>
   - Integer: Light ID
   - Integer: On (1) or off (0)
+
+#### Lights > Global light effects
+- **Set global illumination (DX11)**: Set global illumination to <Strength in %: brightness of the bounced light compared with the light hitting the walls> %, reach <Reach in pixels: how far the bounced light travels> px, depth into walls <Depth into walls in pixels: how deep the bounced light goes into walls>
+  - Float: Strength in %: brightness of the bounced light compared with the light hitting the walls (0 = off, 100 = as bright)
+  - Float: Reach in pixels: how far the bounced light travels (16 to 2048, 160 = default)
+  - Float: Depth into walls in pixels: how deep the bounced light goes into walls (-1 = as deep as the lights)
 
 #### Lights > Light settings
 - **Attach light to object**: Attach light <Light ID> to <Object to follow>, offset X=<Offset X from the object's hot spot>, Y=<Offset Y from the object's hot spot>
@@ -158,6 +157,11 @@ In the order of the action menu.
   - Integer: On (1) or off (0): backdrops whose obstacle type is Platform cast shadows too
 - **Set Fusion layer of backdrop shadows**: Set Fusion layer of backdrop shadows to <Fusion layer whose backdrops cast shadows>
   - Integer: Fusion layer whose backdrops cast shadows (0 = every layer that scrolls with the frame; a parallax layer is read only when picked by number)
+
+#### Shadows > Update shadow
+- **Set active object Lumen layer**: Set Lumen layer of <Object> to <Lumen layer>
+  - Object: Object (it casts shadows from now on)
+  - Integer: Lumen layer (lights and objects on the same Lumen layer interact: the objects cast shadows from those lights)
 - **Refresh shadows on backdrops**: Refresh shadows on backdrops
 
 #### Shadows > Remove shadow casting objects
@@ -175,15 +179,14 @@ In the order of the action menu.
 #### Shadows > Shadow settings
 - **Use exact object shapes for shadows**: Use exact object shapes for shadows: <1 = shadows follow each object's image>
   - Integer: 1 = shadows follow each object's image (its transparent parts let light through), 0 = each object's rectangle (slightly faster)
-- **Set Lumen layer of active object**: Set Lumen layer of <Object> to <Lumen layer>
-  - Object: Object (it casts shadows from now on)
-  - Integer: Lumen layer (lights and objects on the same Lumen layer interact: the objects cast shadows from those lights)
 
-### Global light effects
-- **Set global illumination**: Set global illumination to <Strength in %: brightness of the bounced light compared with the light hitting the walls> %, reach <Reach in pixels: how far the bounced light travels> px, depth into walls <Depth into walls in pixels: how deep the bounced light goes into walls>
-  - Float: Strength in %: brightness of the bounced light compared with the light hitting the walls (0 = off, 100 = as bright)
-  - Float: Reach in pixels: how far the bounced light travels (16 to 2048, 160 = default)
-  - Float: Depth into walls in pixels: how deep the bounced light goes into walls (-1 = as deep as the lights)
+### Ambient light
+- **Set ambient brightness**: Set ambient brightness to <Ambient brightness>
+  - Float: Ambient brightness (0 = pitch black, 100 = no darkness at all)
+- **Set ambient color**: Set ambient color to R=<Red>, G=<Green>, B=<Blue>
+  - Integer: Red (0 to 255) of the darkness
+  - Integer: Green (0 to 255) of the darkness
+  - Integer: Blue (0 to 255) of the darkness
 
 ### Performance
 - **Set lightmap pixel size**: Set lightmap pixel size to <Lightmap pixel size: screen pixels per lighting pixel>
@@ -220,13 +223,13 @@ In the order of the action menu.
   - Integer: Source (0 = copy + collision mask, 1 = copy + alpha plane, 2 = image bank's own mask)
 - **Debug: backdrop test meaning**: Debug: Fusion's backdrop test answers TRUE for <Meaning>
   - Integer: Meaning (0 = detect, 1 = obstacle, 2 = free space)
-- **Debug: GPU premultiplied alpha**: Debug: GPU method writes premultiplied colour <Premultiplied>
+- **Debug: GPU premultiplied alpha (DX11)**: Debug: GPU method writes premultiplied colour <Premultiplied>
   - Integer: Premultiplied (1) or not (0)
-- **Debug: GPU ray casting**: Debug: graphics card casts the shadow rays <1 = the graphics card casts them>
+- **Debug: GPU ray casting (DX11)**: Debug: graphics card casts the shadow rays <1 = the graphics card casts them>
   - Integer: 1 = the graphics card casts them (default), 0 = the processor does
 - **Debug: Standard mode drawing**: Debug: Standard display mode drawing <0 = Fusion blit with a full redraw every frame>
   - Integer: 0 = Fusion blit with a full redraw every frame (default), 1 = experimental: Lumen blends into the frame (faster, shows glitches)
-- **Debug: scene colour check**: Debug: scene colour check <On>
+- **Debug: scene colour check (DX11)**: Debug: scene colour check <On>
   - Integer: On (1) or off (0): once a second DebugInfo shows what Fusion's screen holds when Lumen draws (size, colours at 5 points)
 - **Debug: crash now**: Debug: crash now (tests Create crash report)
 
@@ -269,6 +272,7 @@ In the order of the action menu.
 - **Global illumination**: `GlobalIllumination()` returns Float
 - **Global illumination reach**: `GlobalIlluminationReach()` returns Float
 - **Global illumination depth into walls**: `GlobalIlluminationDepth()` returns Float
+- **Area light**: `LightArea(Light ID)` returns Float
 
 ## Editor properties
 
