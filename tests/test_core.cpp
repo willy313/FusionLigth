@@ -944,6 +944,9 @@ static void test_area_light() {
 		float c[3];
 		const float mid = gpuRegionValue(f1, 450, 100, c);       // half way everywhere: shown at the same place as before
 		CHECK(mid > 0.15f && mid < 0.35f && gpuRegionValue(f1, 450, 300, c) == 0);
+		const float edge = (f0.arX + f0.arW) * f0.arCell + 40;    // space that came into the grid during the fade: fading too
+		const float late = gpuRegionValue(f1, edge, 100, c);
+		CHECK(late > 0.15f && late < 0.35f);
 	}
 	{   // casts shadows 0: only the even fill shows (the light itself is not drawn); 1: the fill plus the light
 		auto run = [](bool shadows, float wx, float wy) {

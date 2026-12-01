@@ -482,7 +482,8 @@ void Engine::fillGpuMask(int cx, int cy, int w, int h, std::uint16_t* out) const
 // over the light's fade time, smaller ones (a shadow caster moving inside the room) apply at once. The wall grids and the
 // composed fill are kept and reused while nothing changes.
 // An area fill (4 floats per cell) moved from grid a to grid b (the same cell size): cells b has that a had are copied,
-// the others are taken from `rest` (on grid b) or, without it, dark open space.
+// the others take their walls (alpha) from `rest` (on grid b) with no light, or without it are dark open space: space
+// that comes into the grid during a fade fades in with the rest (it never pops in lit).
 static std::shared_ptr<std::vector<float>> moveAreaGrid(const std::vector<float>& src, int ax, int ay, int aw, int ah,
                                                         int bx, int by, int bw, int bh, const std::vector<float>* rest) {
 	auto out = std::make_shared<std::vector<float>>((size_t)bw * bh * 4, 0.0f);
@@ -490,8 +491,8 @@ static std::shared_ptr<std::vector<float>> moveAreaGrid(const std::vector<float>
 		for (int x = 0; x < bw; ++x) {
 			float* o = &(*out)[((size_t)y * bw + x) * 4];
 			const int sx = bx + x - ax, sy = by + y - ay;
-			const float* c = sx >= 0 && sy >= 0 && sx < aw && sy < ah ? &src[((size_t)sy * aw + sx) * 4] : rest ? &(*rest)[((size_t)y * bw + x) * 4] : nullptr;
-			if (c) { o[0] = c[0]; o[1] = c[1]; o[2] = c[2]; o[3] = c[3]; } else o[3] = 1;
+			if (sx >= 0 && sy >= 0 && sx < aw && sy < ah) { const float* c = &src[((size_t)sy * aw + sx) * 4]; o[0] = c[0]; o[1] = c[1]; o[2] = c[2]; o[3] = c[3]; }
+			else o[3] = rest ? (*rest)[((size_t)y * bw + x) * 4 + 3] : 1.0f;
 		}
 	return out;
 }
