@@ -99,8 +99,8 @@ start. Both files have their own checkbox under Performance; with both off Lumen
 2. **Now:** shapes from the image bank, backdrop shadows, GPU drawing in Direct3D 11 and performance work.
 3. Tune from real numbers (`DebugInfo$(`). Coloured and spot lights if wanted.
 
-Editor properties (four always-visible headings: Ambient light, Default light, Shadows, Performance; see
+Editor properties (three always-visible headings: Ambient light, Shadows, Performance; see
 `docs/API.md`; headings are Fusion "Group" rows, the blue section titles; "Folder" makes collapsible sections) were redone in one release; objects placed with an older build may need inserting again. DarkEdif hashes property titles and types, so
 change them rarely and all at once. Combo boxes are read with `GetPropertyStr` (DarkEdif's `GetPropertyNum` rejects
 them). The action menu is `ACTION_MENU` in `gen_ext_json.py` (nested groups, separators at both ends).
-Identifier `LUMN` and all action, condition and expression IDs are stable from the first release; only append.
+Identifier `LUMN` and all action, condition and expression IDs are stable from the first release; only append. Event-editor texts stay short; explanations go in the parameter prompts.

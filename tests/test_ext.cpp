@@ -22,9 +22,8 @@ std::map<int, MockBankImage> g_bank; int g_bankLocks = 0, g_bankOpen = 0, g_alph
 int g_maskLayout = 2; bool g_maskInverted = false;
 static const std::map<std::string, std::wstring> kDefaultProps = {
 	{ "Ambient brightness (%)", L"0" }, { "Ambient color", L"0" }, { "Backdrops cast shadows", L"1" },
-	{ "Shadow shape", L"Follow image transparency" }, { "Lightmap pixel size", L"2" },
-	{ "Colored lights", L"1" }, { "Light color", std::to_wstring(0xFFFFFF) }, { "Light fade from center", L"2 (smooth)" },
-	{ "Light depth into walls (px)", L"2" }, { "Light calculation frame skipping", L"0" },
+	{ "Use exact object shapes for shadows", L"1" }, { "Lightmap pixel size", L"2" },
+	{ "Colored lights", L"1" }, { "Light calculation frame skipping", L"0" },
 	{ "Fall back after a crash", L"1" }, { "Write log files", L"1" }, { "Shadow rays per light", L"1024" }, { "Shadow precision (px)", L"2" } };
 std::map<std::string, std::wstring> g_props = kDefaultProps;
 int g_unknownProps = 0;
@@ -853,7 +852,7 @@ int main() {
 		const std::string dirQ = makeDir("lumen_props"); setenv("TMPDIR", dirQ.c_str(), 1);
 		g_props = kDefaultProps;
 		g_props["Ambient brightness (%)"] = L"25"; g_props["Ambient color"] = std::to_wstring(0x804020);   // COLORREF: B=0x80 G=0x40 R=0x20
-		g_props["Shadow shape"] = L"Bounding box"; g_props["Lightmap pixel size"] = L"4";
+		g_props["Use exact object shapes for shadows"] = L"0"; g_props["Lightmap pixel size"] = L"4";
 		g_props["Backdrops cast shadows"] = L"0";
 		Frame fr; RunHeader r; r.rhFrame = &fr; EDITDATA edq; RunObject so;
 		const int unknown0 = g_unknownProps;
@@ -867,19 +866,16 @@ int main() {
 		g_props["Light calculation frame skipping"] = L"0";
 		CHECK(x.lx->frameSkipMax == 0);
 		g_props["Colored lights"] = L"1";
-		CHECK(x.lx->defaultColor == 0xFFFFFF && x.lx->defaultFalloff == 2.0f && x.lx->defaultEdge == 2.0f);
-		g_props["Light color"] = std::to_wstring(0x00A0FF); g_props["Light fade from center"] = L"1.5"; g_props["Light depth into walls (px)"] = L"6";
+		// new lights start white, center fade 1, depth into walls 16 (no properties for them any more)
+		CHECK(x.lx->defaultColor == 0xFFFFFF && x.lx->defaultFalloff == 1.0f && x.lx->defaultEdge == 16.0f);
 		{
-			Extension x4(&r, &so, &edq);
-			CHECK(x4.lx->defaultColor == 0xFFA000 && x4.lx->defaultFalloff == 1.5f && x4.lx->defaultEdge == 6.0f);
-			x4.CreateLight(1, 100, 100, 80, 50, 2);
-			const lumen::Light* L = x4.lx->engine.find(1);
-			CHECK(L && L->color == 0xFFA000 && L->falloff == 1.5f && L->edge == 6.0f && L->layer == 2 && std::fabs(L->brightness - 0.5f) < 1e-6f);
-			CHECK(std::fabs(x4.LightBrightness(1) - 50.0f) < 1e-4f);
+			x.CreateLight(1, 100, 100, 80, 50, 2);
+			const lumen::Light* L = x.lx->engine.find(1);
+			CHECK(L && L->color == 0xFFFFFF && L->falloff == 1.0f && L->edge == 16.0f && L->layer == 2 && std::fabs(L->brightness - 0.5f) < 1e-6f);
+			CHECK(std::fabs(x.LightBrightness(1) - 50.0f) < 1e-4f);
+			x.DeleteLight(1);
 		}
-		g_props["Light color"] = std::to_wstring(0xFFFFFF); g_props["Light fade from center"] = L"2 (smooth)";
-		g_props["Light depth into walls (px)"] = L"2";
-		g_props["Shadow shape"] = L"Follow image transparency"; g_props["Lightmap pixel size"] = L"3";
+		g_props["Use exact object shapes for shadows"] = L"1"; g_props["Lightmap pixel size"] = L"3";
 		{ Extension x2(&r, &so, &edq); CHECK(x2.lx->shapeMode == 1 && x2.lx->engine.settings().divisor == 3); }   // any whole number
 		g_props["Lightmap pixel size"] = L"16";
 		{ Extension x5(&r, &so, &edq); CHECK(x5.lx->engine.settings().divisor == 16); }
@@ -962,8 +958,22 @@ int main() {
 		x.SetAmbient(0);
 		// simple backdrop switch keeps the other backdrop options
 		x.SetBackdropShadows(1, 2, 2, 0);
-		x.SetBackdropShadowsOn(0); CHECK(!x.lx->backdropObstacles && std::wcsstr(x.DebugInfo(), L"backdrops off") != nullptr);
-		x.SetBackdropShadowsOn(1); CHECK(x.lx->backdropObstacles && x.lx->backdropFusionLayer == 1 && !x.lx->backdropPlatforms && x.lx->engine.backdropTarget() == 2);
+		x.SetBackdropShadowsOn(0, 2); CHECK(!x.lx->backdropObstacles && std::wcsstr(x.DebugInfo(), L"backdrops off") != nullptr);
+		x.SetBackdropShadowsOn(1, 3); CHECK(x.lx->backdropObstacles && x.lx->backdropFusionLayer == 1 && !x.lx->backdropPlatforms && x.lx->engine.backdropTarget() == 3);
+		// the split backdrop actions: platforms, Fusion layer, and the Lumen layer with on/off
+		x.SetBackdropPlatformShadows(1); CHECK(x.lx->backdropPlatforms && x.lx->backdropFusionLayer == 1);
+		x.SetBackdropFusionLayer(0); CHECK(x.lx->backdropFusionLayer == -1 && x.lx->backdropPlatforms);
+		x.SetBackdropFusionLayer(3); CHECK(x.lx->backdropFusionLayer == 2);
+		x.SetBackdropShadowsOn(1, -1); CHECK(x.lx->engine.backdropTarget() == -1);
+		// light inside an obstacle: its center in a wall that blocks it
+		x.CreateLight(77, 505, 505, 60, 100, 4);
+		CHECK(!x.LightInsideObstacle(77) && !x.LightInsideObstacle(12345));
+		x.AddObstacleRect(500, 500, 20, 20, 4); x.LumenHandle();
+		CHECK(x.LightInsideObstacle(77));
+		x.SetLightShadowLayer(77, 5); CHECK(!x.LightInsideObstacle(77));   // a wall on another Lumen layer does not block it
+		x.SetLightShadowLayer(77, 4);
+		x.ClearObstacles(-1); x.LumenHandle(); CHECK(!x.LightInsideObstacle(77));   // -1 = every layer
+		x.DeleteLight(77);
 		setenv("TMPDIR", dir1.c_str(), 1);
 	}
 	// ---- review fixes

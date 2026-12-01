@@ -67,8 +67,10 @@ struct LumenState {
 	int runCount = 0;                // rectangles strategy: number of blits per draw
 	int lastLightId = 0, nextAutoId = 1;
 	// Defaults for new lights (the "Default light" properties and their actions)
+	// What new lights start with: white, center fade 1 (even), depth into walls 16 px. Not properties: "On light created"
+	// sets other starting values (the hidden "Set default ..." actions still change these).
 	std::uint32_t defaultColor = 0xFFFFFF;   // 0xRRGGBB
-	float defaultFalloff = 2, defaultEdge = 2;
+	float defaultFalloff = 1, defaultEdge = 16;
 	std::string lastError;
 	std::wstring scratchW;           // backing store for text expressions
 	double lastRenderMs = 0, lastMaskMs = 0;

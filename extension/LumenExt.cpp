@@ -1451,8 +1451,8 @@ static std::uint32_t rgbFrom(int r, int g, int b) {
 
 // Editor properties. Combo boxes are read as their item text (DarkEdif's GetPropertyNum does not accept them), so the
 // leading number of the text is used ("2 (balanced)" -> 2, "One texture" -> 0).
-void Extension::LumenInit(float ambientPercent, int ambientColor, int lightColor, const std::wstring& lightFade, float edgeLighting,
-	bool backdropObstacles, const std::wstring& shadowShape,
+void Extension::LumenInit(float ambientPercent, int ambientColor,
+	bool backdropObstacles, bool exactShapes,
 	float pixelSize, float maxRays, float shadowPrecision, bool coloredLights, float frameSkipping, bool crashFallback, bool logFiles, int objW, int objH) {
 	// File settings first: they decide whether the crumbs below are written, and under which name.
 	g_crashMemory = crashFallback;
@@ -1485,13 +1485,9 @@ void Extension::LumenInit(float ambientPercent, int ambientColor, int lightColor
 	lx->backdropObstacles = backdropObstacles;
 	lx->engine.setAmbient((std::max)(0.0f, (std::min)(100.0f, ambientPercent)) / 100.0f);
 	lx->engine.setAmbientColor(fromColorRef((std::uint32_t)ambientColor));
-	lx->shapeMode = shadowShape.rfind(L"Bounding", 0) == 0 ? 0 : 1;
+	lx->shapeMode = exactShapes ? 1 : 0;
 	lx->engine.setTintEnabled(coloredLights);
 	lx->frameSkipMax = (std::max)(0, (std::min)(10, (int)frameSkipping));
-	lx->defaultColor = fromColorRef((std::uint32_t)lightColor);
-	const double fade = std::wcstod(lightFade.c_str(), nullptr);   // "2 (smooth)" -> 2
-	lx->defaultFalloff = fade >= 0.1 && fade <= 16 ? (float)fade : 2.0f;
-	lx->defaultEdge = (std::max)(0.0f, (std::min)(64.0f, edgeLighting));
 	crumb("init: ambient " + std::to_string((int)ambientPercent) + "%, fade " + std::to_string(lx->defaultFalloff) + ", edge " + std::to_string(lx->defaultEdge) + ", shape mode " + std::to_string(lx->shapeMode));
 	lx->scanner.reset(fw, fh, st.cell);
 	int ow = objW, oh = objH;
@@ -1955,7 +1951,7 @@ void Extension::DetachLight(int p0) { if (!lx->engine.detach(p0)) fail(*lx, "Det
 void Extension::AddObstacleRect(int p0, int p1, int p2, int p3, int p4) {
 	lx->engine.addObstacle(lumenLayer(p4), lumen::IRect{ p0, p1, p0 + p2, p1 + p3 });
 }
-void Extension::ClearObstacles(int p0) { lx->engine.clearObstacles(lumenLayer(p0)); }
+void Extension::ClearObstacles(int p0) { if (p0 < 0) lx->engine.clearAllObstacles(); else lx->engine.clearObstacles(lumenLayer(p0)); }   // -1 = every layer
 void Extension::RemoveObstacleRect(int p0, int p1, int p2, int p3) {
 	if (!lx->engine.removeObstacleAnyLayer(lumen::IRect{ p0, p1, p0 + p2, p1 + p3 }))
 		lx->lastError = "Remove shadow at custom rectangle: no rectangle with exactly that position and size";
@@ -2123,11 +2119,25 @@ void Extension::SetFrameSkipping(int p0) { lx->frameSkipMax = (std::max)(0, (std
 
 void Extension::SetColoredLights(int p0) { lx->engine.setTintEnabled(p0 != 0); }
 
-void Extension::SetBackdropShadowsOn(int p0) {
+void Extension::SetBackdropShadowsOn(int p0, int p1) {
 	LumenState& S = *lx;
 	S.backdropObstacles = p0 != 0;
+	S.engine.setBackdropTarget(p1 >= 0 ? p1 : -1);      // -1 = lights of every Lumen layer
 	S.backdropReset = true;
 	if (!S.backdropObstacles) { S.engine.clearBackdrops(); S.backdropStatus = "off"; }
+}
+void Extension::SetBackdropPlatformShadows(int p0) {
+	LumenState& S = *lx;
+	if (S.backdropPlatforms == (p0 != 0)) return;
+	S.backdropPlatforms = p0 != 0;
+	S.backdropReset = true;
+}
+void Extension::SetBackdropFusionLayer(int p0) {
+	LumenState& S = *lx;
+	const int l = p0 > 0 ? p0 - 1 : -1;                 // Fusion layers are 1-based here; 0 = every layer that scrolls with the frame
+	if (S.backdropFusionLayer == l) return;
+	S.backdropFusionLayer = l;
+	S.backdropReset = true;
 }
 
 // Retired actions (removed PNG method): kept so later action IDs stay the same; they do nothing.
@@ -2184,6 +2194,14 @@ void Extension::ShowBlendTest(int p0) {
 
 bool Extension::OnLightCreated() { return true; }
 bool Extension::LightExists(int p0) { return lx->engine.find(p0) != nullptr; }
+// The light's center is in a wall cell that blocks it: its own Lumen layer's walls, or backdrops when they block that layer.
+bool Extension::LightInsideObstacle(int p0) {
+	const lumen::Light* l = lx->engine.find(p0);
+	if (!l) return false;
+	const auto& g = lx->engine.grid();
+	const int c = g.cell(), cx = (int)std::floor(l->x / c), cy = (int)std::floor(l->y / c);
+	return g.solid(l->layer, cx, cy) || (lx->engine.backdropAffects(l->layer) && g.solid(lumen::kBackdropLayer, cx, cy));
+}
 
 // ------------------------------------------------------------------ expressions
 
