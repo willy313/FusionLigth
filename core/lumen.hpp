@@ -39,6 +39,7 @@ struct Light {
 	float haze = 0;              // haze: 0..1, a veil of the light's colour over what it lights (light in the air)
 	float area = 0;              // area light: 0..1 of its brightness, filling the whole enclosed space the light is in
 	float areaFade = 0.3f;       // area light: seconds the fill takes to change when the lit space changes (0 = at once)
+	bool areaHide = false;       // area light: everything outside its fill is dark (other lights, spill, bounced light)
 	bool areaShadows = true;     // area light: true = the fill plus the light itself (its shape and shadows); false = only
 	                             // the fill, the light itself is not drawn
 	float spill = 0;             // light spill: 0..1 of its brightness, filling the open space within its radius by walking
@@ -166,7 +167,8 @@ public:
 	bool setShadowSoftness(int id, float px);   // soft shadow (0 = hard)
 	bool setHaze(int id, float amount);         // 0..1
 	bool setArea(int id, float amount);         // area light, 0..1
-	bool setAreaFill(int id, float fadeSeconds, bool shadows);   // area light: fade time, fill shaded by the light's shadows
+	bool setAreaFill(int id, float fadeSeconds, bool shadows, bool hideOutside = false);   // area light: fade time, the light
+	                                                                                     // drawn too, all light outside the fill hidden
 	bool setSpill(int id, float amount);        // light spill, 0..1
 	void advanceTime(double seconds);           // the game's clock, for fades (the extension calls it every frame)
 	// Area lights: whether the walls round the window have all been read (the extension's backdrop reading). A new area

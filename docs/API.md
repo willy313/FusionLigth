@@ -106,11 +106,12 @@ In the order of the action menu.
 - **Haze (DX11)**: Set haze of light <Light ID> to <Haze>
   - Integer: Light ID
   - Float: Haze (0 to 100): a veil of the light's colour over what it lights, like light in dusty or foggy air; shadows stay clear. Direct3D 11 only
-- **Area light (DX11)**: Set area light of light <Light ID> to <Area light in percent of the light's brightness> percent, fade <Fade in seconds when the lit space changes, e.g. a door opens> s, casts shadows <Casts shadows>
+- **Area light (DX11)**: Set area light of light <Light ID> to <Area light in percent of the light's brightness> percent, fade <Fade in seconds when the lit space changes, e.g. a door opens> s, casts shadows <Casts shadows>, hide lights not in fill <Hide lights not in fill>
   - Integer: Light ID
   - Float: Area light in percent of the light's brightness (0 = off): fills the whole enclosed space the light is in
   - Float: Fade in seconds when the lit space changes, e.g. a door opens (0 = at once)
   - Integer: Casts shadows (1 = the fill plus the light itself, with its shape and shadows; 0 = only the even fill)
+  - Integer: Hide lights not in fill (1 = everything outside the fill is dark: other lights, spill and bounced light; 0 = shown)
 - **Light spill (DX11)**: Set light spill of light <Light ID> to <Light spill in percent of the light's brightness> percent
   - Integer: Light ID
   - Float: Light spill in percent of the light's brightness (0 = off): fills the open space within the light's radius, round corners too

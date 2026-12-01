@@ -38,6 +38,7 @@ need('"AreaSeedPS"' in asm and '"AreaStepPS"' in asm and '"AreaBlurPS"' in asm a
 need("L.spill * 255.0f" in d3d and "<< 24);   // light spill" in d3d and "(L.c.y >> 24) & 0xFF" in hlsl, "light spill strength packed above the haze (bits 24-31 of the solid mask)")
 need("gpuAreaNoShadow(L) * 255.0f" in d3d and "(L.c.z >> 24) & 0xFF" in hlsl, "area light without shadows: its fill strength in bits 24-31 of the shape word on both sides")
 need("PSGetShaderResources(0, 8, psSRV)" in d3d and "PSGetConstantBuffers(0, 5, psCB)" in d3d, "the 8 shader resources and 5 constant buffers used are saved and restored")
+need("c[3] + 0.5f) << 24" in d3d and "(a - 1) / 254.0" in hlsl and "(a - 1) / 254.0f" in hpp and "f.arHide ? 4 : 0" in d3d, "area fill alpha: 0 wall, 1 + 254 x hiding cover, the same on both sides")
 need("soft shadow" in hlsl and "(L.c.x >> 24)" in hlsl and "<< 24)" in d3d, "soft shadow size packed above the colour")
 tile = re.search(r"constexpr int kGpuTile = (\d+);", hpp)
 need(tile and ("static const uint TILE = %s;" % tile.group(1)) in hlsl, "shader TILE must equal kGpuTile")

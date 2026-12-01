@@ -171,10 +171,11 @@ ACTIONS = [
       (F, "Depth into walls in pixels: how deep the bounced light goes into walls (-1 = as deep as the lights)")], "Effects"),
  Act("DebugSceneCheck", "Debug: scene colour check (DX11)", "Debug: scene colour check %0",
      [(I, "On (1) or off (0): once a second DebugInfo shows what Fusion's screen holds when Lumen draws (size, colours at 5 points)")], "Light debug"),
- Act("SetLightArea", "Area light (DX11)", "Set area light of light %0 to %1 percent, fade %2 s, casts shadows %3",
+ Act("SetLightArea", "Area light (DX11)", "Set area light of light %0 to %1 percent, fade %2 s, casts shadows %3, hide lights not in fill %4",
      [(I, "Light ID"), (F, "Area light in percent of the light's brightness (0 = off): fills the whole enclosed space the light is in"),
       (F, "Fade in seconds when the lit space changes, e.g. a door opens (0 = at once)"),
-      (I, "Casts shadows (1 = the fill plus the light itself, with its shape and shadows; 0 = only the even fill)")], "Lights"),
+      (I, "Casts shadows (1 = the fill plus the light itself, with its shape and shadows; 0 = only the even fill)"),
+      (I, "Hide lights not in fill (1 = everything outside the fill is dark: other lights, spill and bounced light; 0 = shown)")], "Lights"),
  Act("SetLightSpill", "Light spill (DX11)", "Set light spill of light %0 to %1 percent",
      [(I, "Light ID"), (F, "Light spill in percent of the light's brightness (0 = off): fills the open space within the light's radius, round corners too")], "Lights"),
 ]

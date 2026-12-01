@@ -54,10 +54,10 @@ cbuffer GI : register(b3)
 cbuffer Area : register(b4)
 {
 	int4 gArRect;   // first cell x, y (in cells of gArP.x pixels), width, height
-	float4 gArP;    // cell size in pixels, fade length in pixels, depth into walls, flags: 1 = mode 0 grid, 2 = mode 1 fill
+	float4 gArP;    // cell size in pixels, fade length in pixels, depth into walls, flags: 1 = spill grid, 2 = area fill, 4 = hide outside it
 };
 Texture2D<float4> gArea : register(t6);   // area light grid (PSMain: the result; AreaStepPS / AreaBlurPS: the previous step)
-Texture2D<float4> gRegion : register(t7); // area lights: the fill per cell (rgb), a = 1 open, 0 wall (made on the processor)
+Texture2D<float4> gRegion : register(t7); // area lights: the fill per cell (rgb); a x 255 = 0 wall, 1 + 254 x hiding cover (made on the processor)
 
 // Ray pass: which rows of the ray texture to recast (one instance per row) and the texture's size.
 cbuffer Rays : register(b2)
@@ -193,7 +193,7 @@ float RegionValue(float2 w, out float3 rgb)
 			const int x = x0 - 1 + i, y = y0 - 1 + j;
 			if (x < 0 || y < 0 || x >= gArRect.z || y >= gArRect.w) continue;
 			const float4 c = gRegion.Load(int3(x, y, 0));
-			if (c.a < 0.5) continue;
+			if (c.a * 255 < 0.5) continue;
 			const float wt = wx[i] * wy[j];
 			tw += wt; o += wt * c.rgb;
 		}
@@ -202,6 +202,26 @@ float RegionValue(float2 w, out float3 rgb)
 	if (m <= 0) return 0;
 	rgb = o / tw / m;
 	return min(1.0, m);
+}
+
+// gpuRegionCover: how much of w is inside a fill that hides the light outside it.
+float RegionCover(float2 w)
+{
+	const float u = w.x / gArP.x - gArRect.x - 0.5, v = w.y / gArP.x - gArRect.y - 0.5;
+	const int x0 = (int)floor(u), y0 = (int)floor(v);
+	const float4 wx = GiWeights(u - x0), wy = GiWeights(v - y0);
+	float o = 0, tw = 0;
+	[unroll] for (int j = 0; j < 4; ++j)
+		[unroll] for (int i = 0; i < 4; ++i)
+		{
+			const int x = x0 - 1 + i, y = y0 - 1 + j;
+			if (x < 0 || y < 0 || x >= gArRect.z || y >= gArRect.w) continue;
+			const float a = gRegion.Load(int3(x, y, 0)).a * 255;
+			if (a < 0.5) continue;
+			const float wt = wx[i] * wy[j];
+			tw += wt; o += wt * (a - 1) / 254.0;
+		}
+	return tw > 0.0001 ? saturate(o / tw) : 0;
 }
 
 // gpuLightValue in core/lumen_gpu.hpp: one light's brightness at frame pixel w (shape, shadow, soft shadow, light images)
@@ -413,6 +433,12 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 			lit += v;
 			if (gTint != 0 && (rgb.r < 1 || rgb.g < 1 || rgb.b < 1)) { const float wt = 1 - min(rgb.r, min(rgb.g, rgb.b)), vw = v * wt; tw += vw; tc += vw * rgb; }
 		}
+	}
+	if (((uint)gArP.w & 4) != 0)
+	{
+		// an area light hides the light outside its fill (gpuRegionCover)
+		const float k = RegionCover(w);
+		lit *= k; tw *= k; tc *= k; hw *= k; hc *= k;
 	}
 	const float a = 1 - min(1.0, gAmbient + lit);
 	float3 col = gAmbientColor;

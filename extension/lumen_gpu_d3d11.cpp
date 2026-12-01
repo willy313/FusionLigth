@@ -433,8 +433,8 @@ public:
 				auto q = [](float x) { return (std::uint32_t)(std::min)(255.0f, (std::max)(0.0f, x * 255.0f + 0.5f)); };
 				for (int y = 0; y < bh; ++y)
 					for (int x = 0; x < bw; ++x) {
-						const float* c = &(*f.arRegion)[((size_t)(by + y) * f.arW + (bx + x)) * 4];   // alpha: 0 wall, 1 open
-						regBytes_[(size_t)y * bw + x] = q(c[0]) | (q(c[1]) << 8) | (q(c[2]) << 16) | (q(c[3]) << 24);
+						const float* c = &(*f.arRegion)[((size_t)(by + y) * f.arW + (bx + x)) * 4];   // alpha as it is: 0 wall, 1..255 open (+ hiding cover)
+						regBytes_[(size_t)y * bw + x] = q(c[0]) | (q(c[1]) << 8) | (q(c[2]) << 16) | ((std::uint32_t)(std::min)(255.0f, c[3] + 0.5f) << 24);
 					}
 				D3D11_BOX box = { (UINT)bx, (UINT)by, 0, (UINT)(bx + bw), (UINT)(by + bh), 1 };
 				ctx_->UpdateSubresource(regTex_, 0, part ? &box : nullptr, regBytes_.data(), (UINT)(bw * 4), 0);
@@ -444,7 +444,7 @@ public:
 		}
 		if (f.arW > 0 && f.arH > 0 && arOk_ && (f.arSteps > 0 || regResult) && (f.arSteps == 0 || ensureArea(f.arW, f.arH))) {
 			ac.arX = f.arX; ac.arY = f.arY; ac.arW = f.arW; ac.arH = f.arH; ac.cell = f.arCell; ac.fade = f.arFade; ac.depth = f.arDepth;
-			ac.on = (float)((f.arSteps > 0 ? 1 : 0) | (regResult ? 2 : 0));
+			ac.on = (float)((f.arSteps > 0 ? 1 : 0) | (regResult ? 2 : 0) | (regResult && f.arHide ? 4 : 0));
 			ctx_->UpdateSubresource(cbAr_, 0, nullptr, &ac, 0, 0);
 			passBytes_ += sizeof ac;
 		}

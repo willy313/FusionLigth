@@ -943,6 +943,21 @@ static void test_area_light() {
 		GpuFrame ff; fresh.gpuFrame(ff);
 		CHECK(ff.arRegion && f1.arRegion && *ff.arRegion == *f1.arRegion);
 	}
+	{   // hide lights not in the fill: a light in the room next door goes dark; the lit room and its walls keep theirs
+		auto run = [](bool hide, float wx, float wy) {
+			Engine e(400, 400, S(2));
+			e.addObstacle(0, { 200, 0, 216, 400 });                // room A 0..200, room B 216..400
+			Light A = mk(1, 60, 200, 100); A.edge = 0; e.setLight(A);
+			Light B = mk(2, 300, 200, 150); B.edge = 0; e.setLight(B);
+			e.setArea(1, 0.4f); e.setAreaFill(1, 0, true, hide); e.setGpuMode(true); e.render(V);
+			GpuFrame f; e.gpuFrame(f);
+			CHECK(f.arHide == hide);
+			return (int)(gpuReferencePixel(f, (int)((wx - f.originX) / f.pixel), (int)((wy - f.originY) / f.pixel)) >> 24);
+		};
+		CHECK(run(false, 300, 200) < 100 && run(true, 300, 200) == 255);   // light B: shown, or hidden
+		CHECK(run(true, 60, 200) == run(false, 60, 200));                   // room A: the same
+		CHECK(run(true, 100, 300) == run(false, 100, 300));                 // room A's fill: the same
+	}
 	{   // walls read after the fill was made (far from the light) are drawn at once, and the fill follows them
 		Engine e(400, 400, S(2));
 		Light L = mk(1, 60, 200, 50); L.edge = 0; e.setLight(L);

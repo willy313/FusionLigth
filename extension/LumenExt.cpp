@@ -2316,8 +2316,8 @@ float Extension::GlobalIlluminationReach() { return lx->engine.giReach(); }
 void Extension::SetLightSoftShadow(int p0, float p1) { if (!lx->engine.setShadowSoftness(p0, p1)) fail(*lx, "Soft shadow: no such light", p0); }
 void Extension::SetLightSpill(int p0, float p1) { if (!lx->engine.setSpill(p0, p1 / 100.0f)) fail(*lx, "Light spill: no such light", p0); }
 float Extension::LightSpill(int p0) { auto* l = lx->engine.find(p0); return l ? l->spill * 100.0f : 0.0f; }
-void Extension::SetLightArea(int p0, float p1, float p2, int p3) {
-	if (!lx->engine.setArea(p0, p1 / 100.0f) || !lx->engine.setAreaFill(p0, p2, p3 != 0)) fail(*lx, "Area light: no such light", p0);
+void Extension::SetLightArea(int p0, float p1, float p2, int p3, int p4) {
+	if (!lx->engine.setArea(p0, p1 / 100.0f) || !lx->engine.setAreaFill(p0, p2, p3 != 0, p4 != 0)) fail(*lx, "Area light: no such light", p0);
 }
 float Extension::LightArea(int p0) { auto* l = lx->engine.find(p0); return l ? l->area * 100.0f : 0.0f; }
 void Extension::SetLightHaze(int p0, float p1) { if (!lx->engine.setHaze(p0, p1 / 100.0f)) fail(*lx, "Haze: no such light", p0); }

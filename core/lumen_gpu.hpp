@@ -136,7 +136,8 @@ struct GpuLight {
 	float shadowSoft = 0;                // soft shadow: light size in whole pixels, 0..255 (0 = hard)
 	float haze = 0;                      // haze veil, 0..1 in steps of 1/255
 	float area = 0;                      // area light (the whole enclosed space, filled on the processor), 0..1 in steps of 1/255
-	bool areaShadows = true;             // area light: false = no shadows of its own inside its fill (see gpuLightValue)
+	bool areaShadows = true;             // area light: false = only its fill shows, the light itself is not drawn
+	bool areaHide = false;               // area light: all light outside its fill is hidden
 	float spill = 0;                     // light spill (within the radius, by walking), 0..1 in steps of 1/255
 };
 
@@ -163,13 +164,14 @@ struct GpuFrame {
 	int arSteps = 0;                     // spreading steps
 	float arFade = 32;                   // the fill fades out over its last arFade pixels of walking distance
 	float arDepth = 0;                   // how deep the fill reaches into walls (the area lights' largest depth into walls)
-	// Area lights: per grid cell rgb = the fill (colour x strength, faded), a = 0 a wall (left out when sampling), 1 open.
-	// Null when no light uses it;
+	// Area lights: per grid cell rgb = the fill (colour x strength, faded), a = 0 a wall (left out when sampling), else
+	// 1 + 254 x how much of the cell is inside a fill that hides the light outside it. Null when no light uses it;
 	// arRegionVersion changes whenever it changes (kept by the engine, shared, never copied).
 	std::shared_ptr<const std::vector<float>> arRegion;
 	std::uint64_t arRegionVersion = 0;
 	// the cells that changed since the previous version (arRegionVersion - 1); arBoxW < 0 = all of it
 	int arBoxX = 0, arBoxY = 0, arBoxW = -1, arBoxH = 0;
+	bool arHide = false;                 // some area light hides the light outside its fill (gpuRegionCover)
 	float giDepth = 0;                   // how deep bounced light reaches into walls: the lights' depth into walls (the largest)
 	// obstacle mask: 16 bits per grid cell, bit k = Lumen layer k (layers above 14 share bit 14), bit 15 = backdrops
 	int maskX = 0, maskY = 0, maskW = 0, maskH = 0;   // in cells
@@ -611,6 +613,27 @@ inline float gpuRegionValue(const GpuFrame& f, float wx, float wy, float rgb[3])
 	rgb[0] = o[0] / tw / m; rgb[1] = o[1] / tw / m; rgb[2] = o[2] / tw / m;
 	return (std::min)(1.0f, m);
 }
+// How much of frame pixel (wx, wy) is inside a fill that hides the light outside it (0..1): cubic over the open cells,
+// walls left out (so the walls round the lit room keep their light).
+inline float gpuRegionCover(const GpuFrame& f, float wx, float wy) {
+	if (!f.arRegion || f.arRegion->empty()) return 1;
+	const std::vector<float>& R = *f.arRegion;
+	const float u = wx / f.arCell - f.arX - 0.5f, v = wy / f.arCell - f.arY - 0.5f;
+	const int x0 = (int)std::floor(u), y0 = (int)std::floor(v);
+	float wxs[4], wys[4];
+	gpuGiWeights(u - x0, wxs); gpuGiWeights(v - y0, wys);
+	float o = 0, tw = 0;
+	for (int j = 0; j < 4; ++j)
+		for (int i = 0; i < 4; ++i) {
+			const int x = x0 - 1 + i, y = y0 - 1 + j;
+			if (x < 0 || y < 0 || x >= f.arW || y >= f.arH) continue;
+			const float a = R[((size_t)y * f.arW + x) * 4 + 3];
+			if (a < 0.5f) continue;
+			const float w = wxs[i] * wys[j];
+			tw += w; o += w * (a - 1) / 254.0f;
+		}
+	return tw > 0.0001f ? (std::min)(1.0f, (std::max)(0.0f, o / tw)) : 0.0f;
+}
 // An area light without shadows (only its fill shows, the light itself is not drawn): its fill strength as the card gets
 // it (8 bits), 0 for any other light.
 inline float gpuAreaNoShadow(const GpuLight& L) {
@@ -697,6 +720,10 @@ inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const Gp
 				tw += vw; tr += vw * rgb[0]; tg += vw * rgb[1]; tb += vw * rgb[2];
 			}
 		}
+	}
+	if (f.arHide) {   // an area light hides the light outside its fill: everything lit is scaled by how far it is inside
+		const float k = gpuRegionCover(f, wx, wy);
+		lit *= k; tw *= k; tr *= k; tg *= k; tb *= k; hw *= k; hzr *= k; hzg *= k; hzb *= k;
 	}
 	const float a = 1 - (std::min)(1.0f, f.ambient + lit);
 	float cr = ((f.ambientColor >> 16) & 0xFF) / 255.0f, cg = ((f.ambientColor >> 8) & 0xFF) / 255.0f, cb = (f.ambientColor & 0xFF) / 255.0f;

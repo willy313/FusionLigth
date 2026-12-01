@@ -667,7 +667,7 @@ int main() {
 		x.CreateLight(1, 200, 220, 100, 100, 0);
 		for (int i = 0; i < 60; ++i) x.LumenHandle();
 		CHECK(!x.lx->engine.grid().solid(Bd, 810 / CELL, 320 / CELL));     // beyond the light's radius: not read
-		x.SetLightArea(1, 50, 0, 0);
+		x.SetLightArea(1, 50, 0, 0, 0);
 		for (int i = 0; i < 400 && !x.lx->engine.grid().solid(Bd, 810 / CELL, 320 / CELL); ++i) x.LumenHandle();
 		CHECK(x.lx->engine.grid().solid(Bd, 810 / CELL, 320 / CELL));      // within the window + 256: read
 		g_backdrops = savedBd; g_maskL = sl; g_maskT = st; g_maskR = sr; g_maskB = sb; g_colMaskFree = sf;
@@ -1032,10 +1032,10 @@ int main() {
 		CHECK(std::fabs(x.LightSoftShadow(77) - 24) < 1e-4f && std::fabs(x.LightHaze(77) - 35) < 1e-3f);
 		CHECK(std::wcsstr(x.DebugInfo(), L"effects: soft shadow on 1 lights, haze on 1") != nullptr);
 		x.SetLightSoftShadow(12345, 3); CHECK(std::wcsstr(x.LastError(), L"Soft shadow: no such light") != nullptr);
-		x.SetLightArea(77, 60, 0.3f, 0); CHECK(std::fabs(x.LightArea(77) - 60) < 1e-3f && std::wcsstr(x.DebugInfo(), L"area light on 1") != nullptr);
-		x.SetLightArea(77, 500, 0.5f, 1); CHECK(x.lx->engine.find(77)->areaShadows && std::fabs(x.lx->engine.find(77)->areaFade - 0.5f) < 1e-6f);
+		x.SetLightArea(77, 60, 0.3f, 0, 0); CHECK(std::fabs(x.LightArea(77) - 60) < 1e-3f && std::wcsstr(x.DebugInfo(), L"area light on 1") != nullptr);
+		x.SetLightArea(77, 500, 0.5f, 1, 1); CHECK(x.lx->engine.find(77)->areaHide); CHECK(x.lx->engine.find(77)->areaShadows && std::fabs(x.lx->engine.find(77)->areaFade - 0.5f) < 1e-6f);
 		x.SetLightSpill(77, 30); CHECK(std::fabs(x.LightSpill(77) - 30) < 1e-3f && std::wcsstr(x.DebugInfo(), L"light spill on 1") != nullptr); x.SetLightSpill(77, 0); CHECK(std::fabs(x.LightArea(77) - 100) < 1e-3f);
-		x.SetLightArea(12345, 3, 0, 0); CHECK(std::wcsstr(x.LastError(), L"Area light: no such light") != nullptr);
+		x.SetLightArea(12345, 3, 0, 0, 0); CHECK(std::wcsstr(x.LastError(), L"Area light: no such light") != nullptr);
 		x.SetLightSpill(12345, 3); CHECK(std::wcsstr(x.LastError(), L"Light spill: no such light") != nullptr);
 		// global illumination: 0 to 100 and a reach, read back by the expressions
 		CHECK(x.GlobalIllumination() == 0 && std::wcsstr(x.DebugInfo(), L"global illumination off") != nullptr);

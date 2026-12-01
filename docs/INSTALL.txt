@@ -245,7 +245,9 @@ a fade time in seconds and "casts shadows" (1/0). The light also fills the whole
 every open part of the screen (plus 256 px round it) connected to the light, evenly, like a game where only the room
 the player is in is lit. Walls of the light's own Lumen layer and backdrops (when they block it) stop it; outside the
 frame counts as wall. "Casts shadows" 1: the fill plus the light itself, with its shape and shadows on top. 0: only the
-even fill; the light itself is not drawn. Walls read later (as Lumen reads the screen, or a caster moves) are drawn at
+even fill; the light itself is not drawn. "Hide lights not in fill" 1: everything outside the fill is dark, other
+lights, light spill and bounced light included (the walls round the lit room keep their light); it follows the fill's
+fades. Walls read later (as Lumen reads the screen, or a caster moves) are drawn at
 once and the fill follows them; only the grid cells round a wall change are looked at again, and only those are sent to
 the graphics card. A new area light's fill waits until the backdrops round the window are read, then fades in (over its
 fade time), so it never shows through walls not read yet. When the lit space changes a lot (a door opens, another

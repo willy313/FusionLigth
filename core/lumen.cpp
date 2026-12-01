@@ -206,7 +206,7 @@ bool Engine::sameShape(const Light& a, const Light& b) {
 		a.mask == b.mask && a.proj == b.proj &&
 		// the effects: a change has to be drawn too (it was not: an area light showed only once the light moved)
 		a.shadowSoftness == b.shadowSoftness && a.haze == b.haze && a.area == b.area && a.areaFade == b.areaFade &&
-		a.areaShadows == b.areaShadows && a.spill == b.spill;
+		a.areaShadows == b.areaShadows && a.areaHide == b.areaHide && a.spill == b.spill;
 }
 
 bool Engine::setLight(const Light& l) {
@@ -260,8 +260,8 @@ void Engine::setGlobalIllumination(float strength, float reach) {
 	if (st != giStrength_ || re != giReach_) { giStrength_ = st; giReach_ = re; dirty_ = true; }
 }
 bool Engine::setShadowSoftness(int id, float px) { LUMEN_EDIT(id, n.shadowSoftness = std::max(0.0f, std::min(255.0f, px))) }
-bool Engine::setAreaFill(int id, float fadeSeconds, bool shadows) {
-	LUMEN_EDIT(id, n.areaFade = std::max(0.0f, std::min(60.0f, fadeSeconds)); n.areaShadows = shadows)
+bool Engine::setAreaFill(int id, float fadeSeconds, bool shadows, bool hideOutside) {
+	LUMEN_EDIT(id, n.areaFade = std::max(0.0f, std::min(60.0f, fadeSeconds)); n.areaShadows = shadows; n.areaHide = hideOutside)
 }
 bool Engine::setSpill(int id, float amount) { LUMEN_EDIT(id, n.spill = std::max(0.0f, std::min(1.0f, amount))) }
 void Engine::advanceTime(double seconds) {
@@ -363,7 +363,7 @@ void Engine::gpuFrame(GpuFrame& f) {
 		g.haze = std::round(std::min(1.0f, std::max(0.0f, L->haze)) * 255.0f) / 255.0f;
 		g.area = std::round(std::min(1.0f, std::max(0.0f, L->area)) * 255.0f) / 255.0f;
 		g.spill = std::round(std::min(1.0f, std::max(0.0f, L->spill)) * 255.0f) / 255.0f;
-		g.areaShadows = L->areaShadows;
+		g.areaShadows = L->areaShadows; g.areaHide = L->areaHide;
 		g.rays = std::min(c.rays, kGpuMaxRays); g.hits = c.hits.empty() ? nullptr : c.hits.data(); g.hitsVersion = c.hitsVersion;
 		if (!g.hits && !gpuRays_) g.rays = 0;
 		f.lights.push_back(g);
@@ -388,6 +388,8 @@ void Engine::gpuFrame(GpuFrame& f) {
 			f.arFade = std::max(32.0f, 2 * f.arCell);
 			f.arDepth = depth;
 		} else { f.arW = f.arH = 0; f.arSteps = 0; }
+		f.arHide = false;
+		for (const GpuLight& g : f.lights) if (g.area > 0 && g.areaHide) f.arHide = true;
 		if (region) fillAreaRegions(f);
 		else { regions_.clear(); regionCache_.reset(); }
 	}
@@ -541,7 +543,7 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 		if (g.area <= 0) continue;
 		const Light* L = find(g.id);
 		char pk[160];
-		std::snprintf(pk, sizeof pk, "%d:%zu:%.4f:%.4f:%06x:%d;", g.id, li, g.area, g.brightness, (unsigned)g.color, g.areaShadows ? 1 : 0);
+		std::snprintf(pk, sizeof pk, "%d:%zu:%.4f:%.4f:%06x:%d:%d;", g.id, li, g.area, g.brightness, (unsigned)g.color, g.areaShadows ? 1 : 0, g.areaHide ? 1 : 0);
 		params += pk;
 		AreaRegion R; { auto it = regions_.find(g.id); if (it != regions_.end()) R = std::move(it->second); }
 		const int sx = (int)std::floor(g.x / cell) - f.arX, sy = (int)std::floor(g.y / cell) - f.arY;
@@ -605,6 +607,7 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 	auto out = full ? std::make_shared<std::vector<float>>((size_t)W * H * 4, 0.0f) : std::make_shared<std::vector<float>>(*regionCache_);
 	for (int y = by0; y < by1; ++y)
 		for (int x = bx0; x < bx1; ++x) { float* o = &(*out)[((size_t)y * W + x) * 4]; o[0] = o[1] = o[2] = 0; o[3] = any[(size_t)y * W + x] ? 0.0f : 1.0f; }
+	// (a = 1 + 254 x how much of the cell is inside a fill that hides the light outside it, 0 for walls)
 	for (size_t li = 0; li < f.lights.size(); ++li) {
 		const GpuLight& g = f.lights[li];
 		if (g.area <= 0) continue;
@@ -627,6 +630,7 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 				const size_t i = (size_t)y * W + x;
 				float* o = &(*out)[i * 4];
 				o[0] = std::min(1.0f, o[0] + cr * w); o[1] = std::min(1.0f, o[1] + cg * w); o[2] = std::min(1.0f, o[2] + cb * w);
+				if (g.areaHide && o[3] > 0) o[3] = std::max(o[3], 1.0f + 254.0f * std::min(1.0f, w));
 			}
 	}
 	regionCache_ = out; regionParams_ = params;
