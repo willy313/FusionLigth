@@ -1035,6 +1035,28 @@ static void test_area_light() {
 		}
 		CHECK(!drop && !popped && last > 0.45f);
 	}
+	{   // a door opened, then (while the room behind it fades in) the light goes to another area: the room goes on
+		// from as lit as it was, the rest of the area as well (no restart)
+		Engine e(600, 400, S(2));
+		e.addObstacle(0, { 200, 0, 216, 160 }); e.addObstacle(0, { 200, 240, 216, 400 });
+		e.addObstacle(0, { 200, 160, 216, 240 });                 // the door: room A (0..200) | room Q (216..400)
+		e.addObstacle(0, { 400, 0, 416, 400 });                   // room Q | area B (416..600), no way between
+		e.setGpuMode(true);
+		auto at = [&](float x) { Light L = mk(1, x, 200, 40); L.edge = 0; e.setLight(L); e.setArea(1, 0.5f); e.setAreaFill(1, 1.0f, true); };
+		const View V2{ 0, 0, 600, 400 };
+		auto show = [&](float wx, float wy) { e.render(V2); GpuFrame f; e.gpuFrame(f); float c[3]; return gpuRegionValue(f, wx, wy, c); };
+		at(100); show(0, 0); e.advanceTime(2); show(0, 0);
+		e.removeObstacle(0, { 200, 160, 216, 240 }); show(0, 0);  // the door opens: Q fades in
+		e.advanceTime(0.4);
+		const float a0 = show(100, 350), q0 = show(300, 350);
+		CHECK(a0 > 0.45f && q0 > 0.15f && q0 < 0.25f);
+		at(500);                                                    // into area B
+		const float a1 = show(100, 350), q1 = show(300, 350);
+		CHECK(std::fabs(a1 - a0) < 0.02f && std::fabs(q1 - q0) < 0.02f);   // as they were
+		e.advanceTime(0.3);
+		const float a2 = show(100, 350), q2 = show(300, 350);
+		CHECK(a2 < a1 - 0.05f && q2 < q1 && q2 > 0);              // both fading out from there
+	}
 	{   // turning back before a fade has finished: the new fade starts from what shows (no jump)
 		Engine e(400, 400, S(2));
 		e.addObstacle(0, { 200, 0, 216, 400 });                   // room A | room B

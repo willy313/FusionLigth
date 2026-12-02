@@ -695,8 +695,10 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 						const bool same = in > 0 && out == 0;
 						if (same) R.curFrom += p.w;
 						else if (p.w > 0.004f) {
-							bool merged = false;              // (the same area twice: one, as lit as both)
-							for (auto& q : others) if (q.isIn(p.sx, p.sy)) { q.w = std::min(1.0f, q.w + p.w); merged = true; break; }
+							bool merged = false;              // (the very same space twice: one, as lit as both; a part of an
+							                                   // area, such as the room before a door opened, stays its own)
+							for (auto& q : others)
+								if (q.gx0 == p.gx0 && q.gy0 == p.gy0 && q.w0 == p.w0 && q.h0 == p.h0 && q.fill == p.fill) { q.w = std::min(1.0f, q.w + p.w); merged = true; break; }
 							if (!merged) others.push_back(std::move(p));
 						}
 					}
