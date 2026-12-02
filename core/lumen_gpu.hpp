@@ -73,6 +73,9 @@ struct LightImage {
 	int size = kLightImageSize;
 	std::vector<std::vector<std::uint32_t>> mips;    // level 0: size x size, then each level half the last, down to 1 x 1
 	std::uint64_t uid = 0;                           // unique per image (the graphics card caches by it)
+	// the image's hot spot (as set in Fusion's image editor), in image widths from its top-left corner: it sits on the
+	// light's center, and the image turns around it
+	float hotX = 0.5f, hotY = 0.5f;
 	const std::vector<std::uint32_t>& px() const { return mips[0]; }
 	std::size_t bytes() const { std::size_t n = 0; for (const auto& m : mips) n += m.size() * 4; return n; }
 	// Makes the smaller copies from level 0 (each pixel the average of the 2 x 2 under it, colour weighted by alpha).
@@ -132,10 +135,10 @@ inline void sampleLightImage(const LightImage& im, float u, float v, float lod, 
 		for (int c = 0; c < 4; ++c) out[c] += (o2[c] - out[c]) * t;
 	}
 }
-// One image layer of a light as drawn now: the image, its scroll (u0, v0: added after turning, in image widths) and turn
-// (cosA, sinA, about the image's middle), the level to sample (lod) and whether it repeats. Layers 0 and 1 are the masks,
-// 2 and 3 the projections.
-struct ImageLayerState { const LightImage* img = nullptr; float u0 = 0, v0 = 0, cosA = 1, sinA = 0, lod = 0; bool wrap = false; };
+// One image layer of a light as drawn now: the image, its scroll (u0, v0: added after turning, in image widths), its turn
+// (cosA, sinA) about its hot spot (hotX, hotY: on the light's center), the level to sample (lod) and whether it repeats.
+// Layers 0 and 1 are the masks, 2 and 3 the projections.
+struct ImageLayerState { const LightImage* img = nullptr; float u0 = 0, v0 = 0, cosA = 1, sinA = 0, lod = 0, hotX = 0.5f, hotY = 0.5f; bool wrap = false; };
 constexpr int kLightImageSlots = 2 * kLightImageLayers;
 // The level that fits: image pixels per output pixel (pixel = frame pixels per lightmap pixel) over the light's box.
 inline float lightImageLod(int size, float extentX, float extentY, float pixel) {
@@ -154,13 +157,13 @@ inline float lightImageFactor(const ShapeParams& p, const ImageLayerState* layer
 	const float lx = dx * p.cosR - dy * p.sinR, ly = dx * p.sinR + dy * p.cosR;
 	const bool box = p.shape == SHAPE_ELLIPSE || p.shape == SHAPE_RECTANGLE;
 	const float ex = box ? p.p0 : p.radius, ey = box ? p.p1 : p.radius;
-	const float cu = lx / (2 * ex), cv = ly / (2 * ey);   // from the image's middle, in image widths
+	const float cu = lx / (2 * ex), cv = ly / (2 * ey);   // from the light's center, in image widths
 	float k = 1, s[4], pr = 1, pg = 1, pb = 1;
 	bool proj = false;
 	for (int n = 0; n < kLightImageSlots; ++n) {
 		const ImageLayerState& L = layers[n];
 		if (!L.img) continue;
-		const float u = 0.5f + cu * L.cosA - cv * L.sinA + L.u0, v = 0.5f + cu * L.sinA + cv * L.cosA + L.v0;
+		const float u = L.hotX + cu * L.cosA - cv * L.sinA + L.u0, v = L.hotY + cu * L.sinA + cv * L.cosA + L.v0;
 		sampleLightImage(*L.img, u, v, L.lod, L.wrap, s);
 		if (n < kLightImageLayers) {     // a mask: transparent and white let light through, black blocks it, grey dims it
 			const float lum = (s[0] + s[1] + s[2]) / 3;

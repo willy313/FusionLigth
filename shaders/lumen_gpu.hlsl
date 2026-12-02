@@ -36,7 +36,8 @@ Texture2D<uint2> gTiles : register(t2);   // per 32 x 32 pixel tile: first entry
 Buffer<uint> gIndex : register(t3);       // light numbers (16-bit), tile after tile
 // Light images (lightImageFactor in core/lumen_gpu.hpp). A light with images has a record of 8 entries in gLayers: for
 // each of its 4 layers (masks 0, 1; projections 2, 3) entry 2k = (scroll u, scroll v, cos turn, sin turn) and entry
-// 2k + 1 = (flags, mip level, -, -), flags: bit 0 there, bit 1 repeats, bits 4-6 quality (the array), bits 8-23 slice.
+// 2k + 1 = (flags, mip level, hot spot u, hot spot v), flags: bit 0 there, bit 1 repeats, bits 4-6 quality (the array),
+// bits 8-23 slice. The hot spot sits on the light's center and the image turns around it.
 Buffer<float4> gLayers : register(t4);
 Texture2DArray<float4> gImg0 : register(t10);   // 32 x 32 images (with smaller copies), one slice per image
 Texture2DArray<float4> gImg1 : register(t11);   // 64 x 64
@@ -150,7 +151,7 @@ float LightImages(LightData L, float2 dv, out float3 rgb)
 		const float4 t = gLayers.Load(base + 2 * n), i = gLayers.Load(base + 2 * n + 1);
 		const uint fl = asuint(i.x);
 		if ((fl & 1) == 0) continue;
-		const float u = 0.5 + cu * t.z - cv * t.w + t.x, v = 0.5 + cu * t.w + cv * t.z + t.y;
+		const float u = i.z + cu * t.z - cv * t.w + t.x, v = i.w + cu * t.w + cv * t.z + t.y;
 		const float4 s = SampleLayer((fl >> 4) & 7, float3(u, v, (float)((fl >> 8) & 0xFFFF)), i.y, (fl & 2) != 0);
 		if (n < 2)
 		{

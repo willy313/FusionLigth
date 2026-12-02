@@ -64,7 +64,7 @@ struct RunHeader {
 // mask from its own CreateMask; a memory surface gives the right one.
 using COLORREF = std::uint32_t;
 #define RGB(r, g, b) ((COLORREF)(((std::uint32_t)(r)) | ((std::uint32_t)(g) << 8) | ((std::uint32_t)(b) << 16)))
-struct MockBankImage { std::vector<std::string> rows; bool alpha = true; int type = 0; COLORREF transparent = 0xFF00FF; COLORREF color = 0; };   // color: of the 'X' pixels
+struct MockBankImage { std::vector<std::string> rows; bool alpha = true; int type = 0; COLORREF transparent = 0xFF00FF; COLORREF color = 0; int spotX = -1, spotY = -1; };   // color: of the 'X' pixels; spot -1 = the middle
 extern std::map<int, MockBankImage> g_bank;
 extern int g_bankLocks, g_bankOpen, g_alphaOpen, g_maskCalls, g_copies;
 extern int g_maskLayout;                 // how the mock "Fusion" lays out its 1-bit masks (lumen::MASK_*; real Fusion: unknown)
@@ -142,6 +142,16 @@ public:
 		return size;
 	}
 };
+// Fusion's image bank entry header (the fields Lumen reads) and GetImageInfos
+struct Img { std::int16_t imgWidth = 0, imgHeight = 0, imgXSpot = 0, imgYSpot = 0; };
+inline int GetImageInfos(void*, ULONG id, Img* im) {
+	auto it = g_bank.find((int)id); if (it == g_bank.end() || !im) return 0;
+	const MockBankImage& b = it->second;
+	const int w = b.rows.empty() ? 0 : (int)b.rows[0].size(), h = (int)b.rows.size();
+	im->imgWidth = (std::int16_t)w; im->imgHeight = (std::int16_t)h;
+	im->imgXSpot = (std::int16_t)(b.spotX < 0 ? w / 2 : b.spotX); im->imgYSpot = (std::int16_t)(b.spotY < 0 ? h / 2 : b.spotY);
+	return 1;
+}
 inline BOOL LockImageSurface(void*, ULONG id, cSurface& cs, int = 0) {
 	auto it = g_bank.find((int)id); if (it == g_bank.end()) return FALSE;
 	const MockBankImage& b = it->second;

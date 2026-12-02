@@ -56,7 +56,7 @@ need("Buffer<float4> gLayers : register(t4);" in hlsl and all("Texture2DArray<fl
      "constexpr int kLightImageSizes[kLightImageQualities] = { 32, 64, 128, 256, 512 };" in hpp,
      "light images: layer records at t4, one RGBA array per quality (32 to 512) at t10 to t14, samplers s0 (repeat) and s1 (clamp)")
 need("rec << 8" in d3d and "(L.c.z >> 8) & 0xFFFF" in hlsl and "base = (rec - 1) * 8" in hlsl and "r[32]" in d3d and "layersData_.size() / 32" in d3d and
-     "(fl >> 4) & 7" in hlsl and "(fl >> 8) & 0xFFFF" in hlsl and "((UINT)slice << 8)" in d3d and "lightImageQuality(l.img->size) << 4" in d3d,
+     "(fl >> 4) & 7" in hlsl and "e[6] = l.hotX; e[7] = l.hotY;" in d3d and "u = i.z + cu * t.z" in hlsl and "(fl >> 8) & 0xFFFF" in hlsl and "((UINT)slice << 8)" in d3d and "lightImageQuality(l.img->size) << 4" in d3d,
      "light image records: 8 float4 per light (scroll, turn; flags = there | repeats | quality << 4 | slice << 8, level), index + 1 in bits 8-23 of the shape word")
 need("PSGetShaderResources(0, 15, psSRV)" in d3d and "PSGetSamplers(0, 2, psSmp)" in d3d, "the 15 shader resources and 2 samplers used are saved and restored")
 need("float4 gArQ;" in hlsl and "Texture2D<float4> gRegionFrom : register(t8);" in hlsl and "Texture2D<float2> gRegionTime : register(t9);" in hlsl and "ac.now = f.arNow" in d3d and "& 8" in hlsl and "(fading ? 8 : 0)" in d3d and "DXGI_FORMAT_R32G32_FLOAT" in d3d and "saturate((gArQ.x - tm.x) * tm.y)" in hlsl and "(now - start) * inv" in hpp,

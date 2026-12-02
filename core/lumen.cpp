@@ -292,6 +292,7 @@ void Engine::imageLayers(const Light& L, float pixel, ImageLayerState out[kLight
 		float u, v, r; l.at(time_, u, v, r);
 		const float a = r * 3.14159265358979f / 180.0f;
 		o.img = l.img.get(); o.u0 = u; o.v0 = v; o.cosA = std::cos(a); o.sinA = std::sin(a); o.wrap = l.wraps();
+		o.hotX = l.img->hotX; o.hotY = l.img->hotY;
 		o.lod = lightImageLod(l.img->size, ex, ey, pixel);
 	}
 }

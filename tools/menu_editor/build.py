@@ -25,7 +25,7 @@ data = {
     "actions": [item(a, "act") for a in g.ACTIONS], "conditions": [item(c, "cond") for c in g.CONDITIONS],
     "expressions": [item(x, "exp") for x in g.EXPRESSIONS],
     "menus": {"actions": spec(g.ACTION_MENU), "conditions": spec(g.CONDITION_MENU), "expressions": spec(g.EXPRESSION_MENU)},
-    "hidden": {"actions": sorted(g.RETIRED_ACTIONS)},
+    "hidden": {"actions": []},
     "props": [{"kind": p[0], "title": p[1], "info": p[2]} for p in g.PROPERTIES],
 }
 src = open(os.path.join(here, "template.html"), encoding="utf-8").read()

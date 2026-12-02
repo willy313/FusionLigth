@@ -334,7 +334,7 @@ public:
 					const UINT fl = 1u | (l.wrap ? 2u : 0u) | ((UINT)lightImageQuality(l.img->size) << 4) | ((UINT)slice << 8);
 					float* e = &r[k * 8];
 					e[0] = l.u0; e[1] = l.v0; e[2] = l.cosA; e[3] = l.sinA;
-					std::memcpy(&e[4], &fl, 4); e[5] = l.lod;
+					std::memcpy(&e[4], &fl, 4); e[5] = l.lod; e[6] = l.hotX; e[7] = l.hotY;
 					any = true;
 				}
 				if (any) { rec = (UINT)(layersData_.size() / 32) + 1; layersData_.insert(layersData_.end(), r, r + 32); }

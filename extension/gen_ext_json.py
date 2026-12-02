@@ -40,7 +40,6 @@ ACTIONS = [
  Act("DeleteLight", "Delete light", "Delete light %0", [(I, "Light ID")], "Lights"),
  Act("DeleteAllLights", "Delete all lights", "Delete all lights", [], "Lights"),
  Act("SetLightPosition", "Set light position", "Set position of light %0 to X=%1, Y=%2", [(I, "Light ID"), (F, "X position"), (F, "Y position")], "Lights"),
- Act("SetLightRadius", "Set light radius", "Set radius of light %0 to %1", [(I, "Light ID"), (F, "Radius in pixels")], "Lights"),
  Act("SetLightBrightness", "Set light brightness", "Set brightness of light %0 to %1", [(I, "Light ID"), (F, "Brightness (0 = off, 100 = full)")], "Lights"),
  Act("SetLightFalloff", "Set center fade", "Set center fade of light %0 to %1",
      [(I, "Light ID"), (F, "Center fade: how the light fades from its center to its edge (1 = evenly, 2 = smooth, higher = a bright core that drops off quickly)")], "Lights"),
@@ -75,15 +74,7 @@ ACTIONS = [
      [(I, "1 = shadows follow each object's image (its transparent parts let light through), 0 = each object's rectangle (slightly faster)")], "Shadows"),
  Act("DebugShadowMask", "Debug: shadow mask bit layout", "Debug: shadow mask bit layout %0, invert %1",
      [(I, "Layout (0 = measure, 1 = low bit first, 2 = high bit of 16-bit word, 3 = high bit of byte)"), (I, "Invert (1/0, ignored when measuring)")], "Light debug"),
- Act("SetBackdropShadows", "Backdrop shadow options (layers, platforms)",
-     "Backdrop shadows %0 from Fusion layer %1, Lumen layer %2, platforms %3",
-     [(I, "On (1) or off (0)"), (I, "Fusion layer the backdrops are on (0 = all Fusion layers)"),
-      (I, "Lumen layer whose lights they block (-1 = all Lumen layers)"), (I, "Platform backdrops cast shadows too (1/0)")], "Shadows"),
  Act("RescanBackdrops", "Refresh shadows on backdrops", "Refresh shadows on backdrops", [], "Shadows"),
- # Retired: kept so the IDs of the actions after them stay the same (Fusion stores actions by ID in existing events).
- # Not in the menu; they do nothing.
- Act("RetiredTextureTiles", "(removed) texture tile size", "(removed) texture tile size %0", [(I, "Ignored")], "Light debug"),
- Act("RetiredTextureFormat", "(removed) texture format", "(removed) texture format %0", [(I, "Ignored")], "Light debug"),
  Act("SetMaxTextureUpdates", "Set maximum lightmap updates per second", "Set maximum lightmap updates per second to %0",
      [(I, "Most lightmap updates per second (0 = no limit). Only for Direct3D 8/9 and Standard display modes; no effect in Direct3D 11")], "Performance"),
  Act("DebugShadowSource", "Debug: shadow shape source", "Debug: read shadow shapes from %0",
@@ -97,16 +88,9 @@ ACTIONS = [
  Act("RemoveObstacleRect", "Remove shadow at custom rectangle", "Remove shadow at custom rectangle X=%0, Y=%1, %2 x %3",
      [(I, "X position (left edge, as when it was added)"), (I, "Y position (top edge)"), (I, "Width"), (I, "Height")], "Shadows"),
  Act("RemoveAllShadowCasterObjects", "Remove shadows at all active objects", "Remove shadows at all active objects", [], "Shadows"),
- Act("ClearAllObstacles", "Remove shadows at all custom rectangles (every layer)", "Remove shadows at all custom rectangles on every Lumen layer", [], "Shadows"),
  Act("SetBackdropShadowsOn", "Set shadows on backdrop obstacles", "Set shadows on backdrop obstacles: %0, Lumen layer %1",
      [(I, "On (1) or off (0): backdrops whose obstacle type is Obstacle cast shadows"), (I, "Lumen layer whose lights they block (-1 = every Lumen layer)")], "Shadows"),
  Act("SetLightShadowLayer", "Set light Lumen layer", "Set Lumen layer of light %0 to %1", [(I, "Light ID"), (I, "Lumen layer (lights and objects on the same Lumen layer interact: the objects cast shadows from those lights)")], "Lights"),
- Act("SetDefaultLightColor", "Set default light color", "Set default color of new lights to R=%0, G=%1, B=%2",
-     [(I, "Red (0 to 255)"), (I, "Green (0 to 255)"), (I, "Blue (0 to 255)")], "Lights"),
- Act("SetDefaultFalloff", "Set default center fade", "Set default center fade of new lights to %0",
-     [(F, "Center fade (1 = evenly, 2 = smooth glow, higher = a bright core)")], "Lights"),
- Act("SetDefaultEdge", "Set default depth into walls", "Set default depth into walls of new lights to %0",
-     [(F, "Depth into walls in pixels (0 = none)")], "Lights"),
  Act("SetLightEdge", "Set light depth into walls", "Set depth into walls of light %0 to %1",
      [(I, "Light ID"), (F, "Depth into walls in pixels: how deep the light reaches into walls, lighting their side facing it (0 = none)")], "Lights"),
  Act("SetObjectShadowLayer", "Set active object Lumen layer", "Set Lumen layer of %0 to %1",
@@ -119,10 +103,6 @@ ACTIONS = [
      [(I, "Premultiplied (1) or not (0)")], "Light debug"),
  Act("DebugStandardDrawing", "Debug: Standard mode drawing", "Debug: Standard display mode drawing %0",
      [(I, "0 = Fusion blit with a full redraw every frame (default), 1 = experimental: Lumen blends into the frame (faster, shows glitches)")], "Light debug"),
- Act("SetCrashFallback", "Set fall back after a crash", "Set fall back after a crash: %0",
-     [(I, "On (1) or off (0): after a crash while drawing, the next start uses the next render method")], "Performance"),
- Act("SetLogFiles", "Set write log files", "Set write log files: %0",
-     [(I, "On (1) or off (0): writes Lumen-debug-<game>.log to the TEMP folder")], "Performance"),
  Act("SetMaxRays", "Set shadow rays per light", "Set shadow rays per light to %0",
      [(I, "Most shadow rays per light (32 to 4096, 1024 = default; more = smoother shadow edges far from big lights)")], "Performance"),
  Act("DebugGpuRays", "Debug: GPU ray casting (DX11)", "Debug: graphics card casts the shadow rays %0",
@@ -141,13 +121,9 @@ ACTIONS = [
  Act("SetLightMaskAnimation", "Set light mask", "Set mask %7 of light %0 to animation %2, direction %3 of %1, %4 fps, loop %5, start frame %6, quality %8",
      [(I, "Light ID"), (O, "Active object whose animation is the mask (dark parts block the light)"), (I, "Animation number (0 = Stopped, 1 = Walking, ...)"), (I, "Direction (0 to 31)"),
       (F, "Frames per second"), (I, "Loop (1 = yes, 0 = no)"), (I, "Start frame (-1 = random)"), (I, "Light mask slot (0 or 1: each light holds up to 2 masks, for several masks on the same light)"), (I, "Image quality (0 = 32 x 32 pixels, 1 = 64, 2 = 128, 3 = 256, 4 = 512; higher is sharper and uses more memory)")], "Lights"),
- Act("SetLightMaskImage", "Use object's image", "Set mask of light %0 to the image of %1, follow %2",
-     [(I, "Light ID"), (O, "Active object"), (I, "Follow its animation (1 = follow, 0 = take the current image once)")], "Lights"),
  Act("SetLightProjectionAnimation", "Set light projection", "Set projection %7 of light %0 to animation %2, direction %3 of %1, %4 fps, loop %5, start frame %6, quality %8",
      [(I, "Light ID"), (O, "Active object whose animation the light projects (its colours tint the light)"), (I, "Animation number (0 = Stopped, 1 = Walking, ...)"), (I, "Direction (0 to 31)"),
       (F, "Frames per second"), (I, "Loop (1 = yes, 0 = no)"), (I, "Start frame (-1 = random)"), (I, "Light projection slot (0 or 1: each light holds up to 2 projections, for several projections on the same light)"), (I, "Image quality (0 = 32 x 32 pixels, 1 = 64, 2 = 128, 3 = 256, 4 = 512; higher is sharper and uses more memory)")], "Lights"),
- Act("SetLightProjectionImage", "Use object's image", "Set projection of light %0 to the image of %1, follow %2",
-     [(I, "Light ID"), (O, "Active object"), (I, "Follow its animation (1 = follow, 0 = take the current image once)")], "Lights"),
  Act("RemoveLightMask", "Remove light mask", "Remove mask %1 of light %0",
      [(I, "Light ID"), (I, "Light mask slot (0 or 1; -1 = both)")], "Lights"),
  Act("RemoveLightProjection", "Remove light projection", "Remove projection %1 of light %0",
@@ -198,15 +174,7 @@ ACTIONS = [
 
 # Not in the menu: the retired ones, and "Set light radius" (replaced by Set light shape and size > Circle; still works in
 # existing events).
-RETIRED_ACTIONS = {"RetiredTextureTiles", "RetiredTextureFormat", "SetLightRadius",
-                   # replaced (still work in existing events): Set light mask / projection play an animation (fps 0 = a still
-                   # image); Remove shadows at all custom rectangles takes -1 = every layer; the backdrop options are split in
-                   # three actions; defaults are set with "On light created" instead
-                   "SetLightMaskImage", "SetLightProjectionImage", "ClearAllObstacles", "SetBackdropShadows",
-                   "SetDefaultLightColor", "SetDefaultFalloff", "SetDefaultEdge",
-                   # the always-on files are off (no properties); kept for debugging only
-                   "SetCrashFallback", "SetLogFiles"}
-HEADER_ID_FN = "RetiredTextureTiles"   # menu category lines like "(Brightness and color)": greyed items, using a do-nothing action
+HEADER_ID_FN = "CreateLight"   # menu category lines like "(Brightness and color)": greyed items (cannot be chosen) need some action's ID
 
 # The action menu, in the order it appears in Fusion. Names are action functions; "---" is a separator line, which
 # keeps Lumen's actions apart from Fusion's own entries above and below them.
@@ -359,6 +327,12 @@ EXPRESSION_MENU = [
  ("Light debug", ["DebugInfo", "LastError"]),
  "---",
 ]
+
+# IDs. Fusion stores an action, condition or expression in an event by its position in these lists, so once Lumen is
+# released none may be removed or moved: new ones go at the end, and old ones stay (hidden from the menu if replaced).
+# Until then the lists are free to change (existing events break). At the first release, set RELEASED to the names of
+# the lists as they are then; the self check then fails if a released entry was removed or moved.
+RELEASED = None   # e.g. {"actions": [...], "conditions": [...], "expressions": [...]}
 
 # The extension's version (Extension::Version, set by ci/assemble.py). Raise it whenever PROPERTIES change: Fusion then
 # asks DarkEdif to upgrade objects placed with an older build (new properties get their defaults). Without that, a new
@@ -764,6 +738,13 @@ FAKE_TEMPLATE = {"Identifier": "EXMP", "Dependencies": [""], "UK English": FAKE_
 
 def selfcheck(root):
     errs = []
+    if RELEASED is not None:                      # released IDs never move: every released entry still at its place
+        for key, lst in (("actions", ACTIONS), ("conditions", CONDITIONS), ("expressions", EXPRESSIONS)):
+            names = [e.fn for e in lst]
+            for i, fn in enumerate(RELEASED.get(key, [])):
+                if i >= len(names) or names[i] != fn:
+                    errs.append("released %s ID %d (%s) was removed or moved: released IDs must stay; add new ones at the end" % (key[:-1], i, fn))
+                    break
     # Fusion drops a "%" that is not a placeholder (%0, %1, ... and %o in conditions) from titles and prompts: write
     # "percent" instead.
     for e in ACTIONS + CONDITIONS + EXPRESSIONS:
@@ -808,7 +789,7 @@ def selfcheck(root):
     j = lang_of(built)
     for key, lst in (("ActionMenu", ACTIONS), ("ConditionMenu", CONDITIONS), ("ExpressionMenu", EXPRESSIONS)):
         ids = menu_ids(j[key])
-        expected = [i for i, e in enumerate(lst) if e.fn not in RETIRED_ACTIONS]
+        expected = list(range(len(lst)))
         if sorted(ids) != expected:
             errs.append("%s must list every ID exactly once (missing %s, repeated %s)" % (
                 key, sorted(set(expected) - set(ids)), sorted({i for i in ids if ids.count(i) > 1 or i not in expected})))

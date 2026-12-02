@@ -1219,6 +1219,10 @@ static std::shared_ptr<const lumen::LightImage> lightImageFor(Extension& e, Lume
 			}
 			out->buildMips();
 			out->uid = ++S.imageUid;
+			Img info = {};                                    // the hot spot: placed on the light's center, the image turns round it
+			if (GetImageInfos(e.rhPtr->rhIdAppli, (ULONG)imageId, &info) && info.imgWidth > 0 && info.imgHeight > 0) {
+				out->hotX = (float)info.imgXSpot / info.imgWidth; out->hotY = (float)info.imgYSpot / info.imgHeight;
+			}
 		}
 		UnlockImageSurface(bank);
 	}
@@ -2096,7 +2100,6 @@ void Extension::CreateLight(int p0, float p1, float p2, float p3, float p4, int 
 void Extension::DeleteLight(int p0) { if (!lx->engine.removeLight(p0)) fail(*lx, "Delete: no such light", p0); }
 void Extension::DeleteAllLights() { lx->engine.clearLights(); }
 void Extension::SetLightPosition(int p0, float p1, float p2) { if (!lx->engine.setPosition(p0, p1, p2)) fail(*lx, "Move: no such light", p0); }
-void Extension::SetLightRadius(int p0, float p1) { if (!lx->engine.setRadius(p0, p1)) fail(*lx, "Radius: no such light", p0); }
 void Extension::SetLightBrightness(int p0, float p1) { if (!lx->engine.setBrightness(p0, p1 / 100.0f)) fail(*lx, "Brightness: no such light", p0); }
 void Extension::SetLightFalloff(int p0, float p1) { if (!lx->engine.setFalloff(p0, p1)) fail(*lx, "Falloff: no such light", p0); }
 void Extension::SetLightEnabled(int p0, int p1) { if (!lx->engine.setEnabled(p0, p1 != 0)) fail(*lx, "Enable: no such light", p0); }
@@ -2126,7 +2129,6 @@ void Extension::RemoveObstacleRect(int p0, int p1, int p2, int p3) {
 	if (!lx->engine.removeObstacleAnyLayer(lumen::IRect{ p0, p1, p0 + p2, p1 + p3 }))
 		lx->lastError = "Remove shadow at custom rectangle: no rectangle with exactly that position and size";
 }
-void Extension::ClearAllObstacles() { lx->engine.clearAllObstacles(); }
 void Extension::RemoveAllShadowCasterObjects() {
 	for (auto& kv : lx->extCasters) extClear(*lx, kv.second);
 	lx->extCasters.clear();
@@ -2204,15 +2206,6 @@ void Extension::DebugShadowMask(int p0, int p1) {
 	++lx->shapeVersion;
 }
 
-void Extension::SetBackdropShadows(int p0, int p1, int p2, int p3) {
-	LumenState& S = *lx;
-	S.backdropObstacles = p0 != 0;
-	S.backdropFusionLayer = p1 > 0 ? p1 - 1 : -1;       // Fusion layers are 1-based here; 0 = all layers
-	S.backdropPlatforms = p3 != 0;
-	S.engine.setBackdropTarget(p2 >= 0 ? p2 : -1);      // -1 = lights of every Lumen layer
-	S.backdropReset = true;                              // read again with the new settings
-	if (!S.backdropObstacles) { S.engine.clearBackdrops(); S.backdropStatus = "off"; }
-}
 
 void Extension::RescanBackdrops() { lx->backdropReset = true; }
 
@@ -2226,9 +2219,6 @@ void Extension::SetObjectShadowLayer(RunObject* p0, int p1) {
 	lx->engine.setCasterLayer(Runtime.FixedFromRunObjPtr(p0), lumenLayer(p1));
 }
 void Extension::SetLightShadowLayer(int p0, int p1) { if (!lx->engine.setLayer(p0, lumenLayer(p1))) fail(*lx, "Lumen layer: no such light", p0); }
-void Extension::SetDefaultLightColor(int p0, int p1, int p2) { lx->defaultColor = rgbFrom(p0, p1, p2); }
-void Extension::SetDefaultFalloff(float p0) { lx->defaultFalloff = (std::max)(0.1f, p0); }
-void Extension::SetDefaultEdge(float p0) { lx->defaultEdge = (std::max)(0.0f, (std::min)(64.0f, p0)); }
 void Extension::SetLightShapeCircle(int p0, float p1) { if (!lx->engine.setShape(p0, lumen::SHAPE_CIRCLE, p1)) fail(*lx, "Circle: no such light", p0); }
 void Extension::SetLightShapeEllipse(int p0, float p1, float p2) { if (!lx->engine.setShape(p0, lumen::SHAPE_ELLIPSE, p1, p2)) fail(*lx, "Ellipse: no such light", p0); }
 void Extension::SetLightShapeRectangle(int p0, float p1, float p2) { if (!lx->engine.setShape(p0, lumen::SHAPE_RECTANGLE, p1, p2)) fail(*lx, "Rectangle: no such light", p0); }
@@ -2263,20 +2253,6 @@ static void setImageAnimation(Extension& e, LumenState& S, int kind, int id, Run
 	S.imageNote = "playing " + std::to_string(n) + " frames";
 	updateLightImages(e, S);
 }
-static void setImageFromObject(Extension& e, LumenState& S, int kind, int id, RunObject* obj, int follow) {
-	if (!S.engine.find(id)) { fail(S, kind ? "Projection: no such light" : "Mask: no such light", id); return; }
-	rCom* roc = obj ? obj->get_roc() : nullptr;
-	const int img = roc ? (int)roc->get_image() : 0;
-	if (follow) {
-		auto& P = S.imagePlayers[{ id, kind * 2 }];         // (slot 0)
-		P = LumenState::ImagePlayer{};
-		P.follow = true; P.objFixed = obj ? e.Runtime.FixedFromRunObjPtr(obj) : 0;
-		updateLightImages(e, S);
-	} else {
-		S.imagePlayers.erase({ id, kind * 2 });
-		applyLightImage(S, id, kind * 2, img > 0 ? lightImageFor(e, S, img, 2) : nullptr);   // a snapshot
-	}
-}
 void Extension::SetLightMaskAnimation(int p0, RunObject* p1, int p2, int p3, float p4, int p5, int p6, int p7, int p8) { setImageAnimation(*this, *lx, 0, p0, p1, p2, p3, p4, p5, p6, p7, p8); }
 void Extension::SetLightProjectionAnimation(int p0, RunObject* p1, int p2, int p3, float p4, int p5, int p6, int p7, int p8) { setImageAnimation(*this, *lx, 1, p0, p1, p2, p3, p4, p5, p6, p7, p8); }
 static void transformImage(LumenState& S, int kind, int id, int slot, float sx, float sy, float sr, float ux, float uy, float ur) {
@@ -2291,8 +2267,6 @@ void Extension::SetLightImageMemory(float p0) {
 	lx->imageCacheLimit = (std::size_t)((std::max)(1.0f, (std::min)(4096.0f, p0)) * 1048576.0f);
 	trimImageCache(*lx);
 }
-void Extension::SetLightMaskImage(int p0, RunObject* p1, int p2) { setImageFromObject(*this, *lx, 0, p0, p1, p2); }
-void Extension::SetLightProjectionImage(int p0, RunObject* p1, int p2) { setImageFromObject(*this, *lx, 1, p0, p1, p2); }
 static void removeImage(LumenState& S, int kind, int id, int slot) {
 	for (int k = 0; k < lumen::kLightImageLayers; ++k) if (slot < 0 || slot == k) S.imagePlayers.erase({ id, kind * 2 + k });
 	const int sl = slot < 0 ? -1 : (std::min)(lumen::kLightImageLayers - 1, slot);
@@ -2328,9 +2302,6 @@ void Extension::SetBackdropFusionLayer(int p0) {
 	S.backdropReset = true;
 }
 
-// Retired actions (removed PNG method): kept so later action IDs stay the same; they do nothing.
-void Extension::RetiredTextureTiles(int) {}
-void Extension::RetiredTextureFormat(int) {}
 
 void Extension::SetMaxRays(int p0) { lx->engine.setMaxRays(p0); }
 
@@ -2347,8 +2318,6 @@ void Extension::SetShadowPrecision(int p0) {
 	S.maskDirty = true; S.forceRedraw = true;
 }
 
-void Extension::SetCrashFallback(int p0) { g_crashMemory = p0 != 0; }
-void Extension::SetLogFiles(int p0) { g_logFiles = p0 != 0; }
 void Extension::CreateCrashReport(const TCHAR* p0) {
 	const std::wstring w = p0 ? std::wstring(p0) : std::wstring();
 	if (w.empty()) { lx->lastError = "Create crash report: no file path"; return; }

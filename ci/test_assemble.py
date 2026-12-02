@@ -143,7 +143,7 @@ def run(variant):
     am = lang.get("ActionMenu") or lang.get("actionmenu")
     labels = GEN.menu_labels(am)
     need("Create and attach light at object" in labels and not any("%" in l for l in labels), "friendly menu labels: %s" % labels)
-    need(am[0] == "---" and am[-1] == "---" and sorted(GEN.menu_ids(am)) == [i for i, a in enumerate(GEN.ACTIONS) if a.fn not in GEN.RETIRED_ACTIONS], "menu: separators, every action once (retired ones hidden)")
+    need(am[0] == "---" and am[-1] == "---" and sorted(GEN.menu_ids(am)) == list(range(len(GEN.ACTIONS))), "menu: separators, every action once")
     acts = lang.get("Actions") or lang.get("actions")
     obj = [x for x in acts if x["Title"].startswith("Create light %0 on %1")]
     need(len(obj) == 1 and obj[0]["Parameters"][1][0] == "Object", "object parameter in JSON")

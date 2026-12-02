@@ -48,6 +48,10 @@ struct FakeGpu : lumen::GpuRenderer {
 		return true;
 	}
 };
+// The backdrop options in one go (the three actions that set them)
+static void backdropShadows(Extension& x, int on, int fusionLayer, int lumenLayer, int platforms) {
+	x.SetBackdropFusionLayer(fusionLayer); x.SetBackdropPlatformShadows(platforms); x.SetBackdropShadowsOn(on, lumenLayer);
+}
 static RunObject makeObj(int fixed, int x, int y, int w, int h, int sx, int sy) {
 	RunObject o; o.fixed = fixed; o.ho.x = x; o.ho.y = y; o.ho.imgW = w; o.ho.imgH = h; o.ho.spotX = sx; o.ho.spotY = sy; return o;
 }
@@ -200,7 +204,7 @@ int main() {
 	CHECK(g_blits[0].flags == BlitOptions::AntiAliasing);
 	e.SetQuality(4); CHECK(e.LumenHandle() == REFLAG::DISPLAY && e.lx->engine.settings().divisor == 4);
 	e.LumenDisplay();
-	e.SetLightRadius(999, 10);
+	e.SetLightShapeCircle(999, 10);
 	CHECK(std::wcsstr(e.LastError(), L"no such light") != nullptr);
 	CHECK(std::wcsstr(e.DebugInfo(), L"lights 2") != nullptr);
 	e.DeleteLight(1); CHECK(e.LightCount() == 1);
@@ -524,15 +528,15 @@ int main() {
 		CHECK(g.solid(Bd, 1220 / CELL, 930 / CELL));
 		CHECK(g_colMaskOutside == 0);                                // never asked where Fusion has no mask
 		r.winX = r.winY = 0; g_maskL = 0; g_maskT = 0; g_maskR = 640; g_maskB = 480;
-		x.SetBackdropShadows(1, 1, -1, 0); x.LumenHandle();           // Fusion layer 1 only, no platforms
+		backdropShadows(x, 1, 1, -1, 0); x.LumenHandle();           // Fusion layer 1 only, no platforms
 		CHECK(g.solid(Bd, 320 / CELL, 230 / CELL) && !g.solid(Bd, 510 / CELL, 120 / CELL) && !g.solid(Bd, 110 / CELL, 320 / CELL));
-		x.SetBackdropShadows(1, 3, -1, 1); x.LumenHandle();           // Fusion layer 3 (index 2)
+		backdropShadows(x, 1, 3, -1, 1); x.LumenHandle();           // Fusion layer 3 (index 2)
 		CHECK(!g.solid(Bd, 320 / CELL, 230 / CELL) && g.solid(Bd, 110 / CELL, 320 / CELL));
-		x.SetBackdropShadows(1, 0, 1, 1); x.LumenHandle();           // they block only the lights of Lumen layer 1...
+		backdropShadows(x, 1, 0, 1, 1); x.LumenHandle();           // they block only the lights of Lumen layer 1...
 		CHECK(g.solid(Bd, 320 / CELL, 230 / CELL) && x.lx->engine.darknessAtWorld(400, 230) < 255);   // ...and light 1 is on layer 1
-		x.SetBackdropShadows(0, 0, -1, 1); x.LumenHandle();
+		backdropShadows(x, 0, 0, -1, 1); x.LumenHandle();
 		CHECK(!g.hasLayer(Bd) && std::wcsstr(x.DebugInfo(), L"backdrops off") != nullptr);
-		x.SetBackdropShadows(1, 0, -1, 1); x.LumenHandle();
+		backdropShadows(x, 1, 0, -1, 1); x.LumenHandle();
 		CHECK(x.lx->engine.darknessAtWorld(400, 230) == 255);
 		x.lx->recheckSweepSec = 0;                                     // frames here are microseconds apart: no pacing
 		g_backdrops.push_back({ 400, 380, 440, 420, 0, 0 });            // a backdrop added at run time...
@@ -565,10 +569,10 @@ int main() {
 			const long c0 = x.lx->scanner.tilesChanged();
 			for (int i = 0; i < 50; ++i) x.LumenHandle();
 			CHECK(x.lx->scanner.tilesChanged() == c0);
-			x.SetBackdropShadows(1, 3, -1, 1); x.LumenHandle();       // picked by number: read, with a note
+			backdropShadows(x, 1, 3, -1, 1); x.LumenHandle();       // picked by number: read, with a note
 			for (int i = 0; i < 400 && !x.lx->scanner.idle(); ++i) x.LumenHandle();
 			CHECK(g.solid(Bd, 110 / CELL, 320 / CELL) && std::wcsstr(x.DebugInfo(), L"Fusion layer 3 (a parallax layer") != nullptr);
-			x.SetBackdropShadows(1, 0, -1, 1);
+			backdropShadows(x, 1, 0, -1, 1);
 			lay[2].xCoef = 1.0f; x.LumenHandle();                     // the layer scrolls normally again: read again
 			for (int i = 0; i < 400 && !x.lx->scanner.idle(); ++i) x.LumenHandle();
 			CHECK(g.solid(Bd, 110 / CELL, 320 / CELL) && std::wcsstr(x.DebugInfo(), L", all layers)") != nullptr);
@@ -729,8 +733,6 @@ int main() {
 			CHECK(!std::filesystem::exists(good) && std::wcsstr(x.DebugInfo(), L"crash report armed (") != nullptr);
 			x.SetLightPosition(1, 210, 150); x.LumenHandle(); x.LumenDisplay();
 			CHECK(!std::filesystem::exists(good));                       // still nothing written
-			x.SetLogFiles(1); x.SetCrashFallback(1); x.SetLightPosition(1, 220, 150); x.LumenHandle(); x.LumenDisplay();   // the hidden debug actions
-			x.SetLogFiles(0); x.SetCrashFallback(0);
 		}
 		lumenTestFiles(true);
 		g_props = kDefaultProps;
@@ -805,14 +807,11 @@ int main() {
 		CHECK(std::wcsstr(x.LastError(), L"following the object's image") != nullptr && x.lx->engine.find(2)->masks[0].img == x.lx->imageCache[std::make_pair(501, 2)].im);
 		holder.roc.image = 502; x.LumenHandle();
 		CHECK(x.lx->engine.find(2)->masks[0].img == x.lx->imageCache[std::make_pair(502, 2)].im && x.LightMaskFrame(2, 0) == 0);
-		x.SetLightMaskImage(2, &holder, 0);                                           // a snapshot: no longer follows
-		holder.roc.image = 501; x.LumenHandle();
-		CHECK(x.lx->engine.find(2)->masks[0].img == x.lx->imageCache[std::make_pair(502, 2)].im);
-		x.SetLightMaskImage(2, &holder, 1); x.LumenHandle();                          // follows again
+		holder.roc.image = 501; x.LumenHandle();                                      // follows it
 		CHECK(x.lx->engine.find(2)->masks[0].img == x.lx->imageCache[std::make_pair(501, 2)].im);
 		x.RemoveLightMask(2, -1); x.RemoveLightProjection(1, -1); x.LumenHandle();
 		CHECK(x.LightMaskFrame(2, 0) == -1 && x.LightProjectionFrame(1, 0) == -1 && x.lx->imagePlayers.empty());
-		x.SetLightProjectionImage(99, &holder, 1); CHECK(std::wcsstr(x.LastError(), L"no such light") != nullptr);
+		x.SetLightProjectionAnimation(99, &holder, 0, 0, 0, 1, 0, 0, 2); CHECK(std::wcsstr(x.LastError(), L"no such light") != nullptr);
 		x.SetLightMaskAnimation(1, &holder, 0, 0, 10, 1, 0, 0, 2); x.DeleteLight(1); x.LumenHandle();
 		CHECK(x.lx->imagePlayers.empty());                                            // players of deleted lights go
 		CHECK(std::wcsstr(x.DebugInfo(), L"light images: ") != nullptr);
@@ -825,6 +824,11 @@ int main() {
 			x.Runtime.objects[big.fixed] = &big;
 			x.CreateLight(3, 300, 300, 100, 100, 0);
 			x.SetLightMaskAnimation(3, &big, 0, 0, 0, 1, 0, 0, 4); CHECK(x.lx->engine.find(3)->masks[0].img->size == 512);
+			CHECK(x.lx->engine.find(3)->masks[0].img->hotX == 0.5f);   // the image's hot spot (the mock's: the middle)
+			g_bank[511] = MockBankImage{ rows, false, 0, 0xFF00FF, RGB(255, 255, 255), 75, 0 };
+			big.anims[{ 1, 0 }] = { 511 };
+			x.SetLightMaskAnimation(3, &big, 1, 0, 0, 1, 0, 0, 2);
+			CHECK(x.lx->engine.find(3)->masks[0].img->hotX == 0.25f && x.lx->engine.find(3)->masks[0].img->hotY == 0);
 			x.SetLightMaskAnimation(3, &big, 0, 0, 0, 1, 0, 0, 3); CHECK(x.lx->engine.find(3)->masks[0].img->size == 256);
 			x.SetLightMaskAnimation(3, &big, 0, 0, 0, 1, 0, 0, 0); CHECK(x.lx->engine.find(3)->masks[0].img->size == 32);
 			x.SetLightMaskAnimation(3, &big, 0, 0, 0, 1, 0, 0, 9); CHECK(x.lx->engine.find(3)->masks[0].img->size == 512);   // (clamped)
@@ -1033,7 +1037,7 @@ int main() {
 		CHECK(std::wcsstr(x.LastError(), L"no rectangle with exactly that position") != nullptr && x.lx->engine.obstacleCount() == 2);
 		x.RemoveObstacleRect(360, 150, 20, 100);                             // the first match: the layer 1 rectangle
 		CHECK(x.lx->engine.obstacleCount() == 1 && !g.solid(0, 370 / CELL, 200 / CELL) && g.solid(1, 370 / CELL, 200 / CELL));
-		x.ClearAllObstacles(); CHECK(x.lx->engine.obstacleCount() == 0 && !g.solid(1, 370 / CELL, 200 / CELL));
+		x.ClearObstacles(-1); CHECK(x.lx->engine.obstacleCount() == 0 && !g.solid(1, 370 / CELL, 200 / CELL));
 		RunObject a = makeObj(0x30001, 300, 300, 20, 20, 10, 10), b = makeObj(0x30002, 340, 300, 20, 20, 10, 10);
 		x.Runtime.objects[a.fixed] = &a; x.Runtime.objects[b.fixed] = &b;
 		x.AddShadowCasterObject(&a, 0); x.AddShadowCasterObject(&b, 0); x.LumenHandle();
@@ -1041,7 +1045,7 @@ int main() {
 		x.RemoveAllShadowCasterObjects(); x.LumenHandle();
 		CHECK(x.lx->engine.casterCount() == 0 && !g.solid(0, 300 / CELL, 300 / CELL) && !g.solid(0, 340 / CELL, 300 / CELL));
 		// defaults for new lights; Lumen layers are parameters (0 = the usual one)
-		x.SetDefaultLightColor(0, 255, 0); x.SetDefaultFalloff(3); x.SetDefaultEdge(5);
+		x.lx->defaultColor = 0x00FF00; x.lx->defaultFalloff = 3; x.lx->defaultEdge = 5;
 		x.CreateLight(20, 500, 500, 60, 80, 1);
 		{
 			const lumen::Light* L = x.lx->engine.find(20);
@@ -1070,14 +1074,14 @@ int main() {
 			x.AddShadowCasterObject(&d3, -5); x.LumenHandle();                                 // negative: clamped to 0
 			CHECK(g.solid(0, 900 / CELL, 600 / CELL));
 			x.ClearObstacles(1); x.RemoveAllShadowCasterObjects(); x.LumenHandle();
-			x.SetDefaultLightColor(255, 255, 255); x.SetDefaultFalloff(2); x.SetDefaultEdge(2); x.DeleteLight(20);
+			x.lx->defaultColor = 0xFFFFFF; x.lx->defaultFalloff = 2; x.lx->defaultEdge = 2; x.DeleteLight(20);
 		}
 		// brightness is 0 to 100 everywhere
 		x.SetAmbient(30); CHECK(std::fabs(x.Ambient() - 30.0f) < 1e-4f && std::fabs(x.lx->engine.ambient() - 0.3f) < 1e-6f);
 		x.SetLightBrightness(1, 150); CHECK(std::fabs(x.LightBrightness(1) - 150.0f) < 1e-3f);   // above 100: extra bright
 		x.SetAmbient(0);
 		// simple backdrop switch keeps the other backdrop options
-		x.SetBackdropShadows(1, 2, 2, 0);
+		backdropShadows(x, 1, 2, 2, 0);
 		x.SetBackdropShadowsOn(0, 2); CHECK(!x.lx->backdropObstacles && std::wcsstr(x.DebugInfo(), L"backdrops off") != nullptr);
 		x.SetBackdropShadowsOn(1, 3); CHECK(x.lx->backdropObstacles && x.lx->backdropFusionLayer == 1 && !x.lx->backdropPlatforms && x.lx->engine.backdropTarget() == 3);
 		// the split backdrop actions: platforms, Fusion layer, and the Lumen layer with on/off

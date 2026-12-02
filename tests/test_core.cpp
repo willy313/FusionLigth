@@ -1564,6 +1564,15 @@ static void test_light_images() {
 		e.setImageMotion(1, 0, 0, 0, 0, 0, -1, -1, -1); GpuFrame q; e.setGpuMode(true); e.render(W); e.gpuFrame(q);
 		CHECK(q.lights[0].layers[0].wrap && std::fabs(q.lights[0].layers[0].sinA - 1) < 1e-3f);
 	}
+	{   // the hot spot sits on the light's center and the image turns around it
+		auto off = std::const_pointer_cast<LightImage>(img([](int x, int) { return (x >= 56 && x < 72) ? 0xFF000000u : 0x00FFFFFFu; }));
+		off->hotX = 0.25f;                                         // a quarter in from the left: the bar (in the middle) is a quarter right
+		Engine e(400, 400, S(2)); e.setLight(mk(1, 200, 200, 150));
+		e.setMask(1, 0, off); e.render(W);
+		CHECK(lit(e, 200, 140) && !lit(e, 275, 140));               // (300 px image: a quarter = 75 px)
+		e.setImageMotion(1, 0, 0, 0, 0, 0, 0, 0, 180); e.render(W);  // turned half round the hot spot: a quarter left
+		CHECK(lit(e, 200, 140) && e.darknessAtWorld(125, 140) == 255 && e.darknessAtWorld(275, 140) < 240);   // (the bar left, the right lit)
+	}
 	{   // the five sizes: the same picture at any quality; a big image on a small light is sampled from a smaller copy
 		for (int size : { 32, 64, 256, 512 }) {
 			Engine e(400, 400, S(2)); e.setLight(mk(1, 200, 200, 150));
