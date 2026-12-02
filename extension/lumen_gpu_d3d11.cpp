@@ -162,7 +162,8 @@ public:
 			sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR; sd.MaxLOD = D3D11_FLOAT32_MAX; sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
 			sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
 			if (FAILED(dev_->CreateSamplerState(&sd, &wrapSmp_))) { err = "light image sampler not created"; return false; }
-			sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+			sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_BORDER;   // (transparent outside the image)
+			sd.BorderColor[0] = sd.BorderColor[1] = sd.BorderColor[2] = sd.BorderColor[3] = 0;
 			if (FAILED(dev_->CreateSamplerState(&sd, &clampSmp_))) { err = "light image sampler not created"; return false; }
 		}
 		return ensureHits(16, err) && ensureMask(1, 1, err);
@@ -326,18 +327,19 @@ public:
 			              ((UINT)(std::min)(255.0f, (std::max)(0.0f, L.spill * 255.0f + 0.5f)) << 24);   // light spill above the haze
 			UINT rec = 0;                              // its light image record + 1 (0 = none)
 			{
-				float r[32] = {}; bool any = false;
+				float r[48] = {}; bool any = false;
 				for (int k = 0; k < kLightImageSlots; ++k) {
 					const ImageLayerState& l = L.layers[k];
 					const int slice = l.img ? imageSlot(l.img) : -1;
 					if (slice < 0) continue;
 					const UINT fl = 1u | (l.wrap ? 2u : 0u) | ((UINT)lightImageQuality(l.img->size) << 4) | ((UINT)slice << 8);
-					float* e = &r[k * 8];
+					float* e = &r[k * 12];
 					e[0] = l.u0; e[1] = l.v0; e[2] = l.cosA; e[3] = l.sinA;
 					std::memcpy(&e[4], &fl, 4); e[5] = l.lod; e[6] = l.hotX; e[7] = l.hotY;
+					e[8] = l.scaleX; e[9] = l.scaleY;
 					any = true;
 				}
-				if (any) { rec = (UINT)(layersData_.size() / 32) + 1; layersData_.insert(layersData_.end(), r, r + 32); }
+				if (any) { rec = (UINT)(layersData_.size() / 48) + 1; layersData_.insert(layersData_.end(), r, r + 48); }
 			}
 			c.shape = (UINT)L.sp.shape | (rec << 8) |
 			          ((UINT)(gpuAreaNoShadow(L) * 255.0f + 0.5f) << 24);   // an area light without shadows: its fill strength

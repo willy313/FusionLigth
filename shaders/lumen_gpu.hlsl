@@ -34,10 +34,10 @@ Texture2D<float> gHits : register(t0);    // one row per light: distance to the 
 Texture2D<uint> gMaskTex : register(t1);  // 16 bits per cell: bit k = Lumen layer k (above 14 share 14), bit 15 = backdrops
 Texture2D<uint2> gTiles : register(t2);   // per 32 x 32 pixel tile: first entry in gIndex, number of lights
 Buffer<uint> gIndex : register(t3);       // light numbers (16-bit), tile after tile
-// Light images (lightImageFactor in core/lumen_gpu.hpp). A light with images has a record of 8 entries in gLayers: for
-// each of its 4 layers (masks 0, 1; projections 2, 3) entry 2k = (scroll u, scroll v, cos turn, sin turn) and entry
-// 2k + 1 = (flags, mip level, hot spot u, hot spot v), flags: bit 0 there, bit 1 repeats, bits 4-6 quality (the array),
-// bits 8-23 slice. The hot spot sits on the light's center and the image turns around it.
+// Light images (lightImageFactor in core/lumen_gpu.hpp). A light with images has a record of 12 entries in gLayers: for
+// each of its 4 layers (masks 0, 1; projections 2, 3) entry 3k = (position x, y in the light's widths, cos turn, sin
+// turn), 3k + 1 = (flags, mip level, hot spot u, hot spot v), 3k + 2 = (scale x, scale y, -, -); flags: bit 0 there,
+// bit 1 tiled, bits 4-6 quality (the array), bits 8-23 slice. The image turns around its hot spot (lightImageUV).
 Buffer<float4> gLayers : register(t4);
 Texture2DArray<float4> gImg0 : register(t10);   // 32 x 32 images (with smaller copies), one slice per image
 Texture2DArray<float4> gImg1 : register(t11);   // 64 x 64
@@ -45,7 +45,7 @@ Texture2DArray<float4> gImg2 : register(t12);   // 128 x 128
 Texture2DArray<float4> gImg3 : register(t13);   // 256 x 256
 Texture2DArray<float4> gImg4 : register(t14);   // 512 x 512
 SamplerState gWrapSampler : register(s0);       // linear, between levels, repeating
-SamplerState gClampSampler : register(s1);      // linear, between levels, edges stretched
+SamplerState gClampSampler : register(s1);      // linear, between levels, transparent outside the image (border 0)
 static const float GI_FLOOR = 0.05;           // kGiFloor in core/lumen_gpu.hpp
 Texture2D<float4> gGi : register(t5);     // global illumination grid (PSMain: the result; GIStepPS: the previous step)
 static const uint TILE = 32;              // kGpuTile in core/lumen_gpu.hpp
@@ -137,7 +137,7 @@ float LightImages(LightData L, float2 dv, out float3 rgb)
 	rgb = float3(1, 1, 1);
 	const uint rec = (L.c.z >> 8) & 0xFFFF;
 	if (rec == 0) return 1;
-	const uint base = (rec - 1) * 8;
+	const uint base = (rec - 1) * 12;
 	const float lx = dv.x * L.d.z - dv.y * L.d.w, ly = dv.x * L.d.w + dv.y * L.d.z;
 	const uint shape = L.c.z & 0xFF;
 	const bool box = shape == 1 || shape == 2;
@@ -148,10 +148,11 @@ float LightImages(LightData L, float2 dv, out float3 rgb)
 	bool proj = false;
 	[unroll] for (uint n = 0; n < 4; ++n)
 	{
-		const float4 t = gLayers.Load(base + 2 * n), i = gLayers.Load(base + 2 * n + 1);
+		const float4 t = gLayers.Load(base + 3 * n), i = gLayers.Load(base + 3 * n + 1), sc = gLayers.Load(base + 3 * n + 2);
 		const uint fl = asuint(i.x);
 		if ((fl & 1) == 0) continue;
-		const float u = i.z + cu * t.z - cv * t.w + t.x, v = i.w + cu * t.w + cv * t.z + t.y;
+		const float dx = (cu - t.x) / sc.x + 0.5 - i.z, dy = (cv - t.y) / sc.y + 0.5 - i.w;   // lightImageUV
+		const float u = i.z + dx * t.z - dy * t.w, v = i.w + dx * t.w + dy * t.z;
 		const float4 s = SampleLayer((fl >> 4) & 7, float3(u, v, (float)((fl >> 8) & 0xFFFF)), i.y, (fl & 2) != 0);
 		if (n < 2)
 		{

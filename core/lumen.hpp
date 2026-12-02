@@ -21,24 +21,26 @@ struct IRect {
 	bool operator==(const IRect& o) const { return l == o.l && t == o.t && r == o.r && b == o.b; }
 };
 
-// A light image layer: the image and how it moves, scrolling in image widths per second and turning in degrees per second
-// (about the image's middle), from where it was (startU, startV, startRot) at t0 on the engine's clock.
+// A light image layer: the image and where it is on the light. Position and speed in the light's widths (the box its
+// shape fills: 1 = its whole width), from where it was at t0 on the engine's clock; angle (degrees, counter-clockwise)
+// and turn speed (degrees per second) about the image's hot spot; scale (1 = the image fills the light); tile: the image
+// repeats (else only one, transparent around it).
 struct LightLayer {
 	std::shared_ptr<const LightImage> img;
-	float speedU = 0, speedV = 0, speedRot = 0, startU = 0, startV = 0, startRot = 0;
+	float posX = 0, posY = 0, speedX = 0, speedY = 0, angle = 0, speedRot = 0, scaleX = 1, scaleY = 1;
+	bool tile = false;
 	double t0 = 0;
-	bool moves() const { return img && (speedU != 0 || speedV != 0 || speedRot != 0); }
-	// repeats at its edges once it is moved at all (else the edge pixels stretch outwards, as an image always did)
-	bool wraps() const { return speedU != 0 || speedV != 0 || speedRot != 0 || startU != 0 || startV != 0 || startRot != 0; }
-	void at(double t, float& u, float& v, float& rot) const {   // scroll (0..1 image widths) and turn (0..360 degrees) at t
+	bool moves() const { return img && (speedX != 0 || speedY != 0 || speedRot != 0); }
+	void at(double t, float& x, float& y, float& rot) const {   // position (light widths) and angle (0..360) at t
 		const double dt = t - t0;
-		auto wrap1 = [](double x) { x -= std::floor(x); return (float)x; };
-		u = wrap1(startU + speedU * dt); v = wrap1(startV + speedV * dt);
-		double r = std::fmod(startRot + speedRot * dt, 360.0); if (r < 0) r += 360.0; rot = (float)r;
+		x = (float)(posX + speedX * dt); y = (float)(posY + speedY * dt);
+		if (tile) { x -= std::floor(x); y -= std::floor(y); }   // (repeating: a whole width further is the same)
+		double r = std::fmod(angle + speedRot * dt, 360.0); if (r < 0) r += 360.0; rot = (float)r;
 	}
+	void settle(double t) { float x, y, r; at(t, x, y, r); posX = x; posY = y; angle = r; t0 = t; }   // (start again from now)
 	bool sameAs(const LightLayer& o) const {
-		return img == o.img && speedU == o.speedU && speedV == o.speedV && speedRot == o.speedRot && startU == o.startU &&
-			startV == o.startV && startRot == o.startRot && t0 == o.t0;
+		return img == o.img && posX == o.posX && posY == o.posY && speedX == o.speedX && speedY == o.speedY && angle == o.angle &&
+			speedRot == o.speedRot && scaleX == o.scaleX && scaleY == o.scaleY && tile == o.tile && t0 == o.t0;
 	}
 };
 
@@ -229,9 +231,11 @@ public:
 	// light images in slot 0 or 1 (null removes it; slot -1 with null: both)
 	bool setMask(int id, int slot, std::shared_ptr<const LightImage> image);
 	bool setProjection(int id, int slot, std::shared_ptr<const LightImage> image);
-	// how a light image moves: scroll speed (image widths per second), turn speed (degrees per second), and where it is now
-	// (startU / startV in image widths, startRot in degrees; negative = keep where it is). kind: 0 mask, 1 projection.
-	bool setImageMotion(int id, int kind, int slot, float speedU, float speedV, float speedRot, float startU, float startV, float startRot);
+	// where a light image is (kind: 0 mask, 1 projection; see LightLayer): position and speed in the light's widths, angle and
+	// turn speed in degrees, scale (1 = fills the light) and tiling
+	bool setImagePosition(int id, int kind, int slot, float x, float y, float speedX, float speedY);
+	bool setImageRotation(int id, int kind, int slot, float angle, float speed);
+	bool setImageScale(int id, int kind, int slot, float scaleX, float scaleY, bool tile);
 	// a light's image layers as drawn now (see ImageLayerState; pixel = frame pixels per output pixel, for the level)
 	void imageLayers(const Light& L, float pixel, ImageLayerState out[kLightImageSlots]) const;
 	double clock() const { return time_; }
@@ -350,7 +354,7 @@ private:
 		ImageLayerState now[kLightImageSlots]; imageLayers(L, (float)s_.divisor, now);
 		for (int k = 0; k < kLightImageSlots; ++k) {
 			const ImageLayerState &a = c.layers[k], &b = now[k];
-			if (a.img != b.img || (b.img && (a.u0 != b.u0 || a.v0 != b.v0 || a.cosA != b.cosA || a.sinA != b.sinA || a.wrap != b.wrap))) return false;
+			if (a.img != b.img || (b.img && (a.u0 != b.u0 || a.v0 != b.v0 || a.cosA != b.cosA || a.sinA != b.sinA || a.wrap != b.wrap || a.scaleX != b.scaleX || a.scaleY != b.scaleY))) return false;
 		}
 		return true;
 	}

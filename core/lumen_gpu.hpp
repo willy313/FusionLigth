@@ -101,8 +101,8 @@ struct LightImage {
 		}
 	}
 };
-// One level, bilinear at (u, v), channels 0..1: r, g, b, a. wrap: the image repeats (it scrolls or turns), else the edge
-// pixels stretch outwards. The graphics card's sampler does the same (linear, wrap or clamp).
+// One level, bilinear at (u, v), channels 0..1: r, g, b, a. wrap: the image repeats (tiled), else outside it is transparent
+// (r, g, b, a 0: no mask, no tint). The graphics card's samplers do the same (linear; wrap, or border 0).
 inline void sampleLightImageLevel(const LightImage& im, int level, float u, float v, bool wrap, float out[4]) {
 	const int S = (std::max)(1, im.size >> level);
 	const std::vector<std::uint32_t>& P = im.mips[(size_t)level];
@@ -111,7 +111,7 @@ inline void sampleLightImageLevel(const LightImage& im, int level, float u, floa
 	const float ax = fx - ix, ay = fy - iy;
 	auto at = [&](int x, int y) {
 		if (wrap) { x %= S; if (x < 0) x += S; y %= S; if (y < 0) y += S; }
-		else { x = (std::min)(S - 1, (std::max)(0, x)); y = (std::min)(S - 1, (std::max)(0, y)); }
+		else if (x < 0 || y < 0 || x >= S || y >= S) return 0u;      // outside the image: transparent
 		return P[(size_t)y * S + x];
 	};
 	const std::uint32_t p00 = at(ix, iy), p10 = at(ix + 1, iy), p01 = at(ix, iy + 1), p11 = at(ix + 1, iy + 1);
@@ -135,10 +135,20 @@ inline void sampleLightImage(const LightImage& im, float u, float v, float lod, 
 		for (int c = 0; c < 4; ++c) out[c] += (o2[c] - out[c]) * t;
 	}
 }
-// One image layer of a light as drawn now: the image, its scroll (u0, v0: added after turning, in image widths), its turn
-// (cosA, sinA) about its hot spot (hotX, hotY: on the light's center), the level to sample (lod) and whether it repeats.
-// Layers 0 and 1 are the masks, 2 and 3 the projections.
-struct ImageLayerState { const LightImage* img = nullptr; float u0 = 0, v0 = 0, cosA = 1, sinA = 0, lod = 0, hotX = 0.5f, hotY = 0.5f; bool wrap = false; };
+// One image layer of a light as drawn now: the image, its position (u0, v0: its middle's offset from the light's center,
+// in the light's widths), scale (1 = it fills the light), turn (cosA, sinA) about its hot spot (hotX, hotY, in image
+// widths), the level to sample (lod) and whether it repeats (tiled). Layers 0 and 1 are the masks, 2 and 3 projections.
+struct ImageLayerState {
+	const LightImage* img = nullptr;
+	float u0 = 0, v0 = 0, cosA = 1, sinA = 0, lod = 0, hotX = 0.5f, hotY = 0.5f, scaleX = 1, scaleY = 1;
+	bool wrap = false;
+};
+// Where in a layer's image (u, v, in image widths) a point of the light lands (cu, cv: from the light's center, in the
+// light's widths): moved by the position, shrunk by the scale, then turned about the hot spot. (The shader does the same.)
+inline void lightImageUV(const ImageLayerState& L, float cu, float cv, float& u, float& v) {
+	const float dx = (cu - L.u0) / L.scaleX + 0.5f - L.hotX, dy = (cv - L.v0) / L.scaleY + 0.5f - L.hotY;
+	u = L.hotX + dx * L.cosA - dy * L.sinA; v = L.hotY + dx * L.sinA + dy * L.cosA;
+}
 constexpr int kLightImageSlots = 2 * kLightImageLayers;
 // The level that fits: image pixels per output pixel (pixel = frame pixels per lightmap pixel) over the light's box.
 inline float lightImageLod(int size, float extentX, float extentY, float pixel) {
@@ -163,7 +173,7 @@ inline float lightImageFactor(const ShapeParams& p, const ImageLayerState* layer
 	for (int n = 0; n < kLightImageSlots; ++n) {
 		const ImageLayerState& L = layers[n];
 		if (!L.img) continue;
-		const float u = L.hotX + cu * L.cosA - cv * L.sinA + L.u0, v = L.hotY + cu * L.sinA + cv * L.cosA + L.v0;
+		float u, v; lightImageUV(L, cu, cv, u, v);
 		sampleLightImage(*L.img, u, v, L.lod, L.wrap, s);
 		if (n < kLightImageLayers) {     // a mask: transparent and white let light through, black blocks it, grey dims it
 			const float lum = (s[0] + s[1] + s[2]) / 3;

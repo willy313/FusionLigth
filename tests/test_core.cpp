@@ -1544,34 +1544,42 @@ static void test_light_images() {
 		CHECK(!lit(e, 200, 140) && lit(e, 140, 200));
 		e.setMask(1, 1, hbar); e.setMask(1, -1, nullptr); e.render(W);            // -1: both removed
 		CHECK(lit(e, 200, 140) && lit(e, 140, 200));
-		CHECK(!e.setMask(9, 0, bar) && !e.setImageMotion(9, 0, 0, 1, 0, 0, -1, -1, -1));
+		CHECK(!e.setMask(9, 0, bar) && !e.setImagePosition(9, 0, 0, 1, 0, 0, 0) && !e.setImageRotation(9, 0, 0, 0, 0) && !e.setImageScale(9, 0, 0, 1, 1, false));
 	}
-	{   // scrolling and turning: from a start position, then over time (the image repeats at its edges once it moves)
+	{   // position, rotation and scale; over time with speeds. One image, transparent around it, unless tiled
 		Engine e(400, 400, S(2)); e.setLight(mk(1, 200, 200, 150));
 		e.setMask(1, 0, bar);
-		e.setImageMotion(1, 0, 0, 0, 0, 0, 0.25f, -1, -1); e.render(W);           // a quarter of the image to the left
-		CHECK(lit(e, 200, 140) && !lit(e, 125, 140));                             // (150 px light: a quarter = 75 px)
-		e.setImageMotion(1, 0, 0, 0.5f, 0, 0, 0, 0, 0); e.render(W);              // from the middle, half an image per second
+		e.setImagePosition(1, 0, 0, -0.25f, 0, 0, 0); e.render(W);                // a quarter of the light to the left
+		CHECK(lit(e, 200, 140) && !lit(e, 125, 140));                             // (300 px light: a quarter = 75 px)
+		e.setImagePosition(1, 0, 0, 0, 0, 0.5f, 0); e.render(W);                  // from the middle, half the light per second
 		CHECK(!lit(e, 200, 140));
 		e.advanceTime(0.5); CHECK(e.render(W));                                   // a moving image keeps being drawn
-		CHECK(lit(e, 200, 140) && !lit(e, 125, 140));                             // moved a quarter: the bar is a quarter to the left
-		float u, v, r; e.find(1)->masks[0].at(e.clock(), u, v, r);
-		CHECK(std::fabs(u - 0.25f) < 1e-3f && v == 0 && r == 0);
-		e.setImageMotion(1, 0, 0, 0, 0, 90, -1, -1, -1);                         // stop scrolling where it is, turn 90 per second
-		e.find(1)->masks[0].at(e.clock(), u, v, r); CHECK(std::fabs(u - 0.25f) < 1e-3f);   // (kept)
-		e.setImageMotion(1, 0, 0, 0, 0, 90, 0, 0, 0); e.advanceTime(1.0); e.render(W);   // turned 90: the bar lies across
+		CHECK(lit(e, 200, 140) && !lit(e, 275, 140));                             // moved a quarter to the right
+		float x, y, r; e.find(1)->masks[0].at(e.clock(), x, y, r);
+		CHECK(std::fabs(x - 0.25f) < 1e-3f && y == 0 && r == 0);
+		e.setImageRotation(1, 0, 0, 0, 90);                                       // turning 90 per second: the position stays
+		e.find(1)->masks[0].at(e.clock(), x, y, r); CHECK(std::fabs(x - 0.25f) < 1e-3f);
+		e.setImagePosition(1, 0, 0, 0, 0, 0, 0); e.advanceTime(1.0); e.render(W);   // back in the middle, turned 90: across
 		CHECK(lit(e, 200, 140) && !lit(e, 140, 200));
-		e.setImageMotion(1, 0, 0, 0, 0, 0, -1, -1, -1); GpuFrame q; e.setGpuMode(true); e.render(W); e.gpuFrame(q);
-		CHECK(q.lights[0].layers[0].wrap && std::fabs(q.lights[0].layers[0].sinA - 1) < 1e-3f);
+		GpuFrame q; e.setGpuMode(true); e.render(W); e.gpuFrame(q);
+		CHECK(!q.lights[0].layers[0].wrap && std::fabs(q.lights[0].layers[0].sinA - 1) < 1e-3f);
+		e.setImageRotation(1, 0, 0, 0, 0); e.setGpuMode(false);
+		e.setImageScale(1, 0, 0, 0.25f, 0.25f, false); e.render(W);               // a quarter the size, one image: one bar
+		CHECK(!lit(e, 200, 170) && lit(e, 150, 170) && lit(e, 250, 170));       // (the image: 162 to 238)
+		e.setImageScale(1, 0, 0, 0.25f, 0.25f, true); e.render(W);                // tiled: a bar every quarter of the light
+		CHECK(!lit(e, 200, 170) && !lit(e, 125, 170) && !lit(e, 275, 170) && lit(e, 160, 170));
+		e.setImageScale(1, 0, 0, 2, 2, false); e.render(W);                       // twice the size: the bar twice as wide
+		CHECK(!lit(e, 225, 170) && lit(e, 270, 170));
 	}
-	{   // the hot spot sits on the light's center and the image turns around it
+	{   // the image stays in the middle of the light and turns around its hot spot
 		auto off = std::const_pointer_cast<LightImage>(img([](int x, int) { return (x >= 56 && x < 72) ? 0xFF000000u : 0x00FFFFFFu; }));
-		off->hotX = 0.25f;                                         // a quarter in from the left: the bar (in the middle) is a quarter right
+		off->hotX = 0.375f;                                         // an eighth left of the middle: at 162.5 (300 px image)
 		Engine e(400, 400, S(2)); e.setLight(mk(1, 200, 200, 150));
 		e.setMask(1, 0, off); e.render(W);
-		CHECK(lit(e, 200, 140) && !lit(e, 275, 140));               // (300 px image: a quarter = 75 px)
-		e.setImageMotion(1, 0, 0, 0, 0, 0, 0, 0, 180); e.render(W);  // turned half round the hot spot: a quarter left
-		CHECK(lit(e, 200, 140) && e.darknessAtWorld(125, 140) == 255 && e.darknessAtWorld(275, 140) < 240);   // (the bar left, the right lit)
+		CHECK(!lit(e, 200, 170) && lit(e, 150, 170));               // placed as always: the bar in the middle
+		e.setImageRotation(1, 0, 0, 180, 0); e.render(W);           // half round the hot spot: the bar 75 px left of it... at 125
+		CHECK(lit(e, 200, 170) && !lit(e, 125, 170));
+		CHECK(e.darknessAtWorld(300, 170) < 240);                   // (the image moved left: transparent beyond it, no streaks)
 	}
 	{   // the five sizes: the same picture at any quality; a big image on a small light is sampled from a smaller copy
 		for (int size : { 32, 64, 256, 512 }) {
@@ -1587,9 +1595,9 @@ static void test_light_images() {
 		auto build = [&](Engine& e) {
 			e.addObstacle(0, { 260, 150, 270, 260 });
 			e.setLight(mk(1, 200, 200, 150)); e.setMask(1, 0, bar); e.setMask(1, 1, img([](int, int y) { return (y >= 56 && y < 72) ? 0xFF000000u : 0x00FFFFFFu; }, 64));
-			e.setImageMotion(1, 0, 1, 0.2f, 0.1f, 30, 0.1f, 0, 10);
+			e.setImagePosition(1, 0, 1, 0.1f, 0, 0.2f, 0.1f); e.setImageRotation(1, 0, 1, 10, 30); e.setImageScale(1, 0, 1, 0.7f, 1.2f, true);
 			e.setLight(mk(2, 120, 300, 100)); e.setProjection(2, 0, red); e.setProjection(2, 1, img([](int x, int) { return x < 64 ? 0xFF00FF00u : 0x00000000u; }, 256));
-			e.setImageMotion(2, 1, 1, 0, 0.3f, 0, -1, -1, -1);
+			e.setImagePosition(2, 1, 1, 0, 0, 0, 0.3f); e.setImageScale(2, 1, 0, 1.5f, 1.5f, false); e.setImageRotation(2, 1, 0, 25, 0);
 			e.advanceTime(0.7);
 		};
 		Engine cpu(400, 400, S(2)), gpu(400, 400, S(2));

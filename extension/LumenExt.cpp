@@ -2255,14 +2255,39 @@ static void setImageAnimation(Extension& e, LumenState& S, int kind, int id, Run
 }
 void Extension::SetLightMaskAnimation(int p0, RunObject* p1, int p2, int p3, float p4, int p5, int p6, int p7, int p8) { setImageAnimation(*this, *lx, 0, p0, p1, p2, p3, p4, p5, p6, p7, p8); }
 void Extension::SetLightProjectionAnimation(int p0, RunObject* p1, int p2, int p3, float p4, int p5, int p6, int p7, int p8) { setImageAnimation(*this, *lx, 1, p0, p1, p2, p3, p4, p5, p6, p7, p8); }
-static void transformImage(LumenState& S, int kind, int id, int slot, float sx, float sy, float sr, float ux, float uy, float ur) {
-	if (slot < 0 || slot >= lumen::kLightImageLayers) { fail(S, kind ? "Transform projection: the slot is 0 or 1, not" : "Transform mask: the slot is 0 or 1, not", slot); return; }
-	// percent of the image -> image widths; a start of -1 keeps where it is
-	if (!S.engine.setImageMotion(id, kind, slot, sx / 100.0f, sy / 100.0f, sr, ux < 0 ? -1.0f : ux / 100.0f, uy < 0 ? -1.0f : uy / 100.0f, ur < 0 ? -1.0f : ur))
-		fail(S, kind ? "Transform projection: no such light" : "Transform mask: no such light", id);
+// Light image position, rotation and scale (kind 0 = mask, 1 = projection). Percent of the light's size -> its widths.
+static bool imageSlotOk(LumenState& S, int kind, int slot, const char* what) {
+	if (slot >= 0 && slot < lumen::kLightImageLayers) return true;
+	fail(S, (std::string(kind ? "Projection " : "Mask ") + what + ": the slot is 0 or 1, not").c_str(), slot);
+	return false;
 }
-void Extension::SetLightMaskTransform(int p0, int p1, float p2, float p3, float p4, float p5, float p6, float p7) { transformImage(*lx, 0, p0, p1, p2, p3, p4, p5, p6, p7); }
-void Extension::SetLightProjectionTransform(int p0, int p1, float p2, float p3, float p4, float p5, float p6, float p7) { transformImage(*lx, 1, p0, p1, p2, p3, p4, p5, p6, p7); }
+static void noImageNote(LumenState& S, int kind, int id, int slot, const char* what) {   // (kept for when an image is set)
+	const lumen::Light* l = S.engine.find(id);
+	if (l && !(kind ? l->projs[slot] : l->masks[slot]).img)
+		S.lastError = std::string(kind ? "Projection " : "Mask ") + what + ": slot " + std::to_string(slot) + " of light " + std::to_string(id) +
+			" holds no " + (kind ? "projection" : "mask") + " yet (kept for when one is added)";
+}
+static void imagePosition(LumenState& S, int kind, int id, int slot, float x, float y, float sx, float sy) {
+	if (!imageSlotOk(S, kind, slot, "position")) return;
+	if (!S.engine.setImagePosition(id, kind, slot, x / 100.0f, y / 100.0f, sx / 100.0f, sy / 100.0f)) { fail(S, kind ? "Projection position: no such light" : "Mask position: no such light", id); return; }
+	noImageNote(S, kind, id, slot, "position");
+}
+static void imageRotation(LumenState& S, int kind, int id, int slot, float angle, float speed) {
+	if (!imageSlotOk(S, kind, slot, "rotation")) return;
+	if (!S.engine.setImageRotation(id, kind, slot, angle, speed)) { fail(S, kind ? "Projection rotation: no such light" : "Mask rotation: no such light", id); return; }
+	noImageNote(S, kind, id, slot, "rotation");
+}
+static void imageScale(LumenState& S, int kind, int id, int slot, float sx, float sy, int tile) {
+	if (!imageSlotOk(S, kind, slot, "scale")) return;
+	if (!S.engine.setImageScale(id, kind, slot, sx, sy, tile != 0)) { fail(S, kind ? "Projection scale: no such light" : "Mask scale: no such light", id); return; }
+	noImageNote(S, kind, id, slot, "scale");
+}
+void Extension::SetLightMaskPosition(int p0, int p1, float p2, float p3, float p4, float p5) { imagePosition(*lx, 0, p0, p1, p2, p3, p4, p5); }
+void Extension::SetLightProjectionPosition(int p0, int p1, float p2, float p3, float p4, float p5) { imagePosition(*lx, 1, p0, p1, p2, p3, p4, p5); }
+void Extension::SetLightMaskRotation(int p0, int p1, float p2, float p3) { imageRotation(*lx, 0, p0, p1, p2, p3); }
+void Extension::SetLightProjectionRotation(int p0, int p1, float p2, float p3) { imageRotation(*lx, 1, p0, p1, p2, p3); }
+void Extension::SetLightMaskScale(int p0, int p1, float p2, float p3, int p4) { imageScale(*lx, 0, p0, p1, p2, p3, p4); }
+void Extension::SetLightProjectionScale(int p0, int p1, float p2, float p3, int p4) { imageScale(*lx, 1, p0, p1, p2, p3, p4); }
 void Extension::SetLightImageMemory(float p0) {
 	lx->imageCacheLimit = (std::size_t)((std::max)(1.0f, (std::min)(4096.0f, p0)) * 1048576.0f);
 	trimImageCache(*lx);
@@ -2521,21 +2546,25 @@ static int imageFrame(LumenState& S, int id, int kind, int slot) {
 	auto it = S.imagePlayers.find({ id, kind * 2 + slot });
 	return (it != S.imagePlayers.end() && !it->second.follow && it->second.current >= 0) ? it->second.current : 0;
 }
-// where a light image is now: what 0 = scroll X, 1 = scroll Y (percent of the image, 0 to 100), 2 = angle (degrees)
+// where a light image is now: what 0 = X, 1 = Y (percent of the light's size), 2 = angle (degrees), 3 = scale X, 4 = scale Y
 static float imagePlace(LumenState& S, int id, int kind, int slot, int what) {
 	const lumen::LightLayer* L = imageLayer(S, id, kind, slot);
-	if (!L) return 0;
-	float u, v, r; L->at(S.engine.clock(), u, v, r);
-	return what == 0 ? u * 100.0f : what == 1 ? v * 100.0f : r;
+	if (!L) return what >= 3 ? 1.0f : 0.0f;
+	float x, y, r; L->at(S.engine.clock(), x, y, r);
+	return what == 0 ? x * 100.0f : what == 1 ? y * 100.0f : what == 2 ? r : what == 3 ? L->scaleX : L->scaleY;
 }
 int Extension::LightMaskFrame(int p0, int p1) { return imageFrame(*lx, p0, 0, p1); }
 int Extension::LightProjectionFrame(int p0, int p1) { return imageFrame(*lx, p0, 1, p1); }
-float Extension::LightMaskScrollX(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 0); }
-float Extension::LightMaskScrollY(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 1); }
-float Extension::LightMaskRotation(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 2); }
-float Extension::LightProjectionScrollX(int p0, int p1) { return imagePlace(*lx, p0, 1, p1, 0); }
-float Extension::LightProjectionScrollY(int p0, int p1) { return imagePlace(*lx, p0, 1, p1, 1); }
-float Extension::LightProjectionRotation(int p0, int p1) { return imagePlace(*lx, p0, 1, p1, 2); }
+float Extension::LightMaskX(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 0); }
+float Extension::LightMaskY(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 1); }
+float Extension::LightMaskAngle(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 2); }
+float Extension::LightMaskScaleX(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 3); }
+float Extension::LightMaskScaleY(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 4); }
+float Extension::LightProjectionX(int p0, int p1) { return imagePlace(*lx, p0, 1, p1, 0); }
+float Extension::LightProjectionY(int p0, int p1) { return imagePlace(*lx, p0, 1, p1, 1); }
+float Extension::LightProjectionAngle(int p0, int p1) { return imagePlace(*lx, p0, 1, p1, 2); }
+float Extension::LightProjectionScaleX(int p0, int p1) { return imagePlace(*lx, p0, 1, p1, 3); }
+float Extension::LightProjectionScaleY(int p0, int p1) { return imagePlace(*lx, p0, 1, p1, 4); }
 float Extension::LightFalloff(int p0) { auto* l = lx->engine.find(p0); return l ? l->falloff : 0.0f; }
 int Extension::LightEnabled(int p0) { auto* l = lx->engine.find(p0); return l && l->enabled ? 1 : 0; }
 float Extension::LightDepthIntoWalls(int p0) { auto* l = lx->engine.find(p0); return l ? l->edge : 0.0f; }

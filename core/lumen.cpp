@@ -269,17 +269,27 @@ bool Engine::setProjection(int id, int slot, std::shared_ptr<const LightImage> i
 	slot = std::max(0, std::min(kLightImageLayers - 1, slot));
 	LUMEN_EDIT(id, n.projs[slot].img = std::move(image); if (!n.projs[slot].img) n.projs[slot] = LightLayer())
 }
-bool Engine::setImageMotion(int id, int kind, int slot, float speedU, float speedV, float speedRot, float startU, float startV, float startRot) {
+// (the light image layer of kind and slot, changed and set again; false: no such light)
+template <class F> static bool editLayer(Engine& e, int id, int kind, int slot, F change) {
+	const Light* L = e.find(id);
+	if (!L) return false;
+	Light n = *L;
 	slot = std::max(0, std::min(kLightImageLayers - 1, slot));
-	auto it = lights_.find(id);
-	if (it == lights_.end()) return false;
-	Light n = it->second;
-	LightLayer& l = kind ? n.projs[slot] : n.masks[slot];
-	float u = 0, v = 0, r = 0;
-	l.at(time_, u, v, r);                             // where it is now (kept unless set)
-	l.startU = startU >= 0 ? startU : u; l.startV = startV >= 0 ? startV : v; l.startRot = startRot >= 0 ? startRot : r;
-	l.speedU = speedU; l.speedV = speedV; l.speedRot = speedRot; l.t0 = time_;
-	return setLight(n);
+	change(kind ? n.projs[slot] : n.masks[slot]);
+	return e.setLight(n);
+}
+bool Engine::setImagePosition(int id, int kind, int slot, float x, float y, float speedX, float speedY) {
+	const double t = time_;
+	return editLayer(*this, id, kind, slot, [&](LightLayer& l) { l.settle(t); l.posX = x; l.posY = y; l.speedX = speedX; l.speedY = speedY; });
+}
+bool Engine::setImageRotation(int id, int kind, int slot, float angle, float speed) {
+	const double t = time_;
+	return editLayer(*this, id, kind, slot, [&](LightLayer& l) { l.settle(t); l.angle = angle; l.speedRot = speed; });
+}
+bool Engine::setImageScale(int id, int kind, int slot, float scaleX, float scaleY, bool tile) {
+	const double t = time_;
+	auto ok = [](float v) { return std::fabs(v) < 0.01f ? (v < 0 ? -0.01f : 0.01f) : v; };   // (never 0: the image would be infinitely small)
+	return editLayer(*this, id, kind, slot, [&](LightLayer& l) { l.settle(t); l.scaleX = ok(scaleX); l.scaleY = ok(scaleY); l.tile = tile; });
 }
 void Engine::imageLayers(const Light& L, float pixel, ImageLayerState out[kLightImageSlots]) const {
 	const bool box = L.shape == SHAPE_ELLIPSE || L.shape == SHAPE_RECTANGLE;
@@ -291,9 +301,9 @@ void Engine::imageLayers(const Light& L, float pixel, ImageLayerState out[kLight
 		if (!l.img) continue;
 		float u, v, r; l.at(time_, u, v, r);
 		const float a = r * 3.14159265358979f / 180.0f;
-		o.img = l.img.get(); o.u0 = u; o.v0 = v; o.cosA = std::cos(a); o.sinA = std::sin(a); o.wrap = l.wraps();
-		o.hotX = l.img->hotX; o.hotY = l.img->hotY;
-		o.lod = lightImageLod(l.img->size, ex, ey, pixel);
+		o.img = l.img.get(); o.u0 = u; o.v0 = v; o.cosA = std::cos(a); o.sinA = std::sin(a); o.wrap = l.tile;
+		o.hotX = l.img->hotX; o.hotY = l.img->hotY; o.scaleX = l.scaleX; o.scaleY = l.scaleY;
+		o.lod = lightImageLod(l.img->size, ex * std::fabs(l.scaleX), ey * std::fabs(l.scaleY), pixel);
 	}
 }
 void Engine::setGlobalIllumination(float strength, float reach) {

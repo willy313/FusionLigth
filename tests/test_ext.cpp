@@ -840,17 +840,22 @@ int main() {
 			x.RemoveLightMask(3, 1); CHECK(x.LightMaskFrame(3, 1) == -1 && x.LightMaskFrame(3, 0) == 0);
 			x.SetLightProjectionAnimation(3, &big, 0, 0, 0, 1, 0, 1, 1); CHECK(x.LightProjectionFrame(3, 1) == 0 && x.LightProjectionFrame(3, 0) == -1);
 			// moving: start position and speeds (percent of the image, degrees), read back
-			x.SetLightMaskTransform(3, 0, 50, 0, 90, 25, 10, 30);
-			CHECK(std::fabs(x.LightMaskScrollX(3, 0) - 25) < 0.01f && std::fabs(x.LightMaskScrollY(3, 0) - 10) < 0.01f && std::fabs(x.LightMaskRotation(3, 0) - 30) < 0.01f);
+			x.SetLightMaskPosition(3, 0, 25, 10, 50, 0); x.SetLightMaskRotation(3, 0, 30, 90);   // position and angle, with speeds
+			CHECK(std::fabs(x.LightMaskX(3, 0) - 25) < 0.01f && std::fabs(x.LightMaskY(3, 0) - 10) < 0.01f && std::fabs(x.LightMaskAngle(3, 0) - 30) < 0.01f);
 			x.lx->engine.advanceTime(0.5);
-			CHECK(std::fabs(x.LightMaskScrollX(3, 0) - 50) < 0.01f && std::fabs(x.LightMaskRotation(3, 0) - 75) < 0.01f);
-			x.SetLightMaskTransform(3, 0, 0, 0, 0, -1, -1, -1);       // stop where it is
-			CHECK(std::fabs(x.LightMaskScrollX(3, 0) - 50) < 0.01f);
-			x.SetLightProjectionTransform(3, 1, -20, 0, 0, 10, 0, 0); x.lx->engine.advanceTime(1);
-			CHECK(std::fabs(x.LightProjectionScrollX(3, 1) - 90) < 0.01f);   // (wraps round: 10 - 20 = -10 = 90)
-			CHECK(x.LightMaskScrollX(3, 1) == 0 && x.LightMaskScrollX(99, 0) == 0);   // (empty slot, no light: 0)
-			x.SetLightMaskTransform(3, 5, 0, 0, 0, 0, 0, 0); CHECK(std::wcsstr(x.LastError(), L"slot is 0 or 1") != nullptr);
-			x.SetLightMaskTransform(99, 0, 0, 0, 0, 0, 0, 0); CHECK(std::wcsstr(x.LastError(), L"no such light") != nullptr);
+			CHECK(std::fabs(x.LightMaskX(3, 0) - 50) < 0.01f && std::fabs(x.LightMaskAngle(3, 0) - 75) < 0.01f);
+			x.SetLightMaskPosition(3, 0, x.LightMaskX(3, 0), x.LightMaskY(3, 0), 0, 0);   // stop where it is (the expressions keep it)
+			x.lx->engine.advanceTime(1); CHECK(std::fabs(x.LightMaskX(3, 0) - 50) < 0.01f);
+			x.SetLightMaskScale(3, 0, 2, 0.5f, 1);
+			CHECK(x.LightMaskScaleX(3, 0) == 2 && x.LightMaskScaleY(3, 0) == 0.5f && x.lx->engine.find(3)->masks[0].tile);
+			x.SetLightMaskScale(3, 0, 0, 1, 0); CHECK(x.LightMaskScaleX(3, 0) > 0);   // (never 0)
+			x.SetLightProjectionPosition(3, 1, 10, 0, -20, 0); x.lx->engine.advanceTime(1);
+			CHECK(std::fabs(x.LightProjectionX(3, 1) + 10) < 0.01f);   // (one image: no wrapping, it moves on past the middle)
+			x.SetLightProjectionScale(3, 1, 1, 1, 1); CHECK(std::fabs(x.LightProjectionX(3, 1) - 90) < 0.01f);   // tiled: wraps (-10 = 90)
+			CHECK(x.LightMaskX(3, 1) == 0 && x.LightMaskX(99, 0) == 0 && x.LightMaskScaleX(99, 0) == 1);   // (empty slot, no light)
+			x.SetLightMaskRotation(3, 5, 0, 0); CHECK(std::wcsstr(x.LastError(), L"slot is 0 or 1") != nullptr);
+			x.SetLightMaskScale(99, 0, 1, 1, 0); CHECK(std::wcsstr(x.LastError(), L"no such light") != nullptr);
+			x.SetLightMaskPosition(3, 1, 0, 0, 0, 0); CHECK(std::wcsstr(x.LastError(), L"holds no mask yet") != nullptr);
 			// the memory limit: the least recently used images no light holds are let go; images in use are kept
 			const std::size_t inUse = x.lx->engine.find(3)->masks[0].img->bytes();
 			x.SetLightImageMemory(1);
