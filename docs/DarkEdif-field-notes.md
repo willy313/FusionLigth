@@ -177,6 +177,7 @@ Type names must match DarkEdif's list exactly (`Names[]` in `Inc/Shared/Edif.hpp
 | `Text` | `Title`, optional `DefaultState`, `Bold` | nothing | a plain static row |
 
 - DarkEdif hashes property titles and types (not `Info`), so help text can change freely; renaming, retyping, adding or removing a property may break placed objects. Batch property changes into one release.
+- **Raise `Extension::Version` with any property change.** Fusion calls DarkEdif's `UpdateEditStructure` only when an object's saved version is older than `Extension::Version`; DarkEdif then matches the old properties by title and gives new ones their JSON default (`Lib/Shared/DarkEdif.cpp`: "Added new property since last smart ext version? Delegate to JSON"). Lumen's first property addition kept version 1, so nothing upgraded and placed objects broke. Lumen keeps the number in `EXT_VERSION` (gen_ext_json.py) and `ci/assemble.py` writes it into Extension.hpp. Not yet verified in Fusion with Lumen (version 2 adds "Global light settings" / "Global illumination (DX11)"): test on a copy of an .mfa first.
 - Fusion pre-fills number parameters of new actions with 0, so design numbering so that 0 is the common case (Lumen layers start at 0).
 - An action parameter of type `Color` reaches the action through DarkEdif's generic parameter path (`GetStringParam`), which we did not verify; we used three integer parameters (R, G, B) instead.
 - Menus: `"---"` is a separator line; submenus nest at least three levels deep without trouble.

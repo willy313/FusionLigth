@@ -105,6 +105,7 @@ public:
 		release(hitsTex_); release(hitsSrv_); release(maskTex_); release(maskSrv_);
 		release(tilesTex_); release(tilesSrv_); release(indexBuf_); release(indexSrv_); release(imagesTex_); release(imagesSrv_);
 		for (Timer& t : timers_) { release(t.disjoint); release(t.begin); release(t.end); }
+		release(giBack_.stage); release(spillBack_.stage);
 		release(ctx_); release(dev_);
 	}
 
@@ -176,7 +177,8 @@ public:
 			", light images sent " + std::to_string(imageUploads_) + (imagesDropped_ ? ", images left out (over " + std::to_string(kImageSlots) + " in one pass) " + std::to_string(imagesDropped_) : std::string()) +
 			", obstacle map sent whole " + std::to_string(maskFullUploads_) + " times, in pieces " + std::to_string(maskPartial_) +
 			", area lights " + (!arOk_ ? std::string("not available") : arSteps_ ? std::to_string(arW_) + "x" + std::to_string(arH_) + " grid, " + std::to_string(arSteps_) + " steps" : std::string("none")) + (regUploads_ ? ", enclosed space fill sent " + std::to_string(regUploads_) + " times (" + std::to_string(regPartial_) + " in pieces, " + std::to_string(fadeFrames_) + " frames fading)" : std::string()) +
-			", global illumination " + (!giOk_ ? std::string("not available") : giSteps_ ? std::to_string(giW_) + "x" + std::to_string(giH_) + " grid, " + std::to_string(giSteps_) + " steps" : std::string("off"));
+			", global illumination " + (!giOk_ ? std::string("not available") : giSteps_ ? std::to_string(giW_) + "x" + std::to_string(giH_) + " grid, " + std::to_string(giSteps_) + " steps" : std::string("off")) +
+			(gridCopies_ ? ", grids read back for light levels " + std::to_string(gridCopies_) + " times" : std::string());
 	}
 
 	std::string describe() const override {
@@ -234,6 +236,8 @@ public:
 		if (f.width <= 0 || f.height <= 0) { err = "empty frame"; return false; }
 		const int n = (int)(std::min)((size_t)kGpuMaxLights, f.lights.size());
 		passBytes_ = 0;
+		if (collect(giBack_, giOut_)) outFresh_ = true;           // grids copied back last frame for light levels, if they are here
+		if (collect(spillBack_, spillOut_)) outFresh_ = true;
 		if (!ensureHits(n, err)) return false;
 		// hits: one row per light. Rows of lights that moved (or whose obstacles changed) are recast by the ray pass when
 		// the rays are on the graphics card, else uploaded from the processor's rays.
@@ -367,6 +371,7 @@ public:
 		// between the two (one cell per step); the shading pass reads the last
 		GiCB gc = {};
 		ID3D11ShaderResourceView* giResult = nullptr;
+		ID3D11Texture2D* giResultTex = nullptr;
 		giSteps_ = 0;
 		if (f.giStrength > 0 && f.giW > 0 && f.giH > 0 && giOk_ && ensureGi(f.giW, f.giH)) {
 			gc.giX = f.giX; gc.giY = f.giY; gc.giW = f.giW; gc.giH = f.giH;
@@ -409,12 +414,13 @@ public:
 			}
 			ID3D11RenderTargetView* noRt = nullptr;
 			ctx_->OMSetRenderTargets(1, &noRt, nullptr);
-			giResult = giSrv_[cur]; giSteps_ = f.giSteps;
+			giResult = giSrv_[cur]; giSteps_ = f.giSteps; giResultTex = giTex_[cur];
 		}
 		if (cbGi_ && !giSteps_) { ctx_->UpdateSubresource(cbGi_, 0, nullptr, &gc, 0, 0); }   // strength 0: the shading pass skips it
 		// area lights: seeds (the lights' own cells), walking steps, smoothing; the shading pass reads the last
 		ArCB ac = {};
 		ID3D11ShaderResourceView* arResult = nullptr;
+		ID3D11Texture2D* arResultTex = nullptr;
 		arSteps_ = 0;
 		ID3D11ShaderResourceView* regResult = nullptr;
 		bool fading = false;
@@ -488,7 +494,15 @@ public:
 			}
 			ID3D11RenderTargetView* noRt = nullptr;
 			ctx_->OMSetRenderTargets(1, &noRt, nullptr);
-			arResult = arSrv_[cur]; arSteps_ = f.arSteps;
+			arResult = arSrv_[cur]; arSteps_ = f.arSteps; arResultTex = arTex_[cur];
+		}
+		if (f.copyGrids) {   // a light level was asked for: copy the bounced light and light spill back (collected next frame)
+			GpuGridCopy gm; gm.x = f.giX; gm.y = f.giY; gm.w = f.giW; gm.h = f.giH; gm.cell = f.giCell; gm.strength = f.giStrength; gm.depth = f.giDepth;
+			if (giResultTex && f.giW > 0 && f.giH > 0) copyOut(giBack_, giResultTex, gm);
+			else if (!giBack_.pending) { giOut_ = GpuGridCopy(); outFresh_ = true; }
+			GpuGridCopy sm; sm.x = f.arX; sm.y = f.arY; sm.w = f.arW; sm.h = f.arH; sm.cell = f.arCell; sm.fade = f.arFade;
+			if (arResultTex && f.arW > 0 && f.arH > 0) copyOut(spillBack_, arResultTex, sm);
+			else if (!spillBack_.pending) { spillOut_ = GpuGridCopy(); outFresh_ = true; }
 		}
 		if (cbAr_ && !arSteps_ && !regResult) ctx_->UpdateSubresource(cbAr_, 0, nullptr, &ac, 0, 0);   // none: the shading pass skips it
 		ctx_->VSSetShader(vs_, nullptr, 0); ctx_->PSSetShader(ps_, nullptr, 0); ctx_->GSSetShader(nullptr, nullptr, 0);
@@ -647,6 +661,49 @@ private:
 	bool arOk_ = false; int arW_ = 0, arH_ = 0, arTexW_ = 0, arTexH_ = 0, arSteps_ = 0;
 	ID3D11Texture2D* regTex_ = nullptr; ID3D11ShaderResourceView* regSrv_ = nullptr; int regW_ = 0, regH_ = 0;   // mode 1 fill
 	std::uint64_t regVersion_ = ~0ull; std::vector<std::uint32_t> regBytes_; long regUploads_ = 0, regPartial_ = 0;
+	// ---- grids copied back for light levels (Engine::lightLevel): copied in the frame after one was asked for, collected
+	// in a later frame with DO_NOT_WAIT, so nothing waits for the graphics card
+	struct Back { ID3D11Texture2D* stage = nullptr; int texW = 0, texH = 0; bool pending = false; GpuGridCopy meta; };
+	Back giBack_, spillBack_;
+	GpuGridCopy giOut_, spillOut_;
+	bool outFresh_ = false;
+	long gridCopies_ = 0;
+	void copyOut(Back& b, ID3D11Texture2D* src, const GpuGridCopy& meta) {
+		if (b.pending) return;                                         // the last copy has not arrived yet
+		if (!b.stage || b.texW < meta.w || b.texH < meta.h) {
+			release(b.stage);
+			D3D11_TEXTURE2D_DESC td = {};
+			td.Width = (UINT)meta.w; td.Height = (UINT)meta.h; td.MipLevels = 1; td.ArraySize = 1;
+			td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_STAGING; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+			if (FAILED(dev_->CreateTexture2D(&td, nullptr, &b.stage))) { b.stage = nullptr; b.texW = b.texH = 0; return; }
+			b.texW = meta.w; b.texH = meta.h;
+		}
+		D3D11_BOX box = { 0, 0, 0, (UINT)meta.w, (UINT)meta.h, 1 };
+		ctx_->CopySubresourceRegion(b.stage, 0, 0, 0, 0, src, 0, &box);
+		b.meta = meta; b.pending = true; ++gridCopies_;
+	}
+	bool collect(Back& b, GpuGridCopy& out) {
+		if (!b.pending || !b.stage) return false;
+		D3D11_MAPPED_SUBRESOURCE m = {};
+		const HRESULT hr = ctx_->Map(b.stage, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m);
+		if (hr == DXGI_ERROR_WAS_STILL_DRAWING) return false;          // not here yet: next frame
+		b.pending = false;
+		if (FAILED(hr)) return false;
+		out = b.meta; out.data.resize((size_t)out.w * out.h * 4);
+		for (int y = 0; y < out.h; ++y) {
+			const std::uint16_t* row = (const std::uint16_t*)((const unsigned char*)m.pData + (size_t)y * m.RowPitch);
+			for (int i = 0; i < out.w * 4; ++i) out.data[(size_t)y * out.w * 4 + i] = gpuHalfToFloat(row[i]);
+		}
+		ctx_->Unmap(b.stage, 0);
+		return true;
+	}
+public:
+	bool takeGridCopies(GpuGridCopy& gi, GpuGridCopy& spill) override {
+		if (!outFresh_) return false;
+		gi = giOut_; spill = spillOut_; outFresh_ = false;
+		return true;
+	}
+private:
 	ID3D11Texture2D* prevTex_ = nullptr; ID3D11ShaderResourceView* prevSrv_ = nullptr;   // per cell: what it fades from
 	ID3D11Texture2D* timeTex_ = nullptr; ID3D11ShaderResourceView* timeSrv_ = nullptr;   // per cell: when (start, 1 / seconds)
 	std::vector<float> timeBytes_; bool fadeOk_ = false; long fadeFrames_ = 0;

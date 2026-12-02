@@ -171,6 +171,19 @@ public:
 	                                                                                     // drawn too, all light outside the fill hidden
 	bool setSpill(int id, float amount);        // light spill, 0..1
 	void advanceTime(double seconds);           // the game's clock, for fades (the extension calls it every frame)
+	// Light level (0..1) at frame point (x, y), as the darkness overlay shows it: ambient light, every enabled light (shape,
+	// shadows, soft shadows, light images, in its position now) and, with the Direct3D 11 GPU method, the area lights' fill,
+	// light spill and global illumination (those two read back from the graphics card, a frame late; see GridCopy).
+	// onlyLight >= 0: that light's own light alone (no ambient, fill or bounced light). ignoreCaster: an object (its key in
+	// updateCasters) whose own shape does not shadow the point. Haze is a veil, not light: not counted.
+	float lightLevel(float x, float y, int onlyLight = -1, long ignoreCaster = 0) const;
+	// Grids read back from the graphics card for lightLevel (rgba per cell, rows of w; x, y = first cell in `cell` pixels):
+	// the bounced light (strength, depth: as rendered) and the light spill (fade: its fade length). The renderer reads them
+	// only in frames after lightLevel was asked for (takeLevelAsked).
+	using GridCopy = GpuGridCopy;
+	void setGiReadback(GridCopy g) { giCopy_ = std::move(g); }
+	void setSpillReadback(GridCopy g) { spillCopy_ = std::move(g); }
+	bool takeLevelAsked() { const bool b = levelAsked_; levelAsked_ = false; return b; }
 	// Area lights: whether the walls round the window have all been read (the extension's backdrop reading). A new area
 	// light's fill waits for it, so it never shows through walls that are not read yet.
 	// Area lights: where backdrop walls have not been read yet (frame pixels; null = everywhere read). Such space counts
@@ -359,6 +372,12 @@ private:
 	std::shared_ptr<const std::vector<float>> regionFrom_, regionTime_;
 	double fadeUntil_ = -1e9;
 	AreaFades areaFades_;
+	GridCopy giCopy_, spillCopy_;
+	mutable bool levelAsked_ = false;
+	// the area fill as last composed, for lightLevel (the fields gpuRegionValue / gpuRegionCover read)
+	GpuFrame levelArea_;
+	bool levelSolidAt(float x, float y, const Light* L, const Caster* ignore) const;   // see lightLevel
+	float levelRay(const Light& L, float dx, float dy, float maxDist, const Caster* ignore) const;
 	std::string regionParams_;                       // the lights' settings the cached fill was made with
 	void fillAreaRegions(GpuFrame& f);
 	bool moved_ = false;       // the lightmap's window moved (scrolling); recomposed unless the picture is uniform

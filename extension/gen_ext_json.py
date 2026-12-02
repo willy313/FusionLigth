@@ -35,7 +35,7 @@ ACTIONS = [
  Act("SetAmbient", "Set ambient brightness", "Set ambient brightness to %0",
      [(F, "Ambient brightness (0 = pitch black, 100 = no darkness at all)")], "Ambient light"),
  Act("CreateLight", "Create light at position", "Create light %0 at X=%1, Y=%2, radius %3, brightness %4, Lumen layer %5",
-     [(I, "Light ID (-1 = pick a free one; LastCreatedLightID( gives it)"), (F, "X position"), (F, "Y position"), (F, "Radius in pixels"),
+     [(I, "Light ID (-1 = pick a free one)"), (F, "X position"), (F, "Y position"), (F, "Radius in pixels"),
       (F, "Brightness (0 to 100)"), (I, "Lumen layer (lights and objects on the same Lumen layer interact: the objects cast shadows from those lights)")], "Lights"),
  Act("DeleteLight", "Delete light", "Delete light %0", [(I, "Light ID")], "Lights"),
  Act("DeleteAllLights", "Delete all lights", "Delete all lights", [], "Lights"),
@@ -43,11 +43,11 @@ ACTIONS = [
  Act("SetLightRadius", "Set light radius", "Set radius of light %0 to %1", [(I, "Light ID"), (F, "Radius in pixels")], "Lights"),
  Act("SetLightBrightness", "Set light brightness", "Set brightness of light %0 to %1", [(I, "Light ID"), (F, "Brightness (0 = off, 100 = full)")], "Lights"),
  Act("SetLightFalloff", "Set center fade", "Set center fade of light %0 to %1",
-     [(I, "Light ID"), (F, "Center fade: how the light fades from its center to its edge (1 = evenly, 2 = smooth glow, higher = a bright core that drops off quickly)")], "Lights"),
+     [(I, "Light ID"), (F, "Center fade: how the light fades from its center to its edge (1 = evenly, 2 = smooth, higher = a bright core that drops off quickly)")], "Lights"),
  Act("SetLightEnabled", "Enable / disable light", "Set light %0 on: %1", [(I, "Light ID"), (I, "On (1) or off (0)")], "Lights"),
  Act("CreateLightOnObject", "Create and attach light at object",
      "Create light %0 on %1, radius %2, brightness %3, Lumen layer %4, offset X=%5, Y=%6",
-     [(I, "Light ID (-1 = pick a free one; LastCreatedLightID( gives it)"), (O, "Object to attach the light to"), (F, "Radius in pixels"),
+     [(I, "Light ID (-1 = pick a free one)"), (O, "Object to attach the light to"), (F, "Radius in pixels"),
       (F, "Brightness (0 to 100)"), (I, "Lumen layer (lights and objects on the same Lumen layer interact: the objects cast shadows from those lights)"), (F, "Offset X from the object's hot spot"), (F, "Offset Y from the object's hot spot")], "Lights"),
  Act("AttachLightToObject", "Attach light to object", "Attach light %0 to %1, offset X=%2, Y=%3",
      [(I, "Light ID"), (O, "Object to follow"), (F, "Offset X from the object's hot spot"), (F, "Offset Y from the object's hot spot")], "Lights"),
@@ -93,7 +93,7 @@ ACTIONS = [
  Act("SetAmbientColor", "Set ambient color", "Set ambient color to R=%0, G=%1, B=%2",
      [(I, "Red (0 to 255) of the darkness"), (I, "Green (0 to 255) of the darkness"), (I, "Blue (0 to 255) of the darkness")], "Ambient light"),
  Act("SetLightColor", "Set light color", "Set color of light %0 to R=%1, G=%2, B=%3",
-     [(I, "Light ID"), (I, "Red (0 to 255; 255, 255, 255 = white, no tint)"), (I, "Green (0 to 255)"), (I, "Blue (0 to 255)")], "Lights"),
+     [(I, "Light ID"), (I, "Red (0 to 255)"), (I, "Green (0 to 255)"), (I, "Blue (0 to 255)")], "Lights"),
  Act("RemoveObstacleRect", "Remove shadow at custom rectangle", "Remove shadow at custom rectangle X=%0, Y=%1, %2 x %3",
      [(I, "X position (left edge, as when it was added)"), (I, "Y position (top edge)"), (I, "Width"), (I, "Height")], "Shadows"),
  Act("RemoveAllShadowCasterObjects", "Remove shadows at all active objects", "Remove shadows at all active objects", [], "Shadows"),
@@ -135,17 +135,17 @@ ACTIONS = [
  Act("SetLightShapeCone", "Cone", "Set light %0 to a cone, reach %1, width %2",
      [(I, "Light ID"), (F, "Reach in pixels"), (F, "Width in degrees (1 to 360)")], "Lights"),
  Act("SetLightRotation", "Set light rotation", "Set rotation of light %0 to %1",
-     [(I, "Light ID"), (F, "Rotation in degrees (0 = right, 90 = up, counter-clockwise as Fusion's angles); turns ellipses, rectangles and cones")], "Lights"),
+     [(I, "Light ID"), (F, "Rotation in degrees for ellipses, rectangles and cones (0 = right, 90 = up)")], "Lights"),
  Act("SetLightSoftness", "Set edge fade", "Set edge fade of light %0 to %1",
-     [(I, "Light ID"), (F, "Edge fade in pixels: the light's outline fades out over this distance (cone sides, rectangle corners; 0 = a hard outline)")], "Lights"),
+     [(I, "Light ID"), (F, "Edge fade in pixels: the light's outline fades out over this distance (0 = a hard outline)")], "Lights"),
  Act("SetLightMaskAnimation", "Set light mask", "Set mask of light %0 to animation %2, direction %3 of %1, %4 fps, loop %5, start frame %6",
      [(I, "Light ID"), (O, "Active object whose animation is the mask (dark parts block the light)"), (I, "Animation number (0 = Stopped, 1 = Walking, ...)"), (I, "Direction (0 to 31)"),
-      (F, "Frames per second (0 = stand still on the start frame)"), (I, "Loop (1 = yes, 0 = no)"), (I, "Start frame (-1 = random, so lights do not move in step)")], "Lights"),
+      (F, "Frames per second"), (I, "Loop (1 = yes, 0 = no)"), (I, "Start frame (-1 = random)")], "Lights"),
  Act("SetLightMaskImage", "Use object's image", "Set mask of light %0 to the image of %1, follow %2",
      [(I, "Light ID"), (O, "Active object"), (I, "Follow its animation (1 = follow, 0 = take the current image once)")], "Lights"),
  Act("SetLightProjectionAnimation", "Set light projection", "Set projection of light %0 to animation %2, direction %3 of %1, %4 fps, loop %5, start frame %6",
      [(I, "Light ID"), (O, "Active object whose animation the light projects (its colours tint the light)"), (I, "Animation number (0 = Stopped, 1 = Walking, ...)"), (I, "Direction (0 to 31)"),
-      (F, "Frames per second (0 = stand still on the start frame)"), (I, "Loop (1 = yes, 0 = no)"), (I, "Start frame (-1 = random, so lights do not move in step)")], "Lights"),
+      (F, "Frames per second"), (I, "Loop (1 = yes, 0 = no)"), (I, "Start frame (-1 = random)")], "Lights"),
  Act("SetLightProjectionImage", "Use object's image", "Set projection of light %0 to the image of %1, follow %2",
      [(I, "Light ID"), (O, "Active object"), (I, "Follow its animation (1 = follow, 0 = take the current image once)")], "Lights"),
  Act("RemoveLightMask", "Remove light mask", "Remove mask of light %0", [(I, "Light ID")], "Lights"),
@@ -227,8 +227,8 @@ ACTION_MENU = [
    ("Shadow settings", ["SetShadowShape"]),
  ]),
  ("Ambient light", ["SetAmbient", "SetAmbientColor"]),
- ("Performance", ["SetQuality", "SetMaxRays", "SetShadowPrecision", "SetColoredLights", "SetFrameSkipping", "SetMaxTextureUpdates", "---", "CreateCrashReport", "CreateLogFile"]),
- ("Light debug", ["SetRenderOptions", "ShowBlendTest", "DebugShadowMask", "DebugShadowSource", "DebugBackdropMeaning", "DebugGpuPremultiply", "DebugGpuRays", "DebugStandardDrawing", "DebugSceneCheck", "---", "DebugCrashNow"]),
+ ("Performance", ["SetQuality", "SetMaxRays", "SetShadowPrecision", "SetColoredLights", "SetFrameSkipping", "SetMaxTextureUpdates"]),
+ ("Light debug", ["SetRenderOptions", "ShowBlendTest", "DebugShadowMask", "DebugShadowSource", "DebugBackdropMeaning", "DebugGpuPremultiply", "DebugGpuRays", "DebugStandardDrawing", "DebugSceneCheck", "---", "DebugCrashNow", "---", "CreateCrashReport", "CreateLogFile"]),
  "---",
 ]
 
@@ -237,6 +237,28 @@ CONDITIONS = [
  Cond("LightExists", "Light exists", "%o : Light %0 exists", [(I, "Light ID")], False, "Lights"),
  Cond("LightInsideObstacle", "Light is inside an obstacle", "%o : Light %0 is inside an obstacle",
       [(I, "Light ID (true when the light's center is inside a wall that blocks it: an object or backdrop on its Lumen layer)")], False, "Lights"),
+ # Light levels: 0 to 100 percent = how bright the spot shows (0 = as dark as the darkness, 100 = fully lit). Object
+ # conditions keep the instances that pass (negated: those that do not); the object's own shape does not shadow it.
+ Cond("ObjectIsLit", "Active object is lit (all lights)", "%o : %0 is lit at least %1 (where: %2)",
+      [(O, "Object (the instances that are lit pass; negate the condition for those in the shadows)"),
+       (F, "Light level at least, 0 to 100 percent (0 = as dark as the darkness, 100 = fully lit; ambient light and global illumination included)"),
+       (I, "Where to check (0 = hot spot, 1 = center of its box, 2 = the most lit of its box's corners and center)")], False, "Light levels"),
+ Cond("ObjectIsLitBy", "Active object is lit (single light)", "%o : %0 is lit at least %2 by light %1 (where: %3)",
+      [(O, "Object (the instances that are lit pass; negate the condition for those in the shadows)"), (I, "Light ID"),
+       (F, "Light level at least, 0 to 100 percent, from this light alone (no ambient light, other lights or global illumination)"),
+       (I, "Where to check (0 = hot spot, 1 = center of its box, 2 = the most lit of its box's corners and center)")], False, "Light levels"),
+ Cond("PointIsLit", "Point is lit (all lights)", "%o : Point (%0, %1) is lit at least %2",
+      [(F, "X position in the frame"), (F, "Y position in the frame"),
+       (F, "Light level at least, 0 to 100 percent (ambient light and global illumination included; objects that cast shadows count as walls)")], False, "Light levels"),
+ Cond("PointIsLitBy", "Point is lit (single light)", "%o : Point (%1, %2) is lit at least %3 by light %0",
+      [(I, "Light ID"), (F, "X position in the frame"), (F, "Y position in the frame"),
+       (F, "Light level at least, 0 to 100 percent, from this light alone (no ambient light, other lights or global illumination)")], False, "Light levels"),
+]
+
+# The condition menu, laid out like the action menu.
+CONDITION_MENU = [
+ "OnLightCreated", "LightExists", "LightInsideObstacle",
+ ("Light levels", ["ObjectIsLit", "ObjectIsLitBy", "---", "PointIsLit", "PointIsLitBy"]),
 ]
 
 EXPRESSIONS = [
@@ -273,6 +295,10 @@ EXPRESSIONS = [
  Exp("GlobalIlluminationDepth", "Global illumination depth into walls", "GlobalIlluminationDepth(", F, [], "Effects"),
  Exp("LightArea", "Area light", "LightArea(", F, [(I, "Light ID")], "Lights"),
  Exp("LightSpill", "Light spill", "LightSpill(", F, [(I, "Light ID")], "Lights"),
+ Exp("LightLevelAt", "Light level at position (all lights)", "LightLevelAt(", F,
+     [(F, "X position in the frame"), (F, "Y position in the frame")], "Light levels"),
+ Exp("LightLevelFromLight", "Light level at position (single light)", "LightLevelFromLight(", F,
+     [(I, "Light ID"), (F, "X position in the frame"), (F, "Y position in the frame")], "Light levels"),
 ]
 
 # The expression menu, laid out like the action menu ("---" separators, "(Heading)" greyed lines, (name, [...]) submenus).
@@ -297,9 +323,15 @@ EXPRESSION_MENU = [
      "LightLumenLayer", "LightEnabled",
    ]),
  ]),
+ ("Light levels", ["LightLevelAt", "LightLevelFromLight"]),
  ("Performance", ["RenderMethod", "MemoryUsage"]),
  ("Light debug", ["DebugInfo", "LastError"]),
 ]
+
+# The extension's version (Extension::Version, set by ci/assemble.py). Raise it whenever PROPERTIES change: Fusion then
+# asks DarkEdif to upgrade objects placed with an older build (new properties get their defaults). Without that, a new
+# property broke placed objects ("property name ... does not exist").
+EXT_VERSION = 2
 
 # Editor properties: (kind, title, info, default, extra). Kinds: heading (Fusion's "Group" property: the blue section title
 # other extensions show; "Folder" would make collapsible sections, "Text" a plain row) / checkbox / slider or spin (extra = (min, max)) / color / combo (extra = items; default = an
@@ -307,27 +339,23 @@ EXPRESSION_MENU = [
 # hash, so objects placed with an older build may have to be inserted again: change these rarely, and all at once.
 PROPERTIES = [
  ("heading", "Ambient light", "Light everywhere in the frame, before any light is added", None, None),
- ("slider", "Ambient brightness (%)", "How bright the frame is with no lights. 0 = pitch black, 100 = no darkness at all", 10, (0, 100)),
- ("color", "Ambient color", "Colour of the darkness. Black for plain night, dark blue for moonlight, dark red for a cave or an alarm", 0, None),
+ ("slider", "Ambient brightness (%)", "Base brightness of the scene without light sources (0 = pitch black, 100 = fully lit)", 10, (0, 100)),
+ ("color", "Ambient color", "Tints the shadows and dark areas of the scene with a color", 0, None),
  ("heading", "Shadows", "What casts shadows", None, None),
- ("checkbox", "Backdrops cast shadows", "Backdrops whose obstacle type is Obstacle or Platform block light", True, None),
- ("checkbox", "Use exact object shapes for shadows", "Shadows follow each object's image, so its transparent parts let light through. Off: each object's rectangle casts the shadow (slightly faster)", True, None),
+ ("checkbox", "Backdrops cast shadows", "Enables shadows for backdrop obstacles and platforms", True, None),
+ ("checkbox", "Use exact object shapes for shadows", "Casts shadows from each object's visible shape. Off: its bounding box casts the shadow (slightly faster)", True, None),
  ("heading", "Performance", "Speed against sharpness", None, None),
- ("spin", "Lightmap pixel size", "Resolution of the lighting: one lightmap pixel covers this many screen pixels each way. 1 is the "
-  "sharpest and slowest; 2 is balanced; 4 or more is faster and softer (4 has a quarter of the pixels of 2). This setting has the "
-  "biggest effect on speed", 2, (1, 16)),
- ("spin", "Shadow rays per light", "Most shadow rays a light casts. Small lights cast fewer (about one per lightmap pixel around their edge), "
-  "so this only matters for big lights: more rays = smoother shadow edges far from the light; fewer = faster when many lights move. "
-  "1024 suits most games", 1024, (32, 4096)),
- ("spin", "Shadow precision (px)", "How finely Lumen traces walls for shadows, in pixels; smaller is finer. 1 follows walls pixel by pixel, "
-  "2 is balanced. Large maps need more memory at fine settings: if it would go over about 64 MB, Lumen uses the next larger size "
-  "and says so in DebugInfo", 2, (1, 16)),
- ("checkbox", "Colored lights", "Lights tint what they light in their colour. Off: every light is white, which makes updating the lighting several times cheaper when many coloured lights move", True, None),
- ("spin", "Light calculation frame skipping", "Keeps the frame rate up when the lighting is expensive to update, for example a big light moving every frame. "
-  "Lumen times each lighting update; when one takes long, the lighting skips up to this many frames before the next update, so "
-  "the game keeps its speed and a moving light trails a little behind its object instead. Cheap updates never skip, and still "
-  "scenes are not affected. 0 = never skip: the lighting is always exact, but the frame rate may drop. Higher = smoother, "
-  "with more trailing. 3 suits most games", 3, (0, 10)),
+ ("spin", "Lightmap pixel size", "Sets lighting resolution (screen pixels per lightmap pixel). Lower is sharper; higher is pixelated and much faster", 2, (1, 16)),
+ ("spin", "Shadow rays per light", "Max shadow rays per light. Lower is faster, but causes choppy shadow rotation and light leaks through walls", 1024, (32, 4096)),
+ ("spin", "Shadow precision (px)", "Sets the grid resolution for shadows. Lower values hug walls tightly (1 = pixel-by-pixel). Higher values run faster "
+  "and save memory, but may offset shadows slightly. Automatically scales up on large maps for the grid to stay under 64 MB.", 2, (1, 16)),
+ ("checkbox", "Colored lights", "Allows lights to tint surfaces with their color. When off, all lights render white, making moving lights several times faster", True, None),
+ ("spin", "Light calculation frame skipping", "Speeds up lighting updates by skipping up to this many frames between recalculations. Only triggers when "
+  "updates run slow; moving lights may trail slightly behind. (0 = never skip)", 3, (0, 10)),
+ # added in extension version 2 (EXT_VERSION): placed objects are upgraded by DarkEdif with these defaults
+ ("heading", "Global light settings", "Light effects on the whole scene", None, None),
+ ("checkbox", "Global illumination (DX11)", "Light bounces off walls into the space around them (Direct3D 11 only). On: strength 80, reach 512 pixels, "
+  "depth into walls 0; the Set global illumination action changes these while the game runs", False, None),
 ]
 
 
@@ -539,7 +567,7 @@ def build_lang(tmpl):
         e[K(e, "Parameters")] = clone_params(pe.get(K(pe, "Parameters"), []), e_.params); exprs.append(e)
     j[K(j, "Actions")], j[K(j, "Conditions")], j[K(j, "Expressions")] = acts, conds, exprs
     j[K(j, "ActionMenu")] = action_menu()
-    j[K(j, "ConditionMenu")] = menu(CONDITIONS, lambda e: e.group, lambda e: e.label)
+    j[K(j, "ConditionMenu")] = spec_menu(CONDITION_MENU, CONDITIONS, "LightExists")
     j[K(j, "ExpressionMenu")] = expression_menu()
     tm = tmpl.get(K(tmpl, "ActionMenu"))
     # the template's menus hold [id, "Name"] items, "---" separators and ["Submenu", [id, "Name"], ...] groups
@@ -595,8 +623,9 @@ def lang_of(root):
     return root[("UK English" if "UK English" in langs else next(iter(langs)))] if langs else root
 
 
-def decl(ret, fn, params):
-    args = ", ".join("%s p%d" % (CTYPE[t], i) for i, (t, _n) in enumerate(params))
+def decl(ret, fn, params, cond=False):
+    # (a condition's object parameter arrives as the object's oiList number, not an instance)
+    args = ", ".join("%s p%d" % ("int" if cond and t == O else CTYPE[t], i) for i, (t, _n) in enumerate(params))
     return "%s %s(%s);" % (ret, fn, args)
 
 
@@ -605,11 +634,11 @@ def members_inc():
     L += ["std::unique_ptr<LumenState> lx;",
           "void LumenInit(float ambientPercent, int ambientColor,",
           "               bool backdropObstacles, bool exactShapes,",
-          "               float pixelSize, float maxRays, float shadowPrecision, bool coloredLights, float frameSkipping,",
+          "               float pixelSize, float maxRays, float shadowPrecision, bool coloredLights, float frameSkipping, bool globalIllumination,",
           "               int objW, int objH);",
           "REFLAG LumenHandle();", "REFLAG LumenDisplay();", ""]
     L += ["// Actions"] + [decl("void", a.fn, a.params) for a in ACTIONS]
-    L += ["// Conditions"] + [decl("bool", c.fn, c.params) for c in CONDITIONS]
+    L += ["// Conditions"] + [decl("bool", c.fn, c.params, cond=True) for c in CONDITIONS]
     L += ["// Expressions"] + [decl({I: "int", F: "float", T: "const TCHAR*"}[e.ret], e.fn, e.params) for e in EXPRESSIONS]
     return "\n".join(L) + "\n"
 
@@ -628,6 +657,7 @@ def ctor_inc():
           "          edPtr->Props.GetPropertyNum(std::string_view(\"Shadow precision (px)\")),",
           "          edPtr->Props.IsPropChecked(std::string_view(\"Colored lights\")),",
           "          edPtr->Props.GetPropertyNum(std::string_view(\"Light calculation frame skipping\")),",
+          "          edPtr->Props.IsPropChecked(std::string_view(\"Global illumination (DX11)\")),",
           "          (int)edPtr->objSize.width, (int)edPtr->objSize.height);"]
     return "\n".join(L) + "\n"
 
@@ -785,7 +815,7 @@ def selfcheck(root):
         for e in lst:
             if e.fn not in defs:
                 errs.append("no definition of Extension::%s in LumenExt.cpp" % e.fn); continue
-            want = [norm[t] for t, _n in e.params]
+            want = [("int" if lst is CONDITIONS and t == O else norm[t]) for t, _n in e.params]   # (conditions: oiList)
             got = defs[e.fn]
             if len(got) != len(want) or any(g != w for g, w in zip(got, want)):
                 errs.append("signature mismatch for %s: spec %s, cpp %s" % (e.fn, want, got))

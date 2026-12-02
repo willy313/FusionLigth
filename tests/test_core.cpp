@@ -1144,6 +1144,74 @@ static void test_area_light() {
 		CHECK(f.arX == gf.arX && f.arW == gf.arW && f.arRegion && gf.arRegion && *f.arRegion == *gf.arRegion);
 		CHECK(sizes == 1);
 	}
+	{   // light level at a point (Engine::lightLevel): the brightness the overlay shows there (0..1)
+		Engine e(400, 400, S(2));
+		e.setAmbient(0.1f);
+		e.addObstacle(0, { 200, 0, 216, 400 });                   // a wall: the light's side | behind it
+		Light L = mk(1, 100, 200, 150); L.edge = 0; e.setLight(L);
+		Light M = mk(2, 300, 60, 80); M.edge = 0; e.setLight(M);   // another light, behind the wall
+		e.render(V);
+		auto overlay = [&](float wx, float wy) {                    // what the CPU twin of the shader draws there (1 - coverage)
+			e.setGpuMode(true); e.render(V); GpuFrame f; e.gpuFrame(f);
+			const int i = (int)((wx - f.originX) / f.pixel), j = (int)((wy - f.originY) / f.pixel);
+			return 1 - (gpuReferencePixel(f, i, j) >> 24) / 255.0f;
+		};
+		CHECK(std::fabs(e.lightLevel(380, 380) - 0.1f) < 0.01f);  // nothing reaches it: ambient
+		CHECK(e.lightLevel(150, 200) > 0.3f && e.lightLevel(300, 200) < 0.11f);   // lit; behind the wall: ambient only
+		for (float px : { 60.0f, 150.0f, 190.0f, 250.0f, 300.0f })   // as the screen shows it
+			CHECK(std::fabs(e.lightLevel(px, 200) - overlay(px, 200)) < 0.03f);
+		CHECK(std::fabs(e.lightLevel(300, 60) - overlay(300, 60)) < 0.03f);
+		// one light only: no ambient, no other light
+		CHECK(e.lightLevel(380, 380, 1) == 0 && e.lightLevel(300, 200, 1) == 0 && e.lightLevel(300, 60, 1) == 0);
+		CHECK(e.lightLevel(300, 60, 2) > 0.5f && e.lightLevel(150, 200, 2) == 0);
+		// an object's own shape does not shadow it (the player as a shadow caster): its hot spot lit, unless ignored
+		e.addCaster(7, 0);
+		e.updateCastersRects([](long, IRect& r) { r = { 140, 180, 172, 220 }; return true; });
+		e.render(V);
+		CHECK(e.lightLevel(156, 200, -1) < 0.11f);                 // inside the caster: its own shadow
+		CHECK(e.lightLevel(156, 200, -1, 7) > 0.3f);               // ignoring itself: lit
+		CHECK(e.lightLevel(190, 200) < 0.11f);                     // behind it: its shadow
+		// a disabled light gives nothing
+		Light Lo = L; Lo.enabled = false; e.setLight(Lo); e.render(V);
+		CHECK(e.lightLevel(150, 200, 1) == 0);
+	}
+	// 16-bit floats read back from the card
+	CHECK(gpuHalfToFloat(0x3C00) == 1.0f && gpuHalfToFloat(0x0000) == 0.0f && gpuHalfToFloat(0xC000) == -2.0f && gpuHalfToFloat(0x3555) > 0.333f && gpuHalfToFloat(0x3555) < 0.3334f);
+	CHECK(gpuHalfToFloat(0x0001) > 5.9e-8f && gpuHalfToFloat(0x0001) < 6.0e-8f && gpuHalfToFloat(0x7BFF) == 65504.0f);
+	{   // light level with the area fill, light spill and bounced light (read back from the card) as the screen shows it
+		Engine e(400, 400, S(2));
+		e.addObstacle(0, { 200, 0, 216, 400 }); e.addObstacle(0, { 100, 100, 140, 140 });
+		Light L = mk(1, 60, 200, 60); L.edge = 0; e.setLight(L);
+		e.setArea(1, 0.4f); e.setAreaFill(1, 0, true); e.setSpill(1, 0.3f);
+		e.setGlobalIllumination(0.8f, 160); e.setGpuMode(true); e.render(V);
+		GpuFrame f; e.gpuFrame(f);
+		std::vector<float> gi, area; gpuReferenceGi(f, gi); gpuReferenceArea(f, area);
+		Engine::GridCopy g; g.data = gi; g.x = f.giX; g.y = f.giY; g.w = f.giW; g.h = f.giH; g.cell = f.giCell; g.strength = f.giStrength; g.depth = f.giDepth;
+		e.setGiReadback(g);
+		Engine::GridCopy a; a.data = area; a.x = f.arX; a.y = f.arY; a.w = f.arW; a.h = f.arH; a.cell = f.arCell; a.fade = f.arFade;
+		e.setSpillReadback(a);
+		CHECK(e.takeLevelAsked() == false);
+		int n = 0;
+		for (float wx : { 30.0f, 90.0f, 150.0f, 180.0f, 250.0f })
+			for (float wy : { 40.0f, 160.0f, 300.0f, 370.0f }) {
+				const int i = (int)((wx - f.originX) / f.pixel), j = (int)((wy - f.originY) / f.pixel);
+				const float screen = 1 - (gpuReferencePixel(f, i, j, nullptr, &gi, &area) >> 24) / 255.0f;
+				CHECK(std::fabs(e.lightLevel(wx, wy) - screen) < 0.04f); ++n;
+			}
+		CHECK(n == 20 && e.takeLevelAsked() && !e.takeLevelAsked());   // (the renderer reads the grids back after a question)
+		// soft shadows: the penumbra as the screen shows it
+		Engine s2(400, 400, S(2));
+		s2.addObstacle(0, { 150, 180, 170, 220 });
+		{ Light K = mk(1, 60, 200, 300); K.edge = 0; s2.setLight(K); }
+		s2.setShadowSoftness(1, 40); s2.setGpuMode(true); s2.render(V);
+		GpuFrame sf; s2.gpuFrame(sf);
+		for (float wy : { 170.0f, 180.0f, 190.0f, 200.0f, 230.0f, 250.0f }) {
+			const int i = (int)((300 - sf.originX) / sf.pixel), j = (int)((wy - sf.originY) / sf.pixel);
+			const float screen = 1 - (gpuReferencePixel(sf, i, j) >> 24) / 255.0f;
+			CHECK(std::fabs(s2.lightLevel(300, wy) - screen) < 0.06f);
+		}
+		CHECK(e.lightLevel(150, 300) > e.lightLevel(150, 300, 1));     // the fill counts for all lights, not one
+	}
 	{   // casts shadows 0: only the even fill shows (the light itself is not drawn); 1: the fill plus the light
 		auto run = [](bool shadows, float wx, float wy) {
 			Engine e(400, 400, S(2));

@@ -205,6 +205,13 @@ def main():
         die("could not find the OEFLAGS assignment in Extension.hpp; see the lines printed above")
     if not n2:
         print("warning: no OEPREFS assignment found in Extension.hpp (display flag left as is)")
+    # the extension version (EXT_VERSION in gen_ext_json.py): raised when the editor properties change, so Fusion asks
+    # DarkEdif to upgrade objects placed with an older build
+    gen_src = read(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "extension", "gen_ext_json.py"))
+    mv = re.search(r"^EXT_VERSION\s*=\s*(\d+)", gen_src, re.M) or die("EXT_VERSION not found in gen_ext_json.py")
+    t, n3 = re.subn(r"(\bstatic\s+const\s+int\s+Version\s*=\s*)\d+\s*;", lambda m: m.group(1) + mv.group(1) + ";", t, count=1)
+    if not n3:
+        die("could not find 'static const int Version = ...;' in Extension.hpp; see the lines printed above")
     write(hpp, t)
     print("patched", hpp)
 

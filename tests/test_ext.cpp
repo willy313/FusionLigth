@@ -23,7 +23,7 @@ int g_maskLayout = 2; bool g_maskInverted = false;
 static const std::map<std::string, std::wstring> kDefaultProps = {
 	{ "Ambient brightness (%)", L"0" }, { "Ambient color", L"0" }, { "Backdrops cast shadows", L"1" },
 	{ "Use exact object shapes for shadows", L"1" }, { "Lightmap pixel size", L"2" },
-	{ "Colored lights", L"1" }, { "Light calculation frame skipping", L"0" },
+	{ "Colored lights", L"1" }, { "Light calculation frame skipping", L"0" }, { "Global illumination (DX11)", L"0" },
 	{ "Shadow rays per light", L"1024" }, { "Shadow precision (px)", L"2" } };
 std::map<std::string, std::wstring> g_props = kDefaultProps;
 int g_unknownProps = 0;
@@ -1080,6 +1080,37 @@ int main() {
 		g_props = kDefaultProps;
 
 		setenv("TMPDIR", dir1.c_str(), 1);
+	}
+	{   // light levels: conditions and expressions; the object's own shadow; the global illumination property
+		Frame fl; RunHeader rl; rl.rhFrame = &fl; fl.hdr.Width = 800; fl.hdr.Height = 600; EDITDATA el; RunObject ol;
+		Extension x(&rl, &ol, &el);
+		x.SetAmbient(10);
+		x.CreateLight(1, 100, 200, 150, 100, 0);
+		x.AddObstacleRect(200, 0, 16, 600, 0);                    // a wall: lit side | dark side
+		RunObject guard = makeObj(0x20001, 150, 200, 32, 40, 16, 20), thief = makeObj(0x20002, 300, 200, 32, 40, 16, 20);
+		x.Runtime.objects[guard.fixed] = &guard; x.Runtime.objects[thief.fixed] = &thief;
+		x.AddShadowCasterObject(&guard, 0);                        // the guard casts shadows itself
+		x.LumenHandle();
+		CHECK(x.ObjectIsLit(guard.fixed, 30, 0) && !x.ObjectIsLit(thief.fixed, 30, 0));   // (its own shape does not shadow it)
+		CHECK(x.ObjectIsLit(thief.fixed, 10, 0) && !x.ObjectIsLit(thief.fixed, 11, 0));   // in the shadows: the ambient 10
+		CHECK(x.ObjectIsLitBy(guard.fixed, 1, 30, 1) && !x.ObjectIsLitBy(thief.fixed, 1, 1, 1));
+		CHECK(x.PointIsLit(120, 200, 30) && !x.PointIsLit(150, 200, 30) /* inside the guard: a wall for points */ && !x.PointIsLit(300, 200, 11) && x.PointIsLitBy(1, 120, 200, 30) && !x.PointIsLitBy(1, 300, 200, 1));
+		CHECK(std::fabs(x.LightLevelAt(300, 200) - 10) < 0.5f && x.LightLevelAt(120, 200) > 30 && x.LightLevelFromLight(1, 300, 200) == 0);
+		CHECK(x.LightLevelFromLight(1, 120, 200) < x.LightLevelAt(120, 200));   // (no ambient from one light)
+		// where to check: an arm in the light counts with 2 (the most lit of its box's corners and middle)
+		RunObject edge = makeObj(0x20003, 240, 260, 60, 20, 50, 10);   // box 190..250: hot spot and middle behind the wall, left corners in the light
+		x.Runtime.objects[edge.fixed] = &edge;
+		CHECK(!x.ObjectIsLit(edge.fixed, 15, 0) && !x.ObjectIsLit(edge.fixed, 15, 1) && x.ObjectIsLit(edge.fixed, 15, 2));
+		CHECK(!x.ObjectIsLit(0x7777, 0, 0));                       // no such object
+		// the property: global illumination on at strength 80, reach 512, depth 0 (the action changes them later)
+		g_props["Global illumination (DX11)"] = L"1";
+		{ Frame fg; RunHeader rg; rg.rhFrame = &fg; EDITDATA eg; RunObject og; Extension xg(&rg, &og, &eg);
+		  CHECK(std::fabs(xg.GlobalIllumination() - 80) < 0.01f && xg.GlobalIlluminationReach() == 512 && xg.GlobalIlluminationDepth() == 0);
+		  xg.SetGlobalIllumination(30, 200, -1);
+		  CHECK(std::fabs(xg.GlobalIllumination() - 30) < 0.01f && xg.GlobalIlluminationReach() == 200 && xg.GlobalIlluminationDepth() == -1); }
+		g_props = kDefaultProps;
+		{ Frame fg; RunHeader rg; rg.rhFrame = &fg; EDITDATA eg; RunObject og; Extension xg(&rg, &og, &eg); CHECK(xg.GlobalIllumination() == 0); }
+		CHECK(g_unknownProps == 0);
 	}
 	{   // breadcrumb log written for diagnosing hard crashes
 		std::string all = slurp(dir1 + "/Lumen-debug.log");

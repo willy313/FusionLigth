@@ -15,6 +15,7 @@ public:
 	Edif::Runtime Runtime;
 	static const OEFLAGS OEFLAGS = OEFLAGS::VALUE_CAN_BE_PROTECTED | OEFLAGS::NEVER_KILL;
 	static const OEPREFS OEPREFS = OEPREFS::NONE;
+	static const int Version = 1;
 	Extension(RunObject* rdPtr, const EDITDATA* edPtr, const CreateObjectInfo* cobPtr);
 	void ActionExample(int, const TCHAR*);
 	REFLAG Handle();
@@ -99,6 +100,7 @@ def run(variant):
         if not c: errs.append("[%s] %s" % (variant, m))
     hpp, cpp = rd("Extension.hpp"), rd("Extension.cpp")
     need('#include "LumenState.hpp"' in hpp and "void SetAmbient(float p0);" in hpp and "LumenMembers.inc" not in hpp, "hpp members inlined")
+    need("static const int Version = %d;" % GEN.EXT_VERSION in hpp, "extension version set from EXT_VERSION")
     need("OEFLAGS::MANUAL_DISPLAY_EXT" in hpp and "OEPREFS::BACK_SAVE" in hpp and "VALUE_CAN_BE_PROTECTED" not in hpp and "OEFLAGS::NONE" not in hpp, "oeflags")
     need("LumenCtor.inc" not in cpp and "LinkAction(0, ActionExample)" not in cpp and "LinkExpression(1, HelloWorld)" not in cpp, "ctor include inlined")
     # the SDK's DarkEdifPreBuildTool scans Extension.cpp for literal Link* calls: emulate that scan

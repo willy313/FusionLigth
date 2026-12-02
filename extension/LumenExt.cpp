@@ -702,7 +702,9 @@ static bool writeGpu(Extension& e, LumenState& S) {
 	const auto tb = clk::now();
 	if (logIt) { ++logged; crumb("gpu: render " + std::to_string(f.width) + "x" + std::to_string(f.height) + ", " + std::to_string(f.lights.size()) + " lights, BeginRendering " + std::to_string(begin)); }
 	std::string err;
+	f.copyGrids = S.engine.takeLevelAsked();   // a light level was asked for: copy the bounced light and light spill back
 	const bool ok = G.gpu->render(f, err);
+	{ lumen::GpuGridCopy gi, sp; if (G.gpu->takeGridCopies(gi, sp)) { S.engine.setGiReadback(std::move(gi)); S.engine.setSpillReadback(std::move(sp)); } }
 	const auto te = clk::now();
 	G.gpuRT->EndRendering();
 	const auto t1 = clk::now();
@@ -1563,7 +1565,7 @@ static std::uint32_t rgbFrom(int r, int g, int b) {
 // leading number of the text is used ("2 (balanced)" -> 2, "One texture" -> 0).
 void Extension::LumenInit(float ambientPercent, int ambientColor,
 	bool backdropObstacles, bool exactShapes,
-	float pixelSize, float maxRays, float shadowPrecision, bool coloredLights, float frameSkipping, int objW, int objH) {
+	float pixelSize, float maxRays, float shadowPrecision, bool coloredLights, float frameSkipping, bool globalIllumination, int objW, int objH) {
 #ifdef _WIN32
 	{
 		TCHAR name[MAX_PATH + 1] = { 0 };
@@ -1595,6 +1597,7 @@ void Extension::LumenInit(float ambientPercent, int ambientColor,
 	lx->shapeMode = exactShapes ? 1 : 0;
 	lx->engine.setTintEnabled(coloredLights);
 	lx->frameSkipMax = (std::max)(0, (std::min)(10, (int)frameSkipping));
+	if (globalIllumination) { lx->engine.setGlobalIllumination(0.8f, 512.0f); lx->engine.setGiDepth(0); }   // the property's defaults
 	crumb("init: ambient " + std::to_string((int)ambientPercent) + "%, fade " + std::to_string(lx->defaultFalloff) + ", edge " + std::to_string(lx->defaultEdge) + ", shape mode " + std::to_string(lx->shapeMode));
 	lx->scanner.reset(fw, fh, st.cell);
 	int ow = objW, oh = objH;
@@ -2368,6 +2371,65 @@ bool Extension::LightInsideObstacle(int p0) {
 	const int c = g.cell(), cx = (int)std::floor(l->x / c), cy = (int)std::floor(l->y / c);
 	return g.solid(l->layer, cx, cy) || (lx->engine.backdropAffects(l->layer) && g.solid(lumen::kBackdropLayer, cx, cy));
 }
+
+// ------------------------------------------------------------------ light levels
+// How lit one instance is, 0 to 100 (where: 0 = hot spot, 1 = the middle of its box, 2 = the most lit of its box's corners
+// and middle). Its own shape does not shadow it (a shadow-casting player would otherwise always be in its own shadow).
+static float objectLevel(Extension& e, LumenState& S, RunObject* ro, int where, int onlyLight) {
+	HeaderObject* h = ro->get_rHo();
+	const float x = (float)h->get_X(), y = (float)h->get_Y();
+	const long fixed = (long)e.Runtime.FixedFromRunObjPtr(ro);
+	auto at = [&](float px, float py) { return S.engine.lightLevel(px, py, onlyLight, fixed); };
+	if (where == 0) return at(x, y) * 100.0f;
+	const float l = x - (float)h->get_ImgXSpot(), t = y - (float)h->get_ImgYSpot(), w = (float)h->get_ImgWidth(), hh = (float)h->get_ImgHeight();
+	const float cx = w > 0 ? l + w * 0.5f : x, cy = hh > 0 ? t + hh * 0.5f : y;
+	float best = at(cx, cy);
+	if (where >= 2 && w > 2 && hh > 2) {           // (corners one pixel inside the box)
+		const float r = l + w - 1, b = t + hh - 1;
+		best = (std::max)(best, (std::max)((std::max)(at(l + 1, t + 1), at(r, t + 1)), (std::max)(at(l + 1, b), at(r, b))));
+	}
+	return best * 100.0f;
+}
+
+// Keeps the instances of a condition's object (oiList) that pass, as Fusion's own object conditions do (negated: those that
+// do not pass). True when some are kept: Fusion turns a negated condition's answer round, so it is turned round here first.
+template <class Pass> static bool keepInstances(Extension& e, int oiList, Pass pass) {
+#if defined(_WIN32) && defined(FUSION_INTERNAL_ACCESS)
+	const bool negated = (e.Runtime.CurrentEvent().evtFlags2 & EVFLAG2_NOT) != 0;
+	std::vector<objInfoList*> types;                // (a qualifier holds several object types)
+	for (auto oil : DarkEdif::QualifierOIListIterator(e.rhPtr, (short)oiList, DarkEdif::Selection::Implicit)) types.push_back(oil);
+	std::map<objInfoList*, std::vector<RunObject*>> kept;
+	bool any = false;
+	for (RunObject* ro : DarkEdif::ObjectIterator(e.rhPtr, (short)oiList, DarkEdif::Selection::Implicit)) {
+		if (pass(ro) == negated) continue;
+		kept[ro->get_rHo()->get_OiList()].push_back(ro); any = true;
+	}
+	for (objInfoList* oil : types) {                 // the selection: the kept instances of each type, chained
+		const std::vector<RunObject*>& v = kept[oil];
+		oil->set_NumOfSelected((int)v.size()); oil->set_EventCount(e.rhPtr->GetRH2EventCount());
+		if (v.empty()) { oil->set_ListSelected(-1); continue; }
+		short prev = v[0]->get_rHo()->get_Number();
+		oil->set_ListSelected(prev);
+		for (size_t i = 1; i < v.size(); ++i) {
+			const short cur = v[i]->get_rHo()->get_Number();
+			e.rhPtr->GetObjectListOblOffsetByIndex(prev)->get_rHo()->set_NextSelected(cur);
+			prev = cur;
+		}
+		e.rhPtr->GetObjectListOblOffsetByIndex(prev)->get_rHo()->set_NextSelected(-1);
+	}
+	return any != negated;
+#else
+	RunObject* ro = e.Runtime.RunObjPtrFromFixed(oiList);   // (the mock: oiList is one object's fixed value)
+	return ro && pass(ro);
+#endif
+}
+
+bool Extension::ObjectIsLit(int p0, float p1, int p2) { return keepInstances(*this, p0, [&](RunObject* ro) { return objectLevel(*this, *lx, ro, p2, -1) >= p1; }); }
+bool Extension::ObjectIsLitBy(int p0, int p1, float p2, int p3) { return keepInstances(*this, p0, [&](RunObject* ro) { return objectLevel(*this, *lx, ro, p3, p1 < 0 ? 0 : p1) >= p2; }); }
+bool Extension::PointIsLit(float p0, float p1, float p2) { return lx->engine.lightLevel(p0, p1) * 100.0f >= p2; }
+bool Extension::PointIsLitBy(int p0, float p1, float p2, float p3) { return lx->engine.lightLevel(p1, p2, p0 < 0 ? 0 : p0) * 100.0f >= p3; }
+float Extension::LightLevelAt(float p0, float p1) { return lx->engine.lightLevel(p0, p1) * 100.0f; }
+float Extension::LightLevelFromLight(int p0, float p1, float p2) { return lx->engine.lightLevel(p1, p2, p0 < 0 ? 0 : p0) * 100.0f; }
 
 // ------------------------------------------------------------------ expressions
 

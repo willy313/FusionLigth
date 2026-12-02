@@ -141,6 +141,19 @@ struct GpuLight {
 	float spill = 0;                     // light spill (within the radius, by walking), 0..1 in steps of 1/255
 };
 
+// A grid read back from the graphics card (Engine::lightLevel): rgba floats per cell, rows of w; x, y = its first cell in
+// `cell` pixels; strength and depth: of the bounced light as rendered; fade: the light spill's fade length.
+// A 16-bit float (the grids' texture format) as a float.
+inline float gpuHalfToFloat(std::uint16_t h) {
+	const std::uint32_t s = (h >> 15) & 1, e = (h >> 10) & 0x1F, m = h & 0x3FF;
+	float v;
+	if (e == 0) v = m * (1.0f / 16777216.0f);                         // subnormal: m x 2^-24
+	else if (e == 31) v = m ? 0.0f : 65504.0f;                         // (infinity / not a number: not expected here)
+	else v = std::ldexp((float)(m | 0x400), (int)e - 25);
+	return s ? -v : v;
+}
+struct GpuGridCopy { std::vector<float> data; int x = 0, y = 0, w = 0, h = 0; float cell = 8, strength = 0, depth = 0, fade = 32; };
+
 struct GpuFrame {
 	int width = 0, height = 0;           // output size in lightmap pixels
 	float originX = 0, originY = 0;      // frame pixel at the output's top-left corner
@@ -198,6 +211,8 @@ struct GpuFrame {
 	bool maskFull = true;
 	std::vector<Box> maskUpdates;
 	std::vector<GpuLight> lights;
+	// copy the bounced light and light spill grids back this frame (someone asked for a light level; see takeGridCopies)
+	bool copyGrids = false;
 };
 
 class GpuRenderer {
@@ -216,6 +231,9 @@ public:
 	virtual std::uint64_t lastPassBytes() const { return 0; }      // bytes sent to the graphics card by the last render()
 	virtual std::uint64_t memoryBytes() const { return 0; }        // graphics card memory held by the renderer
 	virtual bool canCastRays() const { return false; }             // the ray pass is available (GpuFrame::raysOnGpu)
+	// The grids copied back for GpuFrame::copyGrids, once they have arrived (a frame or so later, never waiting for the
+	// card): true when new ones are here (an empty grid: none that frame).
+	virtual bool takeGridCopies(GpuGridCopy& gi, GpuGridCopy& spill) { (void)gi; (void)spill; return false; }
 #ifdef _WIN32
 	// device: ID3D11Device*, context: ID3D11DeviceContext* (from Fusion's GetDriverInfo). Null + error if it cannot start.
 	static std::unique_ptr<GpuRenderer> createD3D11(void* device, void* context, std::string& error);

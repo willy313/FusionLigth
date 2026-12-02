@@ -397,6 +397,11 @@ void Engine::gpuFrame(GpuFrame& f) {
 		if (region) fillAreaRegions(f);
 		else { regions_.clear(); regionCache_.reset(); regionFrom_.reset(); regionTime_.reset(); areaChanged_.clear(); }
 	}
+	{   // the area fill as composed this frame, for lightLevel
+		GpuFrame& q = levelArea_;
+		q.arX = f.arX; q.arY = f.arY; q.arW = f.arW; q.arH = f.arH; q.arCell = f.arCell; q.arDepth = f.arDepth; q.arHide = f.arHide;
+		q.arRegion = f.arRegion; q.arRegionFrom = f.arRegionFrom; q.arRegionTime = f.arRegionTime; q.arFading = f.arFading;
+	}
 	// Bounced light goes as deep into walls as the lights do ("depth into walls"); with lights of different depths, the
 	// largest (it is one light made of all of them).
 	f.giDepth = 0;
@@ -969,6 +974,143 @@ void Engine::updateCastersRects(const RectResolver& resolve) {
 // Amanatides-Woo grid traversal over one or two layers (a = the light's layer, b = backdrops; either may be null). Solid
 // cells at the very start (a light inside its own caster) are skipped until the ray leaves them. Returns the distance to
 // the first solid cell. The layers are read through raw pointers: this loop is the hot path of a light rebuild.
+// ---- light level at a point (Engine::lightLevel)
+// A wall at (x, y) for light L (its Lumen layer, and backdrops when they block it) or, without L, of any layer; the ignored
+// caster's own cells left out (its share of a cell's count).
+bool Engine::levelSolidAt(float x, float y, const Light* L, const Caster* ignore) const {
+	const int C = grid_.cell(), cw = grid_.cellsWide(), ch = grid_.cellsHigh();
+	const int cx = (int)std::floor(x / C), cy = (int)std::floor(y / C);
+	if (cx < 0 || cy < 0 || cx >= cw || cy >= ch) return false;
+	const size_t i = (size_t)cy * cw + cx;
+	for (int id : grid_.layerIds()) {
+		if (L && id != L->layer && !(id == kBackdropLayer && backdropAffects(L->layer))) continue;
+		const ObstacleGrid::Count* d = grid_.layerData(id);
+		if (!d || !d[i]) continue;
+		int n = d[i];
+		if (ignore && id == ignore->layer && ignore->has) {
+			if (ignore->usesCells) { for (const auto& c : ignore->cells) if (c.first == cx && c.second == cy) { --n; break; } }
+			else if (cx >= floorDiv(ignore->rect.l, C) && cx < ceilDiv(ignore->rect.r, C) && cy >= floorDiv(ignore->rect.t, C) && cy < ceilDiv(ignore->rect.b, C)) --n;
+		}
+		if (n > 0) return true;
+	}
+	return false;
+}
+
+// Distance from light L to the first wall along (dx, dy) (unit), on its Lumen layer and backdrops when they block it, the
+// ignored caster's own cells left out; walls the light starts inside are left behind first (as castRay).
+float Engine::levelRay(const Light& L, float dx, float dy, float maxDist, const Caster* ignore) const {
+	const float C = (float)grid_.cell();
+	const int cw = grid_.cellsWide(), ch = grid_.cellsHigh();
+	const ObstacleGrid::Count* a = grid_.layerData(L.layer);
+	const ObstacleGrid::Count* b = backdropAffects(L.layer) ? grid_.layerData(kBackdropLayer) : nullptr;
+	const bool own = ignore && ignore->has && (ignore->layer == L.layer || (ignore->layer == kBackdropLayer && b));
+	const int ic = (int)C;
+	const int rx0 = own && !ignore->usesCells ? floorDiv(ignore->rect.l, ic) : 0, rx1 = own && !ignore->usesCells ? ceilDiv(ignore->rect.r, ic) : 0;
+	const int ry0 = own && !ignore->usesCells ? floorDiv(ignore->rect.t, ic) : 0, ry1 = own && !ignore->usesCells ? ceilDiv(ignore->rect.b, ic) : 0;
+	auto solidAt = [&](int x, int y) {
+		if (x < 0 || y < 0 || x >= cw || y >= ch) return false;
+		const size_t i = (size_t)y * cw + x;
+		int n = (a ? a[i] : 0) + (b ? b[i] : 0);
+		if (n && own) {
+			if (ignore->usesCells) { for (const auto& c : ignore->cells) if (c.first == x && c.second == y) { --n; break; } }
+			else if (x >= rx0 && x < rx1 && y >= ry0 && y < ry1) --n;
+		}
+		return n > 0;
+	};
+	int cx = (int)std::floor(L.x / C), cy = (int)std::floor(L.y / C);
+	const int sx = dx > 0 ? 1 : -1, sy = dy > 0 ? 1 : -1;
+	const float tdx = dx != 0 ? C / std::fabs(dx) : kInf, tdy = dy != 0 ? C / std::fabs(dy) : kInf;
+	float tmx = dx > 0 ? ((cx + 1) * C - L.x) / dx : dx < 0 ? (cx * C - L.x) / dx : kInf;
+	float tmy = dy > 0 ? ((cy + 1) * C - L.y) / dy : dy < 0 ? (cy * C - L.y) / dy : kInf;
+	bool leaving = solidAt(cx, cy);
+	for (;;) {
+		float t;
+		if (tmx < tmy) { t = tmx; cx += sx; tmx += tdx; } else { t = tmy; cy += sy; tmy += tdy; }
+		if (t > maxDist) return kInf;
+		const bool s = solidAt(cx, cy);
+		if (leaving) { if (!s) leaving = false; }
+		else if (s) return t;
+	}
+}
+
+float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) const {
+	levelAsked_ = true;
+	const float C = (float)grid_.cell(), soft = C * 0.5f;
+	const Caster* ignore = nullptr;
+	if (ignoreCaster) { auto it = casters_.find(ignoreCaster); if (it != casters_.end()) ignore = &it->second; }
+	float lit = 0;
+	for (const auto& kv : lights_) {
+		const Light& L = kv.second;
+		if (!L.enabled || (onlyLight >= 0 && kv.first != onlyLight)) continue;
+		if (gpuMode_ && L.area > 0 && !L.areaShadows) continue;   // an area light without shadows: only its fill shows
+		const float dx = x - L.x, dy = y - L.y, dist = std::sqrt(dx * dx + dy * dy);
+		if (dist >= L.radius) continue;
+		const ShapeParams sp = makeShapeParams(L.shape, L.radius, L.sx, L.sy, L.rotation, L.softness, L.falloff);
+		const float shape = lightShapeFactor(sp, dx, dy, dist);
+		if (shape <= 0) continue;
+		// shadow: rays from the light towards the point (as the ray table, without its spacing), the same edge tolerances
+		const float maxDist = L.radius + C + L.edge;
+		const float tolEmpty = soft, tolSolid = std::max(soft, L.edge);
+		const float tol = levelSolidAt(x, y, &L, ignore) ? tolSolid : tolEmpty;
+		auto ray = [&](float ang) { return levelRay(L, std::cos(ang), std::sin(ang), maxDist, ignore); };
+		const float ang = std::atan2(dy, dx);
+		float vis;
+		const float shadowSoft = gpuMode_ ? std::round(std::min(255.0f, std::max(0.0f, L.shadowSoftness))) : 0.0f;
+		if (shadowSoft > 0) {                         // soft shadow: as gpuLightValue, rays across the penumbra
+			const float W = std::min(0.6f, 2 * shadowSoft / std::max(dist, 1.0f));
+			float hb = kInf;
+			for (int t = -3; t <= 3; ++t) { const float h = ray(ang + t / 3.0f * W); if (h < dist && h < hb) hb = h; }
+			vis = 1;
+			if (hb < kInf) {
+				const float pen = std::min(W, shadowSoft * (dist - hb) / (std::max(hb, C) * dist));
+				float sum = 0;
+				for (int t = 0; t < 8; ++t) {
+					const float o = (t + 0.5f) / 8 * 2 - 1;
+					sum += std::min(1.0f, std::max(0.0f, (ray(ang + o * pen) + tol - dist) / soft));
+				}
+				vis = sum / 8;
+			}
+		} else vis = std::min(1.0f, std::max(0.0f, (ray(ang) + tol - dist) / soft));
+		if (vis <= 0) continue;
+		float prgb[3];
+		const float img = lightImageFactor(sp, L.mask.get(), L.proj.get(), dx, dy, prgb);
+		lit += std::min(1.0f, std::max(0.0f, L.brightness * shape * vis * img));
+	}
+	if (gpuMode_) {
+		auto inWall = [&](float px, float py) { return levelSolidAt(px, py, nullptr, ignore); };
+		auto deepest = [&](float depth, const std::function<float(float, float)>& at) {   // inside a wall: from open space within depth
+			if (!inWall(x, y)) return at(x, y);
+			float v = 0;
+			static const float dir[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+			if (depth > 0) for (const auto& d : dir) { const float px = x + d[0] * depth, py = y + d[1] * depth; if (!inWall(px, py)) v = std::max(v, at(px, py)); }
+			return v;
+		};
+		GpuFrame q = levelArea_; q.arNow = (float)time_;
+		if (onlyLight < 0) {
+			// area lights' fill and light spill (as the shader's fillAt), then bounced light
+			const bool region = q.arRegion && !q.arRegion->empty() && q.arW > 0;
+			const bool spill = !spillCopy_.data.empty();
+			if (region || spill) {
+				GpuFrame sf; sf.arX = spillCopy_.x; sf.arY = spillCopy_.y; sf.arW = spillCopy_.w; sf.arH = spillCopy_.h; sf.arCell = spillCopy_.cell; sf.arFade = spillCopy_.fade;
+				lit += deepest(q.arDepth, [&](float px, float py) {
+					float c[3];
+					const float v1 = spill ? gpuAreaValue(sf, spillCopy_.data, px, py, c) : 0.0f, v2 = region ? gpuRegionValue(q, px, py, c) : 0.0f;
+					return std::min(1.0f, v1 + v2);
+				});
+			}
+			if (!giCopy_.data.empty() && giCopy_.strength > 0) {
+				GpuFrame gf; gf.giX = giCopy_.x; gf.giY = giCopy_.y; gf.giW = giCopy_.w; gf.giH = giCopy_.h; gf.giCell = giCopy_.cell;
+				lit += deepest(giCopy_.depth, [&](float px, float py) {
+					float s4[4]; gpuGiSample(gf, giCopy_.data, px, py, s4);
+					return s4[3] > 0 ? std::min(1.0f, giCopy_.strength * s4[3]) : 0.0f;
+				});
+			}
+		}
+		if (q.arHide && q.arRegion && !q.arRegion->empty()) lit *= gpuRegionCover(q, x, y);   // hidden outside the fill
+	}
+	return std::min(1.0f, (onlyLight < 0 ? ambient_ : 0.0f) + lit);
+}
+
 float Engine::castRay(const ObstacleGrid::Count* a, const ObstacleGrid::Count* b, float ox, float oy, float dx, float dy, float maxDist) const {
 	const float C = (float)grid_.cell();
 	const int cw = grid_.cellsWide(), ch = grid_.cellsHigh();
