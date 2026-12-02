@@ -9,6 +9,7 @@
 #include <map>
 #include <memory>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace lumen {
@@ -192,6 +193,11 @@ public:
 	// area light fades started so far, by cause (DebugInfo)
 	struct AreaFades { long entered = 0, opened = 0, shut = 0; };
 	const AreaFades& areaFades() const { return areaFades_; }
+	// Walls known in a box (frame pixels)? A new light is drawn only once the walls in its reach are (backdrops are read
+	// a little per frame: drawn earlier it would shine through walls not read yet). Null: always.
+	void setWallsReady(std::function<bool(const IRect&)> ready) { wallsReady_ = std::move(ready); }
+	int lightsWaiting() const { return lightsWaiting_; }
+	static constexpr int kMaxWallWait = 60;
 	void setAreaUnread(std::function<bool(int px, int py)> unread) { areaUnread_ = std::move(unread); }
 	void areaTileRead(const IRect& r) { if (!regions_.empty()) { ++wallsVersion_; areaDirty_.push_back(r); dirty_ = true; } }
 	void setAreaWallsReady(bool ready) { if (ready != areaWallsReady_) { areaWallsReady_ = ready; if (ready && !regions_.empty()) dirty_ = true; } }
@@ -372,6 +378,10 @@ private:
 	std::shared_ptr<const std::vector<float>> regionFrom_, regionTime_;
 	double fadeUntil_ = -1e9;
 	AreaFades areaFades_;
+	std::function<bool(const IRect&)> wallsReady_;
+	std::unordered_set<int> shownIds_;               // lights drawn at least once (no longer waiting for their walls)
+	std::unordered_map<int, int> waitedFor_;         // frames a new light has waited (at most kMaxWallWait, then drawn anyway)
+	int lightsWaiting_ = 0;
 	GridCopy giCopy_, spillCopy_;
 	mutable bool levelAsked_ = false;
 	// the area fill as last composed, for lightLevel (the fields gpuRegionValue / gpuRegionCover read)
@@ -418,6 +428,19 @@ public:
 	long tilesRechecked() const { return rechecked_; }
 	long tilesChanged() const { return changed_; }
 	bool idle() const { return queue_.empty(); }
+	// Every tile that overlaps r and lies completely inside `within` has been read (tiles outside `within` are never read)
+	bool readIn(const IRect& r, const IRect& within) const {
+		if (state_.empty()) return true;
+		const IRect c{ std::max(r.l, 0), std::max(r.t, 0), std::min(r.r, fw_), std::min(r.b, fh_) };
+		if (c.empty()) return true;
+		for (int ty = c.t / tile_; ty <= (c.b - 1) / tile_ && ty < th_; ++ty)
+			for (int tx = c.l / tile_; tx <= (c.r - 1) / tile_ && tx < tw_; ++tx) {
+				const int l = tx * tile_, t = ty * tile_, rr = std::min(fw_, l + tile_), b = std::min(fh_, t + tile_);
+				if (l < within.l || t < within.t || rr > within.r || b > within.b) continue;
+				if (state_[(size_t)ty * tw_ + tx] != 2) return false;
+			}
+		return true;
+	}
 	// true: the tile holding frame pixel (px, py) has not been read yet (outside the frame: read, nothing there)
 	bool unread(int px, int py) const {
 		if (state_.empty() || px < 0 || py < 0 || px >= fw_ || py >= fh_) return false;

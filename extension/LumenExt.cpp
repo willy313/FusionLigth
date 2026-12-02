@@ -1410,6 +1410,7 @@ static void scanBackdrops(Extension& e, LumenState& S, const lumen::View& v) {
 	// Only where some light reaches: backdrops elsewhere cannot shadow anything, so with no lights nothing is tested. A light
 	// that appears later gets its area scanned then (its shadows fill in over the next frames, as at the start).
 	const lumen::IRect base = total ? lumen::IRect{ 0, 0, S.frameW, S.frameH } : win;
+	S.bdBase = base;
 	const int tile = S.engine.grid().cell() * 16;
 	// With global illumination on, bounced light travels its reach beyond the light: backdrops there are read too (else
 	// they count as open space and the bounced light lights them up). Off: only the lights' own reach, as before.
@@ -1697,15 +1698,21 @@ REFLAG Extension::LumenHandle() {
 	// area lights: backdrop space not read yet counts as closed (the fill grows in as it is read; a new fill needs no wait)
 	if (S.backdropObstacles) { const lumen::BackdropScanner* sc = &S.scanner; S.engine.setAreaUnread([sc](int px, int py) { return sc->unread(px, py); }); }
 	else S.engine.setAreaUnread(nullptr);
+	// a new light waits until the backdrops in its reach are read (else it shines through them for a few frames)
+	// (only where backdrops are being read: the readable area is known from the first frame's scan on)
+	if (S.backdropObstacles && !S.bdBase.empty()) { LumenState* sp = &S; S.engine.setWallsReady([sp](const lumen::IRect& r) { return sp->scanner.readIn(r, sp->bdBase); }); }
+	else S.engine.setWallsReady(nullptr);
 
 	// Light calculation frame skipping: right after an expensive update (calculation + upload), up to frameSkipMax frames
 	// neither recalculate nor upload, as long as the last upload still covers the window. Pending changes are kept by the
 	// engine and shown at the next frame that runs.
 	bool changed = false;
+	S.handleView = v; S.handleRendered = false;
 	if (S.frameSkipMax > 0 && S.skipLeft > 0 && !S.maskDirty && texMethod(S) && S.gfx && S.gfx->uploaded &&
 		uploadCoversView(S, v.camX, v.camY)) {
 		--S.skipLeft; ++S.framesSkipped;
 	} else {
+		S.handleRendered = true;
 		changed = S.engine.render(v);
 		S.lastCalcMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 	}
@@ -1897,6 +1904,15 @@ REFLAG Extension::LumenDisplay() {
 	const bool logIt = displayCalls < 3;
 	if (logIt) { ++displayCalls; crumb("display #" + std::to_string(displayCalls) + ": begin"); }
 	if (S.engine.mapWidth() <= 0 || (S.engine.pixels().empty() && !S.engine.gpuMode())) return (REFLAG)0;
+	if (S.handleRendered) {
+		// Catch up with what moved after Handle: Fusion runs the events and the objects' movements after the extensions'
+		// Handle, so attached lights and object shadows used the objects' positions from before them (a frame behind,
+		// clearly so at low frame rates). Only what changed is worked out again.
+		S.handleRendered = false;
+		S.engine.updateAttachments([this](long o, float& x, float& y) { return objPos(*this, o, x, y); });
+		S.engine.updateCasters([this, &S](long o, lumen::CasterInfo& ci) { return objCaster(*this, S, o, ci); });
+		if (S.engine.render(S.handleView)) { S.maskDirty = true; ++S.displayCatchUps; }
+	}
 	if (S.softwareDisplay && S.softDrawing && S.gfx && !S.engine.gpuMode()) {
 		Surface& D = frameSurface(*this, S);
 		const bool was = S.softActive;
@@ -2395,7 +2411,11 @@ static float objectLevel(Extension& e, LumenState& S, RunObject* ro, int where, 
 // do not pass). True when some are kept: Fusion turns a negated condition's answer round, so it is turned round here first.
 template <class Pass> static bool keepInstances(Extension& e, int oiList, Pass pass) {
 #if defined(_WIN32) && defined(FUSION_INTERNAL_ACCESS)
-	const bool negated = (e.Runtime.CurrentEvent().evtFlags2 & EVFLAG2_NOT) != 0;
+	// Negated? The condition's event header sits just before its first parameter (Runtime.ParamZero). (Not
+	// Runtime.CurrentEvent(): it reads param1, which for a condition whose first parameter is an object points at an
+	// object, so it read the wrong memory and crashed at the first frame.)
+	bool negated = false;
+	if (const EventParam* p0 = e.Runtime.ParamZero) negated = (((const event2*)((const char*)p0 - CND_SIZE))->evtFlags2 & EVFLAG2_NOT) != 0;
 	std::vector<objInfoList*> types;                // (a qualifier holds several object types)
 	for (auto oil : DarkEdif::QualifierOIListIterator(e.rhPtr, (short)oiList, DarkEdif::Selection::Implicit)) types.push_back(oil);
 	std::map<objInfoList*, std::vector<RunObject*>> kept;
@@ -2529,14 +2549,14 @@ const TCHAR* Extension::DebugInfo() {
 #endif
 	char b[4096];
 	std::snprintf(b, sizeof b,
-		"lights %d (visible %d, rebuilt %d), rays %ld on the processor, %ld on the graphics card, composes %d, lightmap %dx%d at pixel size %d, "
+		"lights %d (visible %d, rebuilt %d%s), rays %ld on the processor, %ld on the graphics card, composes %d, lightmap %dx%d at pixel size %d, "
 		"window %dx%d, handle %.2f ms, mask write %.2f ms, method %s%s (blits %d, levels %d), transparent %d, copyalpha %d, smooth %d, "
 		"shadow shape mode %d state %d masks %d (copy alpha %d, copy mask %d, bank mask %d, box %d), last [%s], mask layout %s, "
 		"gpu: %s, direct: %s, color %s, last update %d uploads, write %.2f upload %.2f ms, "
 		"uploads %ld skipped %ld deferred %ld, frame skipping up to %d (skipped %ld, calculation %.2f ms on %d threads, upload cost %.1f ms), "
 		"backdrops %s (%s, %s, %s): tiles %d queued %d, cells %ld, tests %ld, re-check %.3f ms per frame (%d tiles in reach, round every %.1f s; %ld tiles checked, %ld changed, %.2f us per Fusion test), "
 		"extension masks: %s (%.3f ms per frame), light images: %s (%d playing, %d cached), scene check: %s, effects: soft shadow on %d lights, haze on %d, area light on %d%s, light spill on %d, global illumination %s (Direct3D 11 GPU method only), files: crash report %s, log files written %ld, crash fallback %s, always-on log %s (%s), handles %ld draws %ld (last frame %d) frame surface changes %d, display %s (full redraws %ld%s, zone draws %ld, clip at full redraw %s, at zone draw %s, draw %.2f ms, frames [%s]), standard drawing %s (%s, %ld draws, last frame: %ld pixels redrawn by Fusion, %ld of them back to the scene, %d screen zones, %ld pixels), ambient-only scrolls %ld",
-		st.lightsTotal, st.lightsVisible, st.lightsRecomputed, st.raysCast, st.raysGpu, st.composes,
+		st.lightsTotal, st.lightsVisible, st.lightsRecomputed, S.engine.lightsWaiting() ? (", waiting for walls to be read " + std::to_string(S.engine.lightsWaiting())).c_str() : "", st.raysCast, st.raysGpu, st.composes,
 		S.engine.mapWidth(), S.engine.mapHeight(), S.engine.settings().divisor,
 		S.winW, S.winH, S.lastRenderMs, S.lastMaskMs, methodName(S.strategy), S.strategyConfirmed ? " (confirmed)" : "",
 		S.runCount, S.levels, optTransparent(S) ? 1 : 0, optCopyAlpha(S) ? 1 : 0, optSmooth(S) ? 1 : 0,

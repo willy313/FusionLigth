@@ -214,6 +214,14 @@ int main() {
 	CHECK(e.lx->engine.darknessAtWorld(400, 200) < 255);        // lit in front of it
 	wall.ho.y = 800; e.LumenHandle();                           // wall moves away: caster follows
 	CHECK(e.lx->engine.darknessAtWorld(480, 200) < 255);
+	{   // moved after Handle (by the events or its movement): Display catches up, so its shadow is not a frame behind
+		wall.ho.y = 200; e.LumenHandle();
+		CHECK(e.lx->engine.grid().solid(0, 410 / CELL + 1, 200 / CELL));
+		wall.ho.y = 500;                                          // the events move it
+		e.LumenDisplay();
+		CHECK(!e.lx->engine.grid().solid(0, 410 / CELL + 1, 200 / CELL) && e.lx->engine.grid().solid(0, 410 / CELL + 1, 500 / CELL));
+		CHECK(e.lx->engine.darknessAtWorld(480, 200) < 255 && e.lx->displayCatchUps > 0);   // lit where it was
+	}
 	e.RemoveShadowCasterObject(&wall); e.LumenHandle();
 	CHECK(!e.lx->engine.grid().solid(0, 410 / CELL + 1, 800 / CELL));
 	e.Runtime.objects.erase(player.fixed); e.LumenHandle();

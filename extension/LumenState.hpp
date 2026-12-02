@@ -28,6 +28,7 @@ struct LumenState {
 	std::chrono::steady_clock::time_point bdLastRecheck{}, extLastRecheck{};
 	double bdRecheckMs = 0, bdTestUs = 0;   // last re-check's time; measured cost of one Fusion collision test
 	std::string backdropStatus = "waiting";
+	lumen::IRect bdBase{ 0, 0, 0, 0 };  // where backdrops can be read (the frame with the total mask, else the window)
 	std::vector<int> bdLayers;               // Fusion layers read for backdrop shadows (-1 = all in one test)
 	std::string bdLayerNote = "all layers";
 	int backdropMeaning = 0;         // what TRUE from Fusion's mask test means: 0 = detect, 1 = obstacle, 2 = free
@@ -83,6 +84,9 @@ struct LumenState {
 	int frameSkipMax = 3;            // light calculation frame skipping: most frames to skip after an expensive update
 	int skipLeft = 0;                // frames still to skip
 	long framesSkipped = 0;
+	lumen::View handleView;           // the view LumenHandle rendered (LumenDisplay catches up with it)
+	bool handleRendered = false;      // LumenHandle rendered this frame (not skipped): LumenDisplay catches up
+	long displayCatchUps = 0;         // frames where objects moved after Handle and Display updated their lights and shadows
 	double lastCalcMs = 0, lastUploadMs = 0;   // the last light calculation; the last single texture upload
 	double avgFullMs = 0;                      // measured cost of one texture upload
 	bool measureCosts = true;                  // tests fix the costs instead

@@ -1144,6 +1144,20 @@ static void test_area_light() {
 		CHECK(f.arX == gf.arX && f.arW == gf.arW && f.arRegion && gf.arRegion && *f.arRegion == *gf.arRegion);
 		CHECK(sizes == 1);
 	}
+	{   // a new light waits until the walls in its reach are read (it never shines through walls not read yet)
+		Engine e(400, 400, S(2));
+		bool ready = false; int asked = 0;
+		e.setWallsReady([&](const IRect& r) { ++asked; return ready && r.l <= 100 && r.r >= 300; });
+		e.setLight(mk(1, 200, 200, 100));
+		e.render(V);
+		CHECK(e.lightsWaiting() == 1 && e.darknessAtWorld(200, 200) == 255 && asked > 0);   // not drawn yet
+		ready = true; CHECK(e.render(V));
+		CHECK(e.lightsWaiting() == 0 && e.darknessAtWorld(200, 200) < 255);
+		ready = false; e.render(V); CHECK(e.darknessAtWorld(200, 200) < 255);   // once shown it stays
+		e.setLight(mk(2, 60, 60, 40)); int frames = 0;           // walls never read: drawn after kMaxWallWait frames anyway
+		while (e.lightsWaiting() > 0 || frames == 0) { e.render(V); if (++frames > 100) break; }
+		CHECK(frames >= Engine::kMaxWallWait && frames <= Engine::kMaxWallWait + 2 && e.darknessAtWorld(60, 60) < 255);
+	}
 	{   // light level at a point (Engine::lightLevel): the brightness the overlay shows there (0..1)
 		Engine e(400, 400, S(2));
 		e.setAmbient(0.1f);

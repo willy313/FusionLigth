@@ -225,12 +225,12 @@ bool Engine::setLight(const Light& l) {
 
 bool Engine::removeLight(int id) {
 	if (!lights_.erase(id)) return false;
-	caches_.erase(id);
+	caches_.erase(id); shownIds_.erase(id); waitedFor_.erase(id);
 	dirty_ = true;
 	return true;
 }
 
-void Engine::clearLights() { if (!lights_.empty()) dirty_ = true; lights_.clear(); caches_.clear(); }
+void Engine::clearLights() { if (!lights_.empty()) dirty_ = true; lights_.clear(); caches_.clear(); shownIds_.clear(); waitedFor_.clear(); }
 
 const Light* Engine::find(int id) const { auto it = lights_.find(id); return it == lights_.end() ? nullptr : &it->second; }
 
@@ -1293,12 +1293,19 @@ bool Engine::render(const View& v) {
 	}
 
 	std::vector<const Light*> visible;
+	lightsWaiting_ = 0;
 	for (auto& kv : lights_) {
 		const Light& L = kv.second;
 		if (!L.enabled) continue;
 		const int gx0 = (int)std::floor((L.x - L.radius) / d), gx1 = (int)std::floor((L.x + L.radius) / d);
 		const int gy0 = (int)std::floor((L.y - L.radius) / d), gy1 = (int)std::floor((L.y + L.radius) / d);
 		if (gx1 < ox_ || gx0 >= ox_ + gw_ || gy1 < oy_ || gy0 >= oy_ + gh_) continue;
+		if (wallsReady_ && !shownIds_.count(L.id)) {      // a new light: not before the walls in its reach are read
+			const float R = L.radius + L.edge;
+			if (!wallsReady_(IRect{ (int)std::floor(L.x - R), (int)std::floor(L.y - R), (int)std::ceil(L.x + R), (int)std::ceil(L.y + R) }) &&
+			    ++waitedFor_[L.id] <= kMaxWallWait) { ++lightsWaiting_; dirty_ = true; continue; }   // (never longer than that)
+			shownIds_.insert(L.id); waitedFor_.erase(L.id);
+		}
 		visible.push_back(&L);
 		Cache& c = caches_[L.id];
 		if (gpuMode_) {                                      // rays only; they do not depend on the view
