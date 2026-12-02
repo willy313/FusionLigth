@@ -1072,7 +1072,7 @@ static void updateExtCasters(Extension& e, LumenState& S) {
 	std::vector<lumen::IRect> reach;
 	S.scanner.clearUrgent();
 	S.engine.forEachEnabledLight([&](const lumen::Light& L) {
-		const float R = L.radius + gr;
+		const float R = L.radius + L.edge + gr;   // (its depth into walls too: a new light waits for the walls there)
 		reach.push_back(lumen::IRect{ (int)std::floor(L.x - R), (int)std::floor(L.y - R), (int)std::ceil(L.x + R), (int)std::ceil(L.y + R) });
 	});
 	std::vector<std::uint8_t> nearTile;
@@ -1418,7 +1418,7 @@ static void scanBackdrops(Extension& e, LumenState& S, const lumen::View& v) {
 	const float gr = S.engine.giStrength() > 0 ? S.engine.giReach() : 0.0f;
 	std::vector<lumen::IRect> reach;
 	S.engine.forEachEnabledLight([&](const lumen::Light& L) {
-		const float R = L.radius + gr;
+		const float R = L.radius + L.edge + gr;   // (its depth into walls too: a new light waits for the walls there)
 		const int l = (int)std::floor((L.x - R) / tile) * tile, t = (int)std::floor((L.y - R) / tile) * tile;
 		const int r = (int)std::ceil((L.x + R) / tile) * tile, b = (int)std::ceil((L.y + R) / tile) * tile;
 		const lumen::IRect box{ (std::max)(base.l, l), (std::max)(base.t, t), (std::min)(base.r, r), (std::min)(base.b, b) };

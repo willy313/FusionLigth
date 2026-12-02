@@ -487,8 +487,9 @@ int main() {
 		x.LumenHandle();
 		CHECK(g_colMaskCalls == 0 || !g.hasLayer(Bd));                   // no lights: no backdrop is read
 		const long noLightCalls = g_colMaskCalls;
-		x.CreateLight(1, 250, 230, 200, 100, 0);
+		x.CreateLight(1, 264, 230, 200, 100, 0);                           // (its depth into walls reaches into the next tile)
 		x.LumenHandle();
+		CHECK(x.lx->engine.lightsWaiting() == 0 && x.lx->engine.darknessAtWorld(280, 230) < 255);   // a new light: drawn at once
 		CHECK(!g.solid(Bd, 510 / CELL, 120 / CELL));                       // out of every light's reach: not read
 		x.CreateLight(2, 560, 160, 120, 100, 0);                           // a light that reaches it
 		x.CreateLight(3, 1220, 980, 120, 100, 0);                          // and one outside the window
