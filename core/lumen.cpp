@@ -385,8 +385,9 @@ void Engine::gpuFrame(GpuFrame& f) {
 			// snapped to blocks of kAreaBlock cells: scrolling inside a block keeps the grid (and everything made on it)
 			const int B = kAreaBlock;
 			f.arX = floorDiv((int)std::floor((f.originX - margin) / f.arCell), B) * B; f.arY = floorDiv((int)std::floor((f.originY - margin) / f.arCell), B) * B;
-			f.arW = ceilDiv((int)std::ceil((f.originX + gw_ * d + margin) / f.arCell) - f.arX, B) * B;
-			f.arH = ceilDiv((int)std::ceil((f.originY + gh_ * d + margin) / f.arCell) - f.arY, B) * B;
+			// (one size for a window size: wide enough wherever the snapped start falls, so only the start changes)
+			f.arW = ceilDiv((int)std::ceil((gw_ * d + 2 * margin) / f.arCell) + 1 + B - 1, B) * B;
+			f.arH = ceilDiv((int)std::ceil((gh_ * d + 2 * margin) / f.arCell) + 1 + B - 1, B) * B;
 			f.arSteps = maxR > 0 ? std::min(64, (int)std::ceil(maxR / f.arCell) + 2) : 0;
 			f.arFade = std::max(32.0f, 2 * f.arCell);
 			f.arDepth = depth;
@@ -487,7 +488,6 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 	const int cw = grid_.cellsWide(), ch = grid_.cellsHigh();
 	const GridKey key{ f.arX, f.arY, W, H, cell };
 	// (a new grid makes its wall grids afresh; the wall changes stay known, so growth into space just read never fades)
-	if (!(key == solidKey_)) { solidCache_.clear(); solidKey_ = key; }
 	// Wall cells of the fill area for one Lumen layer (and backdrops when they block it), or of any layer (-2): any of 4 x 4
 	// points across the cell in a wall; outside the frame counts as wall (there is no way round there).
 	auto sources = [&](int layer) {
@@ -528,6 +528,27 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 	int bx0 = W, by0 = H, bx1 = 0, by1 = 0;
 	auto grow = [&](int x0, int y0, int x1, int y1) { bx0 = std::min(bx0, std::max(0, x0)); by0 = std::min(by0, std::max(0, y0)); bx1 = std::max(bx1, std::min(W, x1)); by1 = std::max(by1, std::min(H, y1)); };
 	bool full = false;
+	// a new grid: the wall grids are moved with it (same size and cells: only the cells that came in are made), else made
+	// afresh when asked for
+	if (!(key == solidKey_)) {
+		const GridKey o = solidKey_;
+		if (o.cell == cell && o.w == W && o.h == H && !solidCache_.empty() && std::abs(f.arX - o.x) < W && std::abs(f.arY - o.y) < H) {
+			for (auto& kv : solidCache_) {
+				const auto src = sources(kv.first);
+				std::vector<std::uint8_t> moved((size_t)W * H);
+				for (int y = 0; y < H; ++y) {
+					const int sy = f.arY + y - o.y;
+					for (int x = 0; x < W; ++x) {
+						const int sx = f.arX + x - o.x;
+						moved[(size_t)y * W + x] = sx >= 0 && sy >= 0 && sx < W && sy < H ? kv.second[(size_t)sy * W + sx]
+						                                                                 : (std::uint8_t)cellSolid(src, kv.first == -2, kv.first == -2 || backdropAffects(kv.first), x, y);
+					}
+				}
+				kv.second.swap(moved);
+			}
+		} else solidCache_.clear();
+		solidKey_ = key;
+	}
 	// walls changed since the wall grids were made: only the cells round the changes are looked at again
 	if (solidWalls_ != wallsVersion_) {
 		for (auto& kv : solidCache_) {

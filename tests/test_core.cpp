@@ -1103,6 +1103,24 @@ static void test_area_light() {
 		const float in = show(1500, 200), out = show(900, 200);
 		CHECK(in > 0.15f && in < 0.35f && out > 0.15f && out < 0.35f);
 	}
+	{   // the wall grids move with the area grid as it scrolls (only the cells that came in are made): the same fill as
+		// made afresh there, and the grid keeps one size
+		auto scene = [](Engine& e) {
+			e.addObstacle(0, { 0, 0, 3000, 40 }); e.addObstacle(0, { 0, 560, 3000, 600 });
+			e.addObstacle(0, { 700, 100, 760, 600 }); e.addObstacle(0, { 1500, 0, 1560, 450 }); e.addObstacle(0, { 2200, 200, 2400, 260 });
+			e.setGpuMode(true);
+		};
+		auto light = [](Engine& e, float x) { Light L = mk(1, x, 300, 40); L.edge = 0; e.setLight(L); e.setArea(1, 0.5f); e.setAreaFill(1, 0, true); };
+		Engine e(3000, 600, S(2)); scene(e);
+		View v{ 0, 0, 800, 600 }; GpuFrame f; int sizes = 0, lastW = -1;
+		for (int k = 0; k <= 40; ++k) {
+			v.camX = k * 50; light(e, v.camX + 400.0f); e.render(v); e.gpuFrame(f);
+			if (f.arW != lastW) { ++sizes; lastW = f.arW; }
+		}
+		Engine g(3000, 600, S(2)); scene(g); light(g, v.camX + 400.0f); g.render(v); GpuFrame gf; g.gpuFrame(gf);
+		CHECK(f.arX == gf.arX && f.arW == gf.arW && f.arRegion && gf.arRegion && *f.arRegion == *gf.arRegion);
+		CHECK(sizes == 1);
+	}
 	{   // casts shadows 0: only the even fill shows (the light itself is not drawn); 1: the fill plus the light
 		auto run = [](bool shadows, float wx, float wy) {
 			Engine e(400, 400, S(2));
