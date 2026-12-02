@@ -21,7 +21,7 @@ struct LightData
 	float4 a;   // x, y, radius (reach), brightness
 	float4 b;   // falloff, edge, rays, hits row
 	uint4 c;    // colour 0xRRGGBB | soft shadow size in pixels << 24, solid mask (16 bits) | haze 0-255 << 16,
-	            // shape (bits 0-7) | mask image slot + 1 (8-15) | projection slot + 1 (16-23), edge fade (asfloat)
+	            // shape (bits 0-7) | light image record + 1 (8-23, 0 = no images; see gLayers) | area no-shadow (24-31), edge fade (asfloat)
 	float4 d;   // shape: ellipse / rectangle X and Y radius, or cone sin / cos of half its width; then cos / sin of the rotation
 };
 
@@ -34,7 +34,17 @@ Texture2D<float> gHits : register(t0);    // one row per light: distance to the 
 Texture2D<uint> gMaskTex : register(t1);  // 16 bits per cell: bit k = Lumen layer k (above 14 share 14), bit 15 = backdrops
 Texture2D<uint2> gTiles : register(t2);   // per 32 x 32 pixel tile: first entry in gIndex, number of lights
 Buffer<uint> gIndex : register(t3);       // light numbers (16-bit), tile after tile
-Texture2DArray<float4> gImages : register(t4);   // light images, 128 x 128, one slice per image (masks and projections) (see gpuBuildTiles in core/lumen_gpu.hpp)
+// Light images (lightImageFactor in core/lumen_gpu.hpp). A light with images has a record of 8 entries in gLayers: for
+// each of its 4 layers (masks 0, 1; projections 2, 3) entry 2k = (scroll u, scroll v, cos turn, sin turn) and entry
+// 2k + 1 = (flags, mip level, -, -), flags: bit 0 there, bit 1 repeats, bits 4-6 quality (the array), bits 8-23 slice.
+Buffer<float4> gLayers : register(t4);
+Texture2DArray<float4> gImg0 : register(t10);   // 32 x 32 images (with smaller copies), one slice per image
+Texture2DArray<float4> gImg1 : register(t11);   // 64 x 64
+Texture2DArray<float4> gImg2 : register(t12);   // 128 x 128
+Texture2DArray<float4> gImg3 : register(t13);   // 256 x 256
+Texture2DArray<float4> gImg4 : register(t14);   // 512 x 512
+SamplerState gWrapSampler : register(s0);       // linear, between levels, repeating
+SamplerState gClampSampler : register(s1);      // linear, between levels, edges stretched
 static const float GI_FLOOR = 0.05;           // kGiFloor in core/lumen_gpu.hpp
 Texture2D<float4> gGi : register(t5);     // global illumination grid (PSMain: the result; GIStepPS: the previous step)
 static const uint TILE = 32;              // kGpuTile in core/lumen_gpu.hpp
@@ -102,44 +112,62 @@ float LightShape(LightData L, float2 dv, float dist)
 	return fade * soft;
 }
 
-// sampleLightImage in core/lumen_gpu.hpp: bilinear, clamped, from slice `slot`.
-float4 SampleImage(uint slot, float u, float v)
+// sampleLightImage in core/lumen_gpu.hpp: trilinear at level lod, from slice uvs.z of the array of quality q.
+float4 SampleLayer(uint q, float3 uvs, float lod, bool wrap)
 {
-	const float S = 128;
-	const float fx = min(S - 1, max(0.0, u * S - 0.5)), fy = min(S - 1, max(0.0, v * S - 0.5));
-	const int x0 = (int)fx, y0 = (int)fy, x1 = min(127, x0 + 1), y1 = min(127, y0 + 1);
-	const float ax = fx - x0, ay = fy - y0;
-	const float4 p00 = gImages.Load(int4(x0, y0, slot, 0)), p10 = gImages.Load(int4(x1, y0, slot, 0));
-	const float4 p01 = gImages.Load(int4(x0, y1, slot, 0)), p11 = gImages.Load(int4(x1, y1, slot, 0));
-	const float4 top = p00 + (p10 - p00) * ax, bot = p01 + (p11 - p01) * ax;
-	return top + (bot - top) * ay;
+	if (wrap)
+	{
+		if (q == 0) return gImg0.SampleLevel(gWrapSampler, uvs, lod);
+		if (q == 1) return gImg1.SampleLevel(gWrapSampler, uvs, lod);
+		if (q == 2) return gImg2.SampleLevel(gWrapSampler, uvs, lod);
+		if (q == 3) return gImg3.SampleLevel(gWrapSampler, uvs, lod);
+		return gImg4.SampleLevel(gWrapSampler, uvs, lod);
+	}
+	if (q == 0) return gImg0.SampleLevel(gClampSampler, uvs, lod);
+	if (q == 1) return gImg1.SampleLevel(gClampSampler, uvs, lod);
+	if (q == 2) return gImg2.SampleLevel(gClampSampler, uvs, lod);
+	if (q == 3) return gImg3.SampleLevel(gClampSampler, uvs, lod);
+	return gImg4.SampleLevel(gClampSampler, uvs, lod);
 }
 
-// lightImageFactor in core/lumen_gpu.hpp: brightness factor of the mask and projection; rgb = projection colour.
+// lightImageFactor in core/lumen_gpu.hpp: brightness factor of the masks and projections; rgb = projection colour.
 float LightImages(LightData L, float2 dv, out float3 rgb)
 {
 	rgb = float3(1, 1, 1);
-	const uint maskSlot = (L.c.z >> 8) & 0xFF, projSlot = (L.c.z >> 16) & 0xFF;
-	if (maskSlot == 0 && projSlot == 0) return 1;
+	const uint rec = (L.c.z >> 8) & 0xFFFF;
+	if (rec == 0) return 1;
+	const uint base = (rec - 1) * 8;
 	const float lx = dv.x * L.d.z - dv.y * L.d.w, ly = dv.x * L.d.w + dv.y * L.d.z;
 	const uint shape = L.c.z & 0xFF;
 	const bool box = shape == 1 || shape == 2;
 	const float ex = box ? L.d.x : L.a.z, ey = box ? L.d.y : L.a.z;
-	const float u = 0.5 + lx / (2 * ex), v = 0.5 + ly / (2 * ey);
+	const float cu = lx / (2 * ex), cv = ly / (2 * ey);
 	float k = 1;
-	if (maskSlot != 0)
+	float3 p = float3(1, 1, 1);
+	bool proj = false;
+	[unroll] for (uint n = 0; n < 4; ++n)
 	{
-		const float4 s = SampleImage(maskSlot - 1, u, v);
-		const float lum = (s.r + s.g + s.b) / 3;
-		k *= 1 - s.a * (1 - lum);
+		const float4 t = gLayers.Load(base + 2 * n), i = gLayers.Load(base + 2 * n + 1);
+		const uint fl = asuint(i.x);
+		if ((fl & 1) == 0) continue;
+		const float u = 0.5 + cu * t.z - cv * t.w + t.x, v = 0.5 + cu * t.w + cv * t.z + t.y;
+		const float4 s = SampleLayer((fl >> 4) & 7, float3(u, v, (float)((fl >> 8) & 0xFFFF)), i.y, (fl & 2) != 0);
+		if (n < 2)
+		{
+			const float lum = (s.r + s.g + s.b) / 3;
+			k *= 1 - s.a * (1 - lum);
+		}
+		else
+		{
+			p *= float3(1, 1, 1) + (s.rgb - float3(1, 1, 1)) * s.a;
+			proj = true;
+		}
 	}
-	if (projSlot != 0)
+	if (proj)
 	{
-		const float4 s = SampleImage(projSlot - 1, u, v);
-		const float3 c = float3(1, 1, 1) + (s.rgb - float3(1, 1, 1)) * s.a;
-		const float m = max(c.r, max(c.g, c.b));
+		const float m = max(p.r, max(p.g, p.b));
 		k *= m;
-		if (m > 0) rgb = c / m;
+		if (m > 0) rgb = p / m;
 	}
 	return k;
 }

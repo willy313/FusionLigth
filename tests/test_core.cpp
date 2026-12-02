@@ -1486,24 +1486,26 @@ static void test_light_effects() {
 
 static void test_light_images() {
 	const View W{ 0, 0, 400, 400 };
-	auto img = [](auto fn) { auto im = std::make_shared<LightImage>(); im->px.resize((size_t)kLightImageSize * kLightImageSize);
-		for (int y = 0; y < kLightImageSize; ++y) for (int x = 0; x < kLightImageSize; ++x) im->px[(size_t)y * kLightImageSize + x] = fn(x, y);
+	auto img = [](auto fn, int size = kLightImageSize) { auto im = std::make_shared<LightImage>(); im->size = size;
+		im->mips.assign(1, std::vector<std::uint32_t>((size_t)size * size));
+		for (int y = 0; y < size; ++y) for (int x = 0; x < size; ++x) im->mips[0][(size_t)y * size + x] = fn(x * kLightImageSize / size, y * kLightImageSize / size);
+		im->buildMips();
 		static std::uint64_t uid = 1; im->uid = uid++; return std::shared_ptr<const LightImage>(im); };
 	auto bar = img([](int x, int) { return (x >= 56 && x < 72) ? 0xFF000000u : 0x00FFFFFFu; });   // a black vertical bar, transparent around
 	auto red = img([](int, int) { return 0xFFFF0000u; });
 	auto lit = [&](Engine& e, float x, float y) { return e.darknessAtWorld(x, y) < 200; };
 	{
 		Engine e(400, 400, S(2)); e.setLight(mk(1, 200, 200, 150));
-		CHECK(e.setMask(1, bar)); e.render(W);
+		CHECK(e.setMask(1, 0, bar)); e.render(W);
 		CHECK(!lit(e, 200, 140) && !lit(e, 200, 260) && lit(e, 140, 200) && lit(e, 260, 200));   // the bar runs up and down
 		e.setRotation(1, 90); e.render(W);                                          // turned: the bar lies across
 		CHECK(lit(e, 200, 140) && !lit(e, 140, 200) && !lit(e, 260, 200));
-		e.setMask(1, nullptr); e.render(W);
+		e.setMask(1, 0, nullptr); e.render(W);
 		CHECK(lit(e, 140, 200) && lit(e, 200, 140));
 	}
 	{
 		Engine e(400, 400, S(2)); e.setLight(mk(1, 200, 200, 150));
-		e.setProjection(1, red); e.render(W);
+		e.setProjection(1, 0, red); e.render(W);
 		CHECK(e.colorInUse());
 		const uint32_t px = e.pixels()[(size_t)((210 - e.originPxY()) / 2) * e.mapWidth() + (210 - e.originPxX()) / 2];
 		CHECK(((px >> 16) & 0xFF) > 150 && (px & 0xFF) < 60);                       // red where the light falls
@@ -1511,14 +1513,14 @@ static void test_light_images() {
 	{   // the shader's C++ copy matches the processor with images, and a new image needs no new rays on the card
 		auto build = [&](Engine& e) {
 			e.addObstacle(0, { 260, 150, 270, 260 });
-			e.setLight(mk(1, 200, 200, 150)); e.setMask(1, bar); e.setRotation(1, 30);
-			e.setLight(mk(2, 120, 300, 100)); e.setProjection(2, red); e.setShape(2, SHAPE_CONE, 100, 120);
+			e.setLight(mk(1, 200, 200, 150)); e.setMask(1, 0, bar); e.setRotation(1, 30);
+			e.setLight(mk(2, 120, 300, 100)); e.setProjection(2, 0, red); e.setShape(2, SHAPE_CONE, 100, 120);
 		};
 		Engine cpu(400, 400, S(2)), gpu(400, 400, S(2));
 		build(cpu); build(gpu); gpu.setGpuMode(true);
 		cpu.render(W); gpu.render(W);
 		GpuFrame f; gpu.gpuFrame(f);
-		CHECK(f.lights[0].mask == bar.get() && f.lights[1].proj == red.get());
+		CHECK(f.lights[0].layers[0].img == bar.get() && f.lights[1].layers[2].img == red.get());
 		int worstA = 0, worstC = 0;
 		for (int j = 0; j < f.height; ++j)
 			for (int i = 0; i < f.width; ++i) {
@@ -1529,9 +1531,70 @@ static void test_light_images() {
 		CHECK(worstA <= 4 && worstC <= 6);
 		if (worstA > 4 || worstC > 6) std::printf("images gpu vs cpu: alpha %d colour %d\n", worstA, worstC);
 		const auto v0 = f.lights[0].hitsVersion;
-		gpu.setMask(1, red); CHECK(gpu.render(W));                                   // picture changed...
+		gpu.setMask(1, 0, red); CHECK(gpu.render(W));                                // picture changed...
 		GpuFrame f2; gpu.gpuFrame(f2);
-		CHECK(f2.lights[0].hitsVersion == v0 && f2.lights[0].mask == red.get());      // ...rays kept
+		CHECK(f2.lights[0].hitsVersion == v0 && f2.lights[0].layers[0].img == red.get());   // ...rays kept
+	}
+	auto hbar = img([](int, int y) { return (y >= 56 && y < 72) ? 0xFF000000u : 0x00FFFFFFu; });   // across
+	{   // two masks multiply: both bars block
+		Engine e(400, 400, S(2)); e.setLight(mk(1, 200, 200, 150));
+		e.setMask(1, 0, bar); e.setMask(1, 1, hbar); e.render(W);
+		CHECK(!lit(e, 200, 140) && !lit(e, 140, 200) && lit(e, 160, 160));
+		e.setMask(1, 1, nullptr); e.render(W);                                    // slot 1 removed: the first stays
+		CHECK(!lit(e, 200, 140) && lit(e, 140, 200));
+		e.setMask(1, 1, hbar); e.setMask(1, -1, nullptr); e.render(W);            // -1: both removed
+		CHECK(lit(e, 200, 140) && lit(e, 140, 200));
+		CHECK(!e.setMask(9, 0, bar) && !e.setImageMotion(9, 0, 0, 1, 0, 0, -1, -1, -1));
+	}
+	{   // scrolling and turning: from a start position, then over time (the image repeats at its edges once it moves)
+		Engine e(400, 400, S(2)); e.setLight(mk(1, 200, 200, 150));
+		e.setMask(1, 0, bar);
+		e.setImageMotion(1, 0, 0, 0, 0, 0, 0.25f, -1, -1); e.render(W);           // a quarter of the image to the left
+		CHECK(lit(e, 200, 140) && !lit(e, 125, 140));                             // (150 px light: a quarter = 75 px)
+		e.setImageMotion(1, 0, 0, 0.5f, 0, 0, 0, 0, 0); e.render(W);              // from the middle, half an image per second
+		CHECK(!lit(e, 200, 140));
+		e.advanceTime(0.5); CHECK(e.render(W));                                   // a moving image keeps being drawn
+		CHECK(lit(e, 200, 140) && !lit(e, 125, 140));                             // moved a quarter: the bar is a quarter to the left
+		float u, v, r; e.find(1)->masks[0].at(e.clock(), u, v, r);
+		CHECK(std::fabs(u - 0.25f) < 1e-3f && v == 0 && r == 0);
+		e.setImageMotion(1, 0, 0, 0, 0, 90, -1, -1, -1);                         // stop scrolling where it is, turn 90 per second
+		e.find(1)->masks[0].at(e.clock(), u, v, r); CHECK(std::fabs(u - 0.25f) < 1e-3f);   // (kept)
+		e.setImageMotion(1, 0, 0, 0, 0, 90, 0, 0, 0); e.advanceTime(1.0); e.render(W);   // turned 90: the bar lies across
+		CHECK(lit(e, 200, 140) && !lit(e, 140, 200));
+		e.setImageMotion(1, 0, 0, 0, 0, 0, -1, -1, -1); GpuFrame q; e.setGpuMode(true); e.render(W); e.gpuFrame(q);
+		CHECK(q.lights[0].layers[0].wrap && std::fabs(q.lights[0].layers[0].sinA - 1) < 1e-3f);
+	}
+	{   // the five sizes: the same picture at any quality; a big image on a small light is sampled from a smaller copy
+		for (int size : { 32, 64, 256, 512 }) {
+			Engine e(400, 400, S(2)); e.setLight(mk(1, 200, 200, 150));
+			e.setMask(1, 0, img([](int x, int) { return (x >= 56 && x < 72) ? 0xFF000000u : 0x00FFFFFFu; }, size)); e.render(W);
+			CHECK(!lit(e, 200, 140) && lit(e, 140, 200) && lit(e, 260, 200));
+		}
+		auto big = img([](int, int) { return 0xFFFFFFFFu; }, 512);
+		CHECK(big->mips.size() == 10 && big->mips.back().size() == 1 && big->bytes() > 512u * 512 * 4);
+		CHECK(lightImageLod(512, 20, 20, 2) > 4 && lightImageLod(32, 200, 200, 2) == 0);
+	}
+	{   // the shader's C++ copy matches the processor with two layers of each kind, sizes and movement
+		auto build = [&](Engine& e) {
+			e.addObstacle(0, { 260, 150, 270, 260 });
+			e.setLight(mk(1, 200, 200, 150)); e.setMask(1, 0, bar); e.setMask(1, 1, img([](int, int y) { return (y >= 56 && y < 72) ? 0xFF000000u : 0x00FFFFFFu; }, 64));
+			e.setImageMotion(1, 0, 1, 0.2f, 0.1f, 30, 0.1f, 0, 10);
+			e.setLight(mk(2, 120, 300, 100)); e.setProjection(2, 0, red); e.setProjection(2, 1, img([](int x, int) { return x < 64 ? 0xFF00FF00u : 0x00000000u; }, 256));
+			e.setImageMotion(2, 1, 1, 0, 0.3f, 0, -1, -1, -1);
+			e.advanceTime(0.7);
+		};
+		Engine cpu(400, 400, S(2)), gpu(400, 400, S(2));
+		build(cpu); build(gpu); gpu.setGpuMode(true);
+		cpu.render(W); gpu.render(W);
+		GpuFrame f; gpu.gpuFrame(f);
+		int worstA = 0;
+		for (int j = 0; j < f.height; ++j)
+			for (int i = 0; i < f.width; ++i)
+				worstA = std::max(worstA, std::abs((int)(cpu.pixels()[(size_t)j * f.width + i] >> 24) - (int)(gpuReferencePixel(f, i, j) >> 24)));
+		CHECK(worstA <= 4);
+		// light levels count them too
+		const float shown = 1 - (gpuReferencePixel(f, (int)((200 - f.originX) / f.pixel), (int)((150 - f.originY) / f.pixel)) >> 24) / 255.0f;
+		CHECK(std::fabs(gpu.lightLevel(200, 150) - shown) < 0.04f);
 	}
 }
 

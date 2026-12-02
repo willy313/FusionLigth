@@ -1158,9 +1158,22 @@ static void updateExtCasters(Extension& e, LumenState& S) {
 // ------------------------------------------------------------------ light images (mask, projection)
 // A light image is read from Fusion's image bank (an Active's animation frame), shrunk to 128 x 128 and kept per image
 // number. Alpha channel or transparent colour, whichever the image has.
-static std::shared_ptr<const lumen::LightImage> lightImageFor(Extension& e, LumenState& S, int imageId) {
-	auto it = S.imageCache.find(imageId);
-	if (it != S.imageCache.end()) return it->second;
+// Lets go of the images used least recently that no light holds, while the cache is over its limit.
+static void trimImageCache(LumenState& S) {
+	while (S.imageCacheBytes > S.imageCacheLimit) {
+		auto victim = S.imageCache.end();
+		for (auto it = S.imageCache.begin(); it != S.imageCache.end(); ++it)
+			if (it->second.im.use_count() == 1 && (victim == S.imageCache.end() || it->second.used < victim->second.used)) victim = it;
+		if (victim == S.imageCache.end()) return;           // every image is in use: kept (over the limit for now)
+		S.imageCacheBytes -= victim->second.bytes;
+		S.imageCache.erase(victim);
+		++S.imagesLetGo;
+	}
+}
+static std::shared_ptr<const lumen::LightImage> lightImageFor(Extension& e, LumenState& S, int imageId, int quality) {
+	quality = (std::max)(0, (std::min)(lumen::kLightImageQualities - 1, quality));
+	auto it = S.imageCache.find({ imageId, quality });
+	if (it != S.imageCache.end()) { it->second.used = ++S.imageTick; return it->second.im; }
 	std::shared_ptr<lumen::LightImage> out;
 #ifdef FUSION_INTERNAL_ACCESS
 	cSurface bank;
@@ -1180,10 +1193,14 @@ static std::shared_ptr<const lumen::LightImage> lightImageFor(Extension& e, Lume
 					src[(size_t)y * w + x] = (al << 24) | ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF);   // COLORREF is 0xBBGGRR
 				}
 			if (a) mem.UnlockAlpha();
-			// shrink (or stretch) to 128 x 128: each target pixel averages the source pixels under it, colour weighted by alpha
-			const int T = lumen::kLightImageSize;
+			// shrink (or stretch) to the quality's size, or the smallest size that holds the image if that is less (a small
+			// image is not blown up): each target pixel averages the source pixels under it, colour weighted by alpha
+			int T = lumen::kLightImageSizes[quality];
+			while (T > lumen::kLightImageSizes[0] && T / 2 >= (std::max)(w, h)) T /= 2;
 			out = std::make_shared<lumen::LightImage>();
-			out->px.resize((size_t)T * T);
+			out->size = T;
+			out->mips.assign(1, std::vector<std::uint32_t>((size_t)T * T));
+			std::vector<std::uint32_t>& px = out->mips[0];
 			for (int ty = 0; ty < T; ++ty) {
 				const int y0 = ty * h / T, y1 = (std::max)(y0 + 1, (ty + 1) * h / T);
 				for (int tx = 0; tx < T; ++tx) {
@@ -1197,9 +1214,10 @@ static std::shared_ptr<const lumen::LightImage> lightImageFor(Extension& e, Lume
 						}
 					const std::uint32_t A = n ? (std::uint32_t)(sa / n * 255 + 0.5) : 0;
 					const std::uint32_t R = sa > 0 ? (std::uint32_t)(sr / sa + 0.5) : 0, G = sa > 0 ? (std::uint32_t)(sg / sa + 0.5) : 0, B = sa > 0 ? (std::uint32_t)(sb / sa + 0.5) : 0;
-					out->px[(size_t)ty * T + tx] = (A << 24) | (R << 16) | (G << 8) | B;
+					px[(size_t)ty * T + tx] = (A << 24) | (R << 16) | (G << 8) | B;
 				}
 			}
+			out->buildMips();
 			out->uid = ++S.imageUid;
 		}
 		UnlockImageSurface(bank);
@@ -1207,7 +1225,12 @@ static std::shared_ptr<const lumen::LightImage> lightImageFor(Extension& e, Lume
 #else
 	(void)e;
 #endif
-	S.imageCache[imageId] = out;
+	if (out) {
+		LumenState::CachedImage& c = S.imageCache[{ imageId, quality }];
+		c.im = out; c.used = ++S.imageTick; c.bytes = out->bytes();
+		S.imageCacheBytes += c.bytes;
+		trimImageCache(S);
+	}
 	return out;
 }
 
@@ -1263,8 +1286,9 @@ static bool animationFramesRead(RunObject* ro, int anim, int dir, std::vector<in
 #endif
 }
 
-static void applyLightImage(LumenState& S, int lightId, int kind, std::shared_ptr<const lumen::LightImage> im) {
-	if (kind == 0) S.engine.setMask(lightId, std::move(im)); else S.engine.setProjection(lightId, std::move(im));
+// slotKey = kind x 2 + slot (kind 0 = mask, 1 = projection)
+static void applyLightImage(LumenState& S, int lightId, int slotKey, std::shared_ptr<const lumen::LightImage> im) {
+	if (slotKey / 2 == 0) S.engine.setMask(lightId, slotKey % 2, std::move(im)); else S.engine.setProjection(lightId, slotKey % 2, std::move(im));
 }
 
 // Once per frame: every light image player shows the frame its own clock is at, or the image its object shows now.
@@ -1281,14 +1305,14 @@ static void updateLightImages(Extension& e, LumenState& S) {
 			const int img = roc ? (int)roc->get_image() : 0;
 			if (img > 0 && img != P.lastImg) {
 				P.lastImg = img;
-				applyLightImage(S, id, kind, lightImageFor(e, S, img));
+				applyLightImage(S, id, kind, lightImageFor(e, S, img, P.quality));
 			}
-		} else if (!P.frames.empty()) {
-			const int n = (int)P.frames.size();
+		} else if (!P.imageIds.empty()) {
+			const int n = (int)P.imageIds.size();
 			long idx = P.startFrame;
 			if (P.fps > 0) idx += (long)std::floor(std::chrono::duration<double>(now - P.start).count() * P.fps);
 			idx = P.loop ? ((idx % n) + n) % n : (std::min)((long)n - 1, (std::max)(0L, idx));
-			if (idx != P.current) { P.current = (int)idx; applyLightImage(S, id, kind, P.frames[(size_t)idx]); }
+			if (idx != P.current) { P.current = (int)idx; applyLightImage(S, id, kind, lightImageFor(e, S, P.imageIds[(size_t)idx], P.quality)); }
 		}
 		++it;
 	}
@@ -1574,7 +1598,7 @@ static std::uint32_t rgbFrom(int r, int g, int b) {
 // leading number of the text is used ("2 (balanced)" -> 2, "One texture" -> 0).
 void Extension::LumenInit(float ambientPercent, int ambientColor,
 	bool backdropObstacles, bool exactShapes,
-	float pixelSize, float maxRays, float shadowPrecision, bool coloredLights, float frameSkipping, bool globalIllumination, int objW, int objH) {
+	float pixelSize, float maxRays, float shadowPrecision, bool coloredLights, float frameSkipping, bool globalIllumination, float imageMemoryMB, int objW, int objH) {
 #ifdef _WIN32
 	{
 		TCHAR name[MAX_PATH + 1] = { 0 };
@@ -1607,6 +1631,7 @@ void Extension::LumenInit(float ambientPercent, int ambientColor,
 	lx->engine.setTintEnabled(coloredLights);
 	lx->frameSkipMax = (std::max)(0, (std::min)(10, (int)frameSkipping));
 	if (globalIllumination) { lx->engine.setGlobalIllumination(0.8f, 512.0f); lx->engine.setGiDepth(0); }   // the property's defaults
+	lx->imageCacheLimit = (std::size_t)((imageMemoryMB >= 1 ? (std::min)(4096.0f, imageMemoryMB) : 32.0f) * 1048576.0f);
 	crumb("init: ambient " + std::to_string((int)ambientPercent) + "%, fade " + std::to_string(lx->defaultFalloff) + ", edge " + std::to_string(lx->defaultEdge) + ", shape mode " + std::to_string(lx->shapeMode));
 	lx->scanner.reset(fw, fh, st.cell);
 	int ow = objW, oh = objH;
@@ -2211,11 +2236,13 @@ void Extension::SetLightShapeCone(int p0, float p1, float p2) { if (!lx->engine.
 void Extension::SetLightRotation(int p0, float p1) { if (!lx->engine.setRotation(p0, p1)) fail(*lx, "Rotation: no such light", p0); }
 void Extension::SetLightSoftness(int p0, float p1) { if (!lx->engine.setSoftness(p0, p1)) fail(*lx, "Softness: no such light", p0); }
 // Light images. kind 0 = mask, 1 = projection.
-static void setImageAnimation(Extension& e, LumenState& S, int kind, int id, RunObject* obj, int anim, int dir, float fps, int loop, int startFrame) {
+static void setImageAnimation(Extension& e, LumenState& S, int kind, int id, RunObject* obj, int anim, int dir, float fps, int loop, int startFrame, int slot, int quality) {
 	if (!S.engine.find(id)) { fail(S, kind ? "Projection: no such light" : "Mask: no such light", id); return; }
+	if (slot < 0 || slot >= lumen::kLightImageLayers) { fail(S, kind ? "Projection: the slot is 0 or 1, not" : "Mask: the slot is 0 or 1, not", slot); return; }
 	std::vector<int> ids; std::string why;
-	auto& P = S.imagePlayers[{ id, kind }];
+	auto& P = S.imagePlayers[{ id, kind * 2 + slot }];
 	P = LumenState::ImagePlayer{};
+	P.quality = (std::max)(0, (std::min)(lumen::kLightImageQualities - 1, quality));
 	if (!animationFrames(S, obj, anim, dir, ids, why)) {
 		// tables not readable: follow the object's own image instead (Fusion plays it), and say why
 		S.imageNote = "animation not read (" + why + "): following the object's image instead";
@@ -2224,8 +2251,7 @@ static void setImageAnimation(Extension& e, LumenState& S, int kind, int id, Run
 		updateLightImages(e, S);
 		return;
 	}
-	for (int img : ids) P.frames.push_back(lightImageFor(e, S, img));
-	P.imageIds = ids;
+	P.imageIds = ids;                                      // (frames are read when first shown)
 	P.fps = (std::max)(0.0f, fps); P.loop = loop != 0;
 	const int n = (int)ids.size();
 	if (startFrame < 0) {                                  // random: lights sharing an animation do not move in step
@@ -2242,21 +2268,38 @@ static void setImageFromObject(Extension& e, LumenState& S, int kind, int id, Ru
 	rCom* roc = obj ? obj->get_roc() : nullptr;
 	const int img = roc ? (int)roc->get_image() : 0;
 	if (follow) {
-		auto& P = S.imagePlayers[{ id, kind }];
+		auto& P = S.imagePlayers[{ id, kind * 2 }];         // (slot 0)
 		P = LumenState::ImagePlayer{};
 		P.follow = true; P.objFixed = obj ? e.Runtime.FixedFromRunObjPtr(obj) : 0;
 		updateLightImages(e, S);
 	} else {
-		S.imagePlayers.erase({ id, kind });
-		applyLightImage(S, id, kind, img > 0 ? lightImageFor(e, S, img) : nullptr);   // a snapshot
+		S.imagePlayers.erase({ id, kind * 2 });
+		applyLightImage(S, id, kind * 2, img > 0 ? lightImageFor(e, S, img, 2) : nullptr);   // a snapshot
 	}
 }
-void Extension::SetLightMaskAnimation(int p0, RunObject* p1, int p2, int p3, float p4, int p5, int p6) { setImageAnimation(*this, *lx, 0, p0, p1, p2, p3, p4, p5, p6); }
-void Extension::SetLightProjectionAnimation(int p0, RunObject* p1, int p2, int p3, float p4, int p5, int p6) { setImageAnimation(*this, *lx, 1, p0, p1, p2, p3, p4, p5, p6); }
+void Extension::SetLightMaskAnimation(int p0, RunObject* p1, int p2, int p3, float p4, int p5, int p6, int p7, int p8) { setImageAnimation(*this, *lx, 0, p0, p1, p2, p3, p4, p5, p6, p7, p8); }
+void Extension::SetLightProjectionAnimation(int p0, RunObject* p1, int p2, int p3, float p4, int p5, int p6, int p7, int p8) { setImageAnimation(*this, *lx, 1, p0, p1, p2, p3, p4, p5, p6, p7, p8); }
+static void transformImage(LumenState& S, int kind, int id, int slot, float sx, float sy, float sr, float ux, float uy, float ur) {
+	if (slot < 0 || slot >= lumen::kLightImageLayers) { fail(S, kind ? "Transform projection: the slot is 0 or 1, not" : "Transform mask: the slot is 0 or 1, not", slot); return; }
+	// percent of the image -> image widths; a start of -1 keeps where it is
+	if (!S.engine.setImageMotion(id, kind, slot, sx / 100.0f, sy / 100.0f, sr, ux < 0 ? -1.0f : ux / 100.0f, uy < 0 ? -1.0f : uy / 100.0f, ur < 0 ? -1.0f : ur))
+		fail(S, kind ? "Transform projection: no such light" : "Transform mask: no such light", id);
+}
+void Extension::SetLightMaskTransform(int p0, int p1, float p2, float p3, float p4, float p5, float p6, float p7) { transformImage(*lx, 0, p0, p1, p2, p3, p4, p5, p6, p7); }
+void Extension::SetLightProjectionTransform(int p0, int p1, float p2, float p3, float p4, float p5, float p6, float p7) { transformImage(*lx, 1, p0, p1, p2, p3, p4, p5, p6, p7); }
+void Extension::SetLightImageMemory(float p0) {
+	lx->imageCacheLimit = (std::size_t)((std::max)(1.0f, (std::min)(4096.0f, p0)) * 1048576.0f);
+	trimImageCache(*lx);
+}
 void Extension::SetLightMaskImage(int p0, RunObject* p1, int p2) { setImageFromObject(*this, *lx, 0, p0, p1, p2); }
 void Extension::SetLightProjectionImage(int p0, RunObject* p1, int p2) { setImageFromObject(*this, *lx, 1, p0, p1, p2); }
-void Extension::RemoveLightMask(int p0) { lx->imagePlayers.erase({ p0, 0 }); if (!lx->engine.setMask(p0, nullptr)) fail(*lx, "Remove mask: no such light", p0); }
-void Extension::RemoveLightProjection(int p0) { lx->imagePlayers.erase({ p0, 1 }); if (!lx->engine.setProjection(p0, nullptr)) fail(*lx, "Remove projection: no such light", p0); }
+static void removeImage(LumenState& S, int kind, int id, int slot) {
+	for (int k = 0; k < lumen::kLightImageLayers; ++k) if (slot < 0 || slot == k) S.imagePlayers.erase({ id, kind * 2 + k });
+	const int sl = slot < 0 ? -1 : (std::min)(lumen::kLightImageLayers - 1, slot);
+	if (!(kind ? S.engine.setProjection(id, sl, nullptr) : S.engine.setMask(id, sl, nullptr))) fail(S, kind ? "Remove projection: no such light" : "Remove mask: no such light", id);
+}
+void Extension::RemoveLightMask(int p0, int p1) { removeImage(*lx, 0, p0, p1); }
+void Extension::RemoveLightProjection(int p0, int p1) { removeImage(*lx, 1, p0, p1); }
 
 void Extension::SetLightEdge(int p0, float p1) { if (!lx->engine.setEdge(p0, p1)) fail(*lx, "Edge lighting: no such light", p0); }
 
@@ -2498,14 +2541,32 @@ float Extension::LightRadiusY(int p0) {
 	return !l ? 0.0f : (l->shape == lumen::SHAPE_ELLIPSE || l->shape == lumen::SHAPE_RECTANGLE) ? l->sy : l->radius;
 }
 float Extension::LightConeWidth(int p0) { auto* l = lx->engine.find(p0); return l && l->shape == lumen::SHAPE_CONE ? l->sx : 0.0f; }
-static int imageFrame(LumenState& S, int id, int kind) {
+static const lumen::LightLayer* imageLayer(LumenState& S, int id, int kind, int slot) {
 	const lumen::Light* l = S.engine.find(id);
-	if (!l || !(kind ? l->proj : l->mask)) return -1;
-	auto it = S.imagePlayers.find({ id, kind });
+	if (!l || slot < 0 || slot >= lumen::kLightImageLayers) return nullptr;
+	const lumen::LightLayer& L = kind ? l->projs[slot] : l->masks[slot];
+	return L.img ? &L : nullptr;
+}
+static int imageFrame(LumenState& S, int id, int kind, int slot) {
+	if (!imageLayer(S, id, kind, slot)) return -1;
+	auto it = S.imagePlayers.find({ id, kind * 2 + slot });
 	return (it != S.imagePlayers.end() && !it->second.follow && it->second.current >= 0) ? it->second.current : 0;
 }
-int Extension::LightMaskFrame(int p0) { return imageFrame(*lx, p0, 0); }
-int Extension::LightProjectionFrame(int p0) { return imageFrame(*lx, p0, 1); }
+// where a light image is now: what 0 = scroll X, 1 = scroll Y (percent of the image, 0 to 100), 2 = angle (degrees)
+static float imagePlace(LumenState& S, int id, int kind, int slot, int what) {
+	const lumen::LightLayer* L = imageLayer(S, id, kind, slot);
+	if (!L) return 0;
+	float u, v, r; L->at(S.engine.clock(), u, v, r);
+	return what == 0 ? u * 100.0f : what == 1 ? v * 100.0f : r;
+}
+int Extension::LightMaskFrame(int p0, int p1) { return imageFrame(*lx, p0, 0, p1); }
+int Extension::LightProjectionFrame(int p0, int p1) { return imageFrame(*lx, p0, 1, p1); }
+float Extension::LightMaskScrollX(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 0); }
+float Extension::LightMaskScrollY(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 1); }
+float Extension::LightMaskRotation(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 2); }
+float Extension::LightProjectionScrollX(int p0, int p1) { return imagePlace(*lx, p0, 1, p1, 0); }
+float Extension::LightProjectionScrollY(int p0, int p1) { return imagePlace(*lx, p0, 1, p1, 1); }
+float Extension::LightProjectionRotation(int p0, int p1) { return imagePlace(*lx, p0, 1, p1, 2); }
 float Extension::LightFalloff(int p0) { auto* l = lx->engine.find(p0); return l ? l->falloff : 0.0f; }
 int Extension::LightEnabled(int p0) { auto* l = lx->engine.find(p0); return l && l->enabled ? 1 : 0; }
 float Extension::LightDepthIntoWalls(int p0) { auto* l = lx->engine.find(p0); return l ? l->edge : 0.0f; }
@@ -2525,7 +2586,7 @@ const TCHAR* Extension::MemoryUsage() {
 	LumenState& S = *lx;
 	const auto m = S.engine.memory();
 	const double MB = 1048576.0;
-	std::size_t images = S.imageCache.size() * (std::size_t)lumen::kLightImageSize * lumen::kLightImageSize * 4, ext = 0;
+	std::size_t images = S.imageCacheBytes, ext = 0;
 	for (const auto& kv : S.extCasters) ext += kv.second.tiles.capacity() * sizeof(kv.second.tiles[0]);
 	std::size_t gpu = 0, cpuTex = 0;
 	if (const LumenGfx* G = S.gfx) {
@@ -2582,7 +2643,7 @@ const TCHAR* Extension::DebugInfo() {
 		"gpu: %s, direct: %s, color %s, last update %d uploads, write %.2f upload %.2f ms, "
 		"uploads %ld skipped %ld deferred %ld, frame skipping up to %d (skipped %ld, calculation %.2f ms on %d threads, upload cost %.1f ms), "
 		"backdrops %s (%s, %s, %s): tiles %d queued %d, cells %ld, tests %ld, re-check %.3f ms per frame (%d tiles in reach, round every %.1f s; %ld tiles checked, %ld changed, %.2f us per Fusion test), "
-		"extension masks: %s (%.3f ms per frame), light images: %s (%d playing, %d cached), scene check: %s, effects: soft shadow on %d lights, haze on %d, area light on %d%s, light spill on %d, global illumination %s (Direct3D 11 GPU method only), files: crash report %s, log files written %ld, crash fallback %s, always-on log %s (%s), handles %ld draws %ld (last frame %d) frame surface changes %d, display %s (full redraws %ld%s, zone draws %ld, clip at full redraw %s, at zone draw %s, draw %.2f ms, frames [%s]), standard drawing %s (%s, %ld draws, last frame: %ld pixels redrawn by Fusion, %ld of them back to the scene, %d screen zones, %ld pixels), ambient-only scrolls %ld",
+		"extension masks: %s (%.3f ms per frame), light images: %s (%d playing, %d cached, %.1f of %.0f MB%s), scene check: %s, effects: soft shadow on %d lights, haze on %d, area light on %d%s, light spill on %d, global illumination %s (Direct3D 11 GPU method only), files: crash report %s, log files written %ld, crash fallback %s, always-on log %s (%s), handles %ld draws %ld (last frame %d) frame surface changes %d, display %s (full redraws %ld%s, zone draws %ld, clip at full redraw %s, at zone draw %s, draw %.2f ms, frames [%s]), standard drawing %s (%s, %ld draws, last frame: %ld pixels redrawn by Fusion, %ld of them back to the scene, %d screen zones, %ld pixels), ambient-only scrolls %ld",
 		st.lightsTotal, st.lightsVisible, st.lightsRecomputed, S.engine.lightsWaiting() ? (", waiting for walls to be read " + std::to_string(S.engine.lightsWaiting())).c_str() : "", st.raysCast, st.raysGpu, st.composes,
 		S.engine.mapWidth(), S.engine.mapHeight(), S.engine.settings().divisor,
 		S.winW, S.winH, S.lastRenderMs, S.lastMaskMs, methodName(S.strategy), S.strategyConfirmed ? " (confirmed)" : "",
@@ -2593,7 +2654,7 @@ const TCHAR* Extension::DebugInfo() {
 		S.lastUploads, S.encodeMs + S.writeMs, S.loadMs,
 		S.uploads, S.uploadsSkipped, S.uploadsDeferred, S.frameSkipMax, S.framesSkipped, S.lastCalcMs, S.engine.threads() + 1, S.avgFullMs,
 		S.backdropObstacles ? "on" : "off", S.backdropStatus.c_str(), S.bdMeaningNote.c_str(), S.bdLayerNote.c_str(), S.scanner.tilesDone(), S.scanner.tilesQueued(),
-		S.scanner.cellsFound(), S.scanner.tests(), S.bdRecheckMs, S.scanner.sweepTiles(), S.recheckSweepSec, S.scanner.tilesRechecked(), S.scanner.tilesChanged(), S.bdTestUs, extText.c_str(), S.lastExtMs, S.imageNote.c_str(), (int)S.imagePlayers.size(), (int)S.imageCache.size(), S.sceneCheckText.c_str(), effSoft, effHaze, effArea, fadeText.c_str(), effSpill, giText, g_crashPath.empty() ? std::string("not set up").c_str() : ("armed (" + std::filesystem::path(g_crashPath).string() + ")").c_str(), S.logFilesWritten, g_crashMemory ? "on" : "off", g_logFiles ? "on" : "off", ("Lumen-*" + g_fileTag).c_str(), S.handles, S.draws, S.drawsLastFrame, S.frameSurfaceChanges,
+		S.scanner.cellsFound(), S.scanner.tests(), S.bdRecheckMs, S.scanner.sweepTiles(), S.recheckSweepSec, S.scanner.tilesRechecked(), S.scanner.tilesChanged(), S.bdTestUs, extText.c_str(), S.lastExtMs, S.imageNote.c_str(), (int)S.imagePlayers.size(), (int)S.imageCache.size(), S.imageCacheBytes / 1048576.0, S.imageCacheLimit / 1048576.0, S.imagesLetGo ? (", let go " + std::to_string(S.imagesLetGo)).c_str() : "", S.sceneCheckText.c_str(), effSoft, effHaze, effArea, fadeText.c_str(), effSpill, giText, g_crashPath.empty() ? std::string("not set up").c_str() : ("armed (" + std::filesystem::path(g_crashPath).string() + ")").c_str(), S.logFilesWritten, g_crashMemory ? "on" : "off", g_logFiles ? "on" : "off", ("Lumen-*" + g_fileTag).c_str(), S.handles, S.draws, S.drawsLastFrame, S.frameSurfaceChanges,
 		S.softwareDisplay ? "standard" : "direct3d", S.redisplays, S.alwaysRedisplay ? ", every frame" : ", only on changes", S.zoneDraws, S.clipFull.c_str(), S.clipZone.c_str(), S.drawMs, S.frameTrace.c_str(),
 		!S.softDrawing ? "fusion" : S.softActive ? "lumen (experimental)" : "fusion", G ? G->softNote.c_str() : "-", S.softDraws, G ? G->soft.changedPixels() : 0L, G ? G->soft.restoredPixels() : 0L, S.softZones, S.softZonePixels, S.uniformMoves);
 	// What Lumen costs the machine (last full second), first, after any warning.

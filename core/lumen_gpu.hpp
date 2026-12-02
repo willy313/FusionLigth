@@ -60,21 +60,58 @@ inline float lightShapeFactor(const ShapeParams& p, float dx, float dy, float di
 	const float soft = p.softness > 0 ? (std::min)(1.0f, (std::max)(0.0f, edge / p.softness)) : 1.0f;
 	return fade * soft;
 }
-// Light images: a mask (blocks or dims light) or a projection (tints it), laid over the light's shape box and turning
-// with it. Always kLightImageSize x kLightImageSize, ARGB (0xAARRGGBB). The image's right side points along the light's
-// direction (rotation 0 = as drawn).
-constexpr int kLightImageSize = 128;
+// Light images: masks (block or dim light) and projections (tint it), laid over the light's shape box and turning with
+// it. Square, kLightImageSizes[quality] pixels, ARGB (0xAARRGGBB), with smaller copies down to 1 x 1 (mipmaps: a big
+// image on a small light is sampled from the copy that fits, so it does not shimmer). The image's right side points along
+// the light's direction (rotation 0 = as drawn).
+constexpr int kLightImageQualities = 5;
+constexpr int kLightImageSizes[kLightImageQualities] = { 32, 64, 128, 256, 512 };
+constexpr int kLightImageSize = 128;                 // the size before qualities existed (quality 2)
+constexpr int kLightImageLayers = 2;                 // masks per light, and projections per light
+inline int lightImageQuality(int size) { for (int q = 0; q < kLightImageQualities; ++q) if (kLightImageSizes[q] == size) return q; return -1; }
 struct LightImage {
-	std::vector<std::uint32_t> px;       // kLightImageSize * kLightImageSize
-	std::uint64_t uid = 0;               // unique per image (the graphics card caches by it)
+	int size = kLightImageSize;
+	std::vector<std::vector<std::uint32_t>> mips;    // level 0: size x size, then each level half the last, down to 1 x 1
+	std::uint64_t uid = 0;                           // unique per image (the graphics card caches by it)
+	const std::vector<std::uint32_t>& px() const { return mips[0]; }
+	std::size_t bytes() const { std::size_t n = 0; for (const auto& m : mips) n += m.size() * 4; return n; }
+	// Makes the smaller copies from level 0 (each pixel the average of the 2 x 2 under it, colour weighted by alpha).
+	void buildMips() {
+		mips.resize(1);
+		for (int s = size; s > 1; s /= 2) {
+			const std::vector<std::uint32_t>& a = mips.back();
+			const int h = s / 2;
+			std::vector<std::uint32_t> b((size_t)h * h);
+			for (int y = 0; y < h; ++y)
+				for (int x = 0; x < h; ++x) {
+					double sa = 0, sr = 0, sg = 0, sb = 0;
+					for (int k = 0; k < 4; ++k) {
+						const std::uint32_t v = a[(size_t)(2 * y + k / 2) * s + 2 * x + k % 2];
+						const double al = (v >> 24) / 255.0;
+						sa += al; sr += al * ((v >> 16) & 0xFF); sg += al * ((v >> 8) & 0xFF); sb += al * (v & 0xFF);
+					}
+					const std::uint32_t A = (std::uint32_t)(sa / 4 * 255 + 0.5);
+					const std::uint32_t R = sa > 0 ? (std::uint32_t)(sr / sa + 0.5) : 0, G = sa > 0 ? (std::uint32_t)(sg / sa + 0.5) : 0, B = sa > 0 ? (std::uint32_t)(sb / sa + 0.5) : 0;
+					b[(size_t)y * h + x] = (A << 24) | (R << 16) | (G << 8) | B;
+				}
+			mips.push_back(std::move(b));
+		}
+	}
 };
-// Bilinear sample at (u, v) in 0..1 (clamped), channels 0..1: r, g, b, a. The shader samples the same way (4 loads).
-inline void sampleLightImage(const LightImage& im, float u, float v, float out[4]) {
-	const int S = kLightImageSize;
-	const float fx = (std::min)((float)S - 1, (std::max)(0.0f, u * S - 0.5f)), fy = (std::min)((float)S - 1, (std::max)(0.0f, v * S - 0.5f));
-	const int x0 = (int)fx, y0 = (int)fy, x1 = (std::min)(S - 1, x0 + 1), y1 = (std::min)(S - 1, y0 + 1);
-	const float ax = fx - x0, ay = fy - y0;
-	const std::uint32_t p00 = im.px[(size_t)y0 * S + x0], p10 = im.px[(size_t)y0 * S + x1], p01 = im.px[(size_t)y1 * S + x0], p11 = im.px[(size_t)y1 * S + x1];
+// One level, bilinear at (u, v), channels 0..1: r, g, b, a. wrap: the image repeats (it scrolls or turns), else the edge
+// pixels stretch outwards. The graphics card's sampler does the same (linear, wrap or clamp).
+inline void sampleLightImageLevel(const LightImage& im, int level, float u, float v, bool wrap, float out[4]) {
+	const int S = (std::max)(1, im.size >> level);
+	const std::vector<std::uint32_t>& P = im.mips[(size_t)level];
+	const float fx = u * S - 0.5f, fy = v * S - 0.5f;
+	const int ix = (int)std::floor(fx), iy = (int)std::floor(fy);
+	const float ax = fx - ix, ay = fy - iy;
+	auto at = [&](int x, int y) {
+		if (wrap) { x %= S; if (x < 0) x += S; y %= S; if (y < 0) y += S; }
+		else { x = (std::min)(S - 1, (std::max)(0, x)); y = (std::min)(S - 1, (std::max)(0, y)); }
+		return P[(size_t)y * S + x];
+	};
+	const std::uint32_t p00 = at(ix, iy), p10 = at(ix + 1, iy), p01 = at(ix, iy + 1), p11 = at(ix + 1, iy + 1);
 	const int shifts[4] = { 16, 8, 0, 24 };
 	for (int c = 0; c < 4; ++c) {
 		const int sh = shifts[c];
@@ -83,27 +120,60 @@ inline void sampleLightImage(const LightImage& im, float u, float v, float out[4
 		out[c] = top + (bot - top) * ay;
 	}
 }
-// The images' effect at offset (dx, dy): returns the brightness factor (mask, and the projection's brightness) and writes
-// the projection's colour (normalised: its brightest channel 1) to rgb. No images: 1 and white.
-inline float lightImageFactor(const ShapeParams& p, const LightImage* mask, const LightImage* proj, float dx, float dy, float rgb[3]) {
+// Trilinear: between the two levels around lod (0 = full size), as the graphics card's SampleLevel.
+inline void sampleLightImage(const LightImage& im, float u, float v, float lod, bool wrap, float out[4]) {
+	const int last = (int)im.mips.size() - 1;
+	lod = (std::min)((float)last, (std::max)(0.0f, lod));
+	const int l0 = (int)std::floor(lod), l1 = (std::min)(last, l0 + 1);
+	const float t = lod - l0;
+	sampleLightImageLevel(im, l0, u, v, wrap, out);
+	if (t > 0 && l1 != l0) {
+		float o2[4]; sampleLightImageLevel(im, l1, u, v, wrap, o2);
+		for (int c = 0; c < 4; ++c) out[c] += (o2[c] - out[c]) * t;
+	}
+}
+// One image layer of a light as drawn now: the image, its scroll (u0, v0: added after turning, in image widths) and turn
+// (cosA, sinA, about the image's middle), the level to sample (lod) and whether it repeats. Layers 0 and 1 are the masks,
+// 2 and 3 the projections.
+struct ImageLayerState { const LightImage* img = nullptr; float u0 = 0, v0 = 0, cosA = 1, sinA = 0, lod = 0; bool wrap = false; };
+constexpr int kLightImageSlots = 2 * kLightImageLayers;
+// The level that fits: image pixels per output pixel (pixel = frame pixels per lightmap pixel) over the light's box.
+inline float lightImageLod(int size, float extentX, float extentY, float pixel) {
+	const float e = (std::max)(1.0f, (std::min)(extentX, extentY));
+	const float k = size * pixel / (2 * e);
+	return k > 1 ? std::log2(k) : 0.0f;
+}
+// The images' effect at offset (dx, dy): returns the brightness factor (masks, and the projections' brightness) and writes
+// the projections' colour (normalised: its brightest channel 1) to rgb. No images: 1 and white. Two layers of a kind
+// multiply (two masks both block; two projections are two coloured filters).
+inline float lightImageFactor(const ShapeParams& p, const ImageLayerState* layers, float dx, float dy, float rgb[3]) {
 	rgb[0] = rgb[1] = rgb[2] = 1;
-	if (!mask && !proj) return 1;
+	bool any = false;
+	for (int k = 0; k < kLightImageSlots; ++k) if (layers[k].img) any = true;
+	if (!any) return 1;
 	const float lx = dx * p.cosR - dy * p.sinR, ly = dx * p.sinR + dy * p.cosR;
 	const bool box = p.shape == SHAPE_ELLIPSE || p.shape == SHAPE_RECTANGLE;
 	const float ex = box ? p.p0 : p.radius, ey = box ? p.p1 : p.radius;
-	const float u = 0.5f + lx / (2 * ex), v = 0.5f + ly / (2 * ey);
-	float k = 1, s[4];
-	if (mask) {                        // transparent and white let light through, black blocks it, grey dims it
-		sampleLightImage(*mask, u, v, s);
-		const float lum = (s[0] + s[1] + s[2]) / 3;
-		k *= 1 - s[3] * (1 - lum);
+	const float cu = lx / (2 * ex), cv = ly / (2 * ey);   // from the image's middle, in image widths
+	float k = 1, s[4], pr = 1, pg = 1, pb = 1;
+	bool proj = false;
+	for (int n = 0; n < kLightImageSlots; ++n) {
+		const ImageLayerState& L = layers[n];
+		if (!L.img) continue;
+		const float u = 0.5f + cu * L.cosA - cv * L.sinA + L.u0, v = 0.5f + cu * L.sinA + cv * L.cosA + L.v0;
+		sampleLightImage(*L.img, u, v, L.lod, L.wrap, s);
+		if (n < kLightImageLayers) {     // a mask: transparent and white let light through, black blocks it, grey dims it
+			const float lum = (s[0] + s[1] + s[2]) / 3;
+			k *= 1 - s[3] * (1 - lum);
+		} else {                         // a projection: the colour tints the light; transparent keeps the light's own colour
+			pr *= 1 + (s[0] - 1) * s[3]; pg *= 1 + (s[1] - 1) * s[3]; pb *= 1 + (s[2] - 1) * s[3];
+			proj = true;
+		}
 	}
-	if (proj) {                        // the colour tints the light; transparent keeps the light's own colour
-		sampleLightImage(*proj, u, v, s);
-		const float r = 1 + (s[0] - 1) * s[3], g = 1 + (s[1] - 1) * s[3], b = 1 + (s[2] - 1) * s[3];
-		const float m = (std::max)(r, (std::max)(g, b));
+	if (proj) {
+		const float m = (std::max)(pr, (std::max)(pg, pb));
 		k *= m;
-		if (m > 0) { rgb[0] = r / m; rgb[1] = g / m; rgb[2] = b / m; }
+		if (m > 0) { rgb[0] = pr / m; rgb[1] = pg / m; rgb[2] = pb / m; }
 	}
 	return k;
 }
@@ -131,8 +201,8 @@ struct GpuLight {
 	const float* hits = nullptr;         // distance to the first blocking cell for each ray (rays values)
 	std::uint64_t hitsVersion = 0;       // changes whenever hits change, so the renderer uploads only changed rows
 	ShapeParams sp;                      // shape, rotation, outline softness (radius and falloff duplicate the fields above)
-	const LightImage* mask = nullptr;    // light images (owned by the engine's lights; valid for the frame)
-	const LightImage* proj = nullptr;
+	// light images as drawn this frame (images owned by the engine's lights; valid for the frame): 0, 1 masks; 2, 3 projections
+	ImageLayerState layers[kLightImageSlots];
 	float shadowSoft = 0;                // soft shadow: light size in whole pixels, 0..255 (0 = hard)
 	float haze = 0;                      // haze veil, 0..1 in steps of 1/255
 	float area = 0;                      // area light (the whole enclosed space, filled on the processor), 0..1 in steps of 1/255
@@ -387,7 +457,7 @@ inline float gpuLightValue(const GpuFrame& f, const GpuLight& L, float wx, float
 		}
 	}
 	float prgb[3];
-	const float img = lightImageFactor(L.sp, L.mask, L.proj, dx, dy, prgb);
+	const float img = lightImageFactor(L.sp, L.layers, dx, dy, prgb);
 	const float v = (std::min)(1.0f, (std::max)(0.0f, L.brightness * shape * vis * img));
 	rgb[0] = ((L.color >> 16) & 0xFF) / 255.0f * prgb[0]; rgb[1] = ((L.color >> 8) & 0xFF) / 255.0f * prgb[1]; rgb[2] = (L.color & 0xFF) / 255.0f * prgb[2];
 	return v;

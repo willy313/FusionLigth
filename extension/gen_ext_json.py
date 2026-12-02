@@ -138,18 +138,20 @@ ACTIONS = [
      [(I, "Light ID"), (F, "Rotation in degrees for ellipses, rectangles and cones (0 = right, 90 = up)")], "Lights"),
  Act("SetLightSoftness", "Set edge fade", "Set edge fade of light %0 to %1",
      [(I, "Light ID"), (F, "Edge fade in pixels: the light's outline fades out over this distance (0 = a hard outline)")], "Lights"),
- Act("SetLightMaskAnimation", "Set light mask", "Set mask of light %0 to animation %2, direction %3 of %1, %4 fps, loop %5, start frame %6",
+ Act("SetLightMaskAnimation", "Set light mask", "Set mask %7 of light %0 to animation %2, direction %3 of %1, %4 fps, loop %5, start frame %6, quality %8",
      [(I, "Light ID"), (O, "Active object whose animation is the mask (dark parts block the light)"), (I, "Animation number (0 = Stopped, 1 = Walking, ...)"), (I, "Direction (0 to 31)"),
-      (F, "Frames per second"), (I, "Loop (1 = yes, 0 = no)"), (I, "Start frame (-1 = random)")], "Lights"),
+      (F, "Frames per second"), (I, "Loop (1 = yes, 0 = no)"), (I, "Start frame (-1 = random)"), (I, "Light mask slot (0 or 1: each light holds up to 2 masks, for several masks on the same light)"), (I, "Image quality (0 = 32 x 32 pixels, 1 = 64, 2 = 128, 3 = 256, 4 = 512; higher is sharper and uses more memory)")], "Lights"),
  Act("SetLightMaskImage", "Use object's image", "Set mask of light %0 to the image of %1, follow %2",
      [(I, "Light ID"), (O, "Active object"), (I, "Follow its animation (1 = follow, 0 = take the current image once)")], "Lights"),
- Act("SetLightProjectionAnimation", "Set light projection", "Set projection of light %0 to animation %2, direction %3 of %1, %4 fps, loop %5, start frame %6",
+ Act("SetLightProjectionAnimation", "Set light projection", "Set projection %7 of light %0 to animation %2, direction %3 of %1, %4 fps, loop %5, start frame %6, quality %8",
      [(I, "Light ID"), (O, "Active object whose animation the light projects (its colours tint the light)"), (I, "Animation number (0 = Stopped, 1 = Walking, ...)"), (I, "Direction (0 to 31)"),
-      (F, "Frames per second"), (I, "Loop (1 = yes, 0 = no)"), (I, "Start frame (-1 = random)")], "Lights"),
+      (F, "Frames per second"), (I, "Loop (1 = yes, 0 = no)"), (I, "Start frame (-1 = random)"), (I, "Light projection slot (0 or 1: each light holds up to 2 projections, for several projections on the same light)"), (I, "Image quality (0 = 32 x 32 pixels, 1 = 64, 2 = 128, 3 = 256, 4 = 512; higher is sharper and uses more memory)")], "Lights"),
  Act("SetLightProjectionImage", "Use object's image", "Set projection of light %0 to the image of %1, follow %2",
      [(I, "Light ID"), (O, "Active object"), (I, "Follow its animation (1 = follow, 0 = take the current image once)")], "Lights"),
- Act("RemoveLightMask", "Remove light mask", "Remove mask of light %0", [(I, "Light ID")], "Lights"),
- Act("RemoveLightProjection", "Remove light projection", "Remove projection of light %0", [(I, "Light ID")], "Lights"),
+ Act("RemoveLightMask", "Remove light mask", "Remove mask %1 of light %0",
+     [(I, "Light ID"), (I, "Light mask slot (0 or 1; -1 = both)")], "Lights"),
+ Act("RemoveLightProjection", "Remove light projection", "Remove projection %1 of light %0",
+     [(I, "Light ID"), (I, "Light projection slot (0 or 1; -1 = both)")], "Lights"),
  Act("SetShadowPrecision", "Set shadow precision", "Set shadow precision to %0",
      [(I, "Shadow precision in pixels: how finely walls are traced (1 = pixel by pixel, 2 = balanced, up to 16; walls are read again)")], "Performance"),
  Act("SetBackdropPlatformShadows", "Set shadows on backdrop platforms", "Set shadows on backdrop platforms: %0",
@@ -178,6 +180,20 @@ ACTIONS = [
       (I, "Hide lights not in fill (1 = everything outside the fill is dark: other lights, spill and bounced light; 0 = shown)")], "Lights"),
  Act("SetLightSpill", "Light spill (DX11)", "Set light spill of light %0 to %1 percent",
      [(I, "Light ID"), (F, "Light spill in percent of the light's brightness (0 = off): fills the open space within the light's radius, round corners too")], "Lights"),
+ Act("SetLightMaskTransform", "Transform light mask", "Move mask %1 of light %0: scroll %2, %3 percent per second, turn %4 degrees per second, from %5, %6 percent, %7 degrees",
+     [(I, "Light ID"), (I, "Light mask slot (0 or 1: each light holds up to 2 masks, for several masks on the same light)"),
+      (F, "X scroll speed in percent of the image per second (negative = the other way)"), (F, "Y scroll speed in percent of the image per second (negative = the other way)"),
+      (F, "Rotation speed in degrees per second (negative = clockwise)"),
+      (F, "Start X position in percent of the image (-1 = where it is now)"), (F, "Start Y position in percent of the image (-1 = where it is now)"),
+      (F, "Start angle in degrees (-1 = where it is now)")], "Lights"),
+ Act("SetLightProjectionTransform", "Transform light projection", "Move projection %1 of light %0: scroll %2, %3 percent per second, turn %4 degrees per second, from %5, %6 percent, %7 degrees",
+     [(I, "Light ID"), (I, "Light projection slot (0 or 1: each light holds up to 2 projections, for several projections on the same light)"),
+      (F, "X scroll speed in percent of the image per second (negative = the other way)"), (F, "Y scroll speed in percent of the image per second (negative = the other way)"),
+      (F, "Rotation speed in degrees per second (negative = clockwise)"),
+      (F, "Start X position in percent of the image (-1 = where it is now)"), (F, "Start Y position in percent of the image (-1 = where it is now)"),
+      (F, "Start angle in degrees (-1 = where it is now)")], "Lights"),
+ Act("SetLightImageMemory", "Set light image memory limit", "Set light image memory limit to %0 MB",
+     [(F, "Memory for light images (masks and projections) in MB. The images used least recently are let go above it (images in use are kept)")], "Performance"),
 ]
 
 # Not in the menu: the retired ones, and "Set light radius" (replaced by Set light shape and size > Circle; still works in
@@ -206,8 +222,8 @@ ACTION_MENU = [
      "SetLightBrightness", "SetLightColor",
      ("Set light fade", ["SetLightFalloff", "SetLightSoftness"]),
      "---", "(Effects)",
-     ("Light mask", ["SetLightMaskAnimation", "RemoveLightMask"]),
-     ("Light projection", ["SetLightProjectionAnimation", "RemoveLightProjection"]),
+     ("Light mask", ["SetLightMaskAnimation", "SetLightMaskTransform", "RemoveLightMask"]),
+     ("Light projection", ["SetLightProjectionAnimation", "SetLightProjectionTransform", "RemoveLightProjection"]),
      ("Light effect", ["(Effects on individual lights)", "SetLightSoftShadow", "SetLightHaze", "SetLightArea", "SetLightSpill"]),
      "---", "(Walls and shadows)",
      "SetLightEdge",
@@ -227,7 +243,7 @@ ACTION_MENU = [
    ("Shadow settings", ["SetShadowShape"]),
  ]),
  ("Ambient light", ["SetAmbient", "SetAmbientColor"]),
- ("Performance", ["SetQuality", "SetMaxRays", "SetShadowPrecision", "SetColoredLights", "SetFrameSkipping", "SetMaxTextureUpdates"]),
+ ("Performance", ["SetQuality", "SetMaxRays", "SetShadowPrecision", "SetColoredLights", "SetFrameSkipping", "SetMaxTextureUpdates", "SetLightImageMemory"]),
  ("Light debug", ["SetRenderOptions", "ShowBlendTest", "DebugShadowMask", "DebugShadowSource", "DebugBackdropMeaning", "DebugGpuPremultiply", "DebugGpuRays", "DebugStandardDrawing", "DebugSceneCheck", "---", "DebugCrashNow", "---", "CreateCrashReport", "CreateLogFile"]),
  "---",
 ]
@@ -242,16 +258,16 @@ CONDITIONS = [
  Cond("ObjectIsLit", "Active object is lit (all lights)", "%o : %0 is lit at least %1 (where: %2)",
       [(O, "Object (the instances that are lit pass; negate the condition for those in the shadows)"),
        (F, "Light level at least, 0 to 100 percent (0 = as dark as the darkness, 100 = fully lit; ambient light and global illumination included)"),
-       (I, "Where to check (0 = hot spot, 1 = center of its box, 2 = the most lit of its box's corners and center)")], False, "Light levels"),
+       (I, "Where to check (0 = hot spot, 1 = center, 2 = most lit area)")], False, "Light levels"),
  Cond("ObjectIsLitBy", "Active object is lit (single light)", "%o : %0 is lit at least %2 by light %1 (where: %3)",
       [(O, "Object (the instances that are lit pass; negate the condition for those in the shadows)"), (I, "Light ID"),
        (F, "Light level at least, 0 to 100 percent, from this light alone (no ambient light, other lights or global illumination)"),
-       (I, "Where to check (0 = hot spot, 1 = center of its box, 2 = the most lit of its box's corners and center)")], False, "Light levels"),
+       (I, "Where to check (0 = hot spot, 1 = center, 2 = most lit area)")], False, "Light levels"),
  Cond("PointIsLit", "Point is lit (all lights)", "%o : Point (%0, %1) is lit at least %2",
-      [(F, "X position in the frame"), (F, "Y position in the frame"),
+      [(F, "X position"), (F, "Y position"),
        (F, "Light level at least, 0 to 100 percent (ambient light and global illumination included; objects that cast shadows count as walls)")], False, "Light levels"),
  Cond("PointIsLitBy", "Point is lit (single light)", "%o : Point (%1, %2) is lit at least %3 by light %0",
-      [(I, "Light ID"), (F, "X position in the frame"), (F, "Y position in the frame"),
+      [(I, "Light ID"), (F, "X position"), (F, "Y position"),
        (F, "Light level at least, 0 to 100 percent, from this light alone (no ambient light, other lights or global illumination)")], False, "Light levels"),
 ]
 
@@ -281,8 +297,8 @@ EXPRESSIONS = [
  Exp("LightRadiusY", "Y radius", "LightRadiusY(", F, [(I, "Light ID")], "Lights"),
  Exp("LightConeWidth", "Cone width", "LightConeWidth(", F, [(I, "Light ID")], "Lights"),
  Exp("LightSoftness", "Edge fade", "LightEdgeFade(", F, [(I, "Light ID")], "Lights"),
- Exp("LightMaskFrame", "Mask frame", "LightMaskFrame(", I, [(I, "Light ID")], "Lights"),
- Exp("LightProjectionFrame", "Projection frame", "LightProjectionFrame(", I, [(I, "Light ID")], "Lights"),
+ Exp("LightMaskFrame", "Mask frame", "LightMaskFrame(", I, [(I, "Light ID"), (I, "Light mask slot (0 or 1); the result is -1 if it holds no mask")], "Lights"),
+ Exp("LightProjectionFrame", "Projection frame", "LightProjectionFrame(", I, [(I, "Light ID"), (I, "Light projection slot (0 or 1); the result is -1 if it holds no projection")], "Lights"),
  Exp("LightFalloff", "Center fade", "LightCenterFade(", F, [(I, "Light ID")], "Lights"),
  Exp("LightEnabled", "Enabled", "LightEnabled(", I, [(I, "Light ID")], "Lights"),
  Exp("LightDepthIntoWalls", "Depth into walls", "LightDepthIntoWalls(", F, [(I, "Light ID")], "Lights"),
@@ -296,14 +312,20 @@ EXPRESSIONS = [
  Exp("LightArea", "Area light", "LightArea(", F, [(I, "Light ID")], "Lights"),
  Exp("LightSpill", "Light spill", "LightSpill(", F, [(I, "Light ID")], "Lights"),
  Exp("LightLevelAt", "Light level at position (all lights)", "LightLevelAt(", F,
-     [(F, "X position in the frame"), (F, "Y position in the frame")], "Light levels"),
+     [(F, "X position"), (F, "Y position")], "Light levels"),
  Exp("LightLevelFromLight", "Light level at position (single light)", "LightLevelFromLight(", F,
-     [(I, "Light ID"), (F, "X position in the frame"), (F, "Y position in the frame")], "Light levels"),
+     [(I, "Light ID"), (F, "X position"), (F, "Y position")], "Light levels"),
  # (per instance: Fixed("Object") in an object's action gives each instance its own value; -1 = no such object)
  Exp("LightLevelAtObject", "Light level at object (all lights)", "LightLevelAtObject(", F,
-     [(I, "Fixed value of the object (Fixed( gives it); the result is -1 if there is no such object)"), (I, "Where to check (0 = hot spot, 1 = center of its box, 2 = the most lit of its box's corners and center)")], "Light levels"),
+     [(I, "Fixed value of the object"), (I, "Where to check (0 = hot spot, 1 = center, 2 = most lit area)")], "Light levels"),
  Exp("LightLevelAtObjectFromLight", "Light level at object (single light)", "LightLevelAtObjectFromLight(", F,
-     [(I, "Light ID"), (I, "Fixed value of the object (Fixed( gives it); the result is -1 if there is no such object)"), (I, "Where to check (0 = hot spot, 1 = center of its box, 2 = the most lit of its box's corners and center)")], "Light levels"),
+     [(I, "Light ID"), (I, "Fixed value of the object"), (I, "Where to check (0 = hot spot, 1 = center, 2 = most lit area)")], "Light levels"),
+ Exp("LightMaskScrollX", "Mask scroll X", "LightMaskScrollX(", F, [(I, "Light ID"), (I, "Light mask slot (0 or 1)")], "Lights"),
+ Exp("LightMaskScrollY", "Mask scroll Y", "LightMaskScrollY(", F, [(I, "Light ID"), (I, "Light mask slot (0 or 1)")], "Lights"),
+ Exp("LightMaskRotation", "Mask rotation", "LightMaskRotation(", F, [(I, "Light ID"), (I, "Light mask slot (0 or 1)")], "Lights"),
+ Exp("LightProjectionScrollX", "Projection scroll X", "LightProjectionScrollX(", F, [(I, "Light ID"), (I, "Light projection slot (0 or 1)")], "Lights"),
+ Exp("LightProjectionScrollY", "Projection scroll Y", "LightProjectionScrollY(", F, [(I, "Light ID"), (I, "Light projection slot (0 or 1)")], "Lights"),
+ Exp("LightProjectionRotation", "Projection rotation", "LightProjectionRotation(", F, [(I, "Light ID"), (I, "Light projection slot (0 or 1)")], "Lights"),
 ]
 
 # The expression menu, laid out like the action menu ("---" separators, "(Heading)" greyed lines, (name, [...]) submenus).
@@ -320,7 +342,8 @@ EXPRESSION_MENU = [
      "LightBrightness", "LightColor",
      ("Light fade", ["LightFalloff", "LightSoftness"]),
      "---", "(Effects)",
-     "LightMaskFrame", "LightProjectionFrame",
+     ("Light mask", ["LightMaskFrame", "LightMaskScrollX", "LightMaskScrollY", "LightMaskRotation"]),
+     ("Light projection", ["LightProjectionFrame", "LightProjectionScrollX", "LightProjectionScrollY", "LightProjectionRotation"]),
      "LightSoftShadow", "LightHaze", "LightArea", "LightSpill",
      "---", "(Walls and shadows)",
      "LightDepthIntoWalls",
@@ -336,7 +359,7 @@ EXPRESSION_MENU = [
 # The extension's version (Extension::Version, set by ci/assemble.py). Raise it whenever PROPERTIES change: Fusion then
 # asks DarkEdif to upgrade objects placed with an older build (new properties get their defaults). Without that, a new
 # property broke placed objects ("property name ... does not exist").
-EXT_VERSION = 2
+EXT_VERSION = 3
 
 # Editor properties: (kind, title, info, default, extra). Kinds: heading (Fusion's "Group" property: the blue section title
 # other extensions show; "Folder" would make collapsible sections, "Text" a plain row) / checkbox / slider or spin (extra = (min, max)) / color / combo (extra = items; default = an
@@ -361,6 +384,9 @@ PROPERTIES = [
  ("heading", "Global light settings", "Light effects on the whole scene", None, None),
  ("checkbox", "Global illumination (DX11)", "Light bounces off walls into the space around them (Direct3D 11 only). On: strength 80, reach 512 pixels, "
   "depth into walls 0; the Set global illumination action changes these while the game runs", False, None),
+ # added in extension version 3
+ ("spin", "Light image memory limit (MB)", "Memory for light images (masks and projections). The images used least recently are "
+  "let go above it and read again when needed; images in use are always kept", 32, (1, 1024)),
 ]
 
 
@@ -639,7 +665,7 @@ def members_inc():
     L += ["std::unique_ptr<LumenState> lx;",
           "void LumenInit(float ambientPercent, int ambientColor,",
           "               bool backdropObstacles, bool exactShapes,",
-          "               float pixelSize, float maxRays, float shadowPrecision, bool coloredLights, float frameSkipping, bool globalIllumination,",
+          "               float pixelSize, float maxRays, float shadowPrecision, bool coloredLights, float frameSkipping, bool globalIllumination, float imageMemoryMB,",
           "               int objW, int objH);",
           "REFLAG LumenHandle();", "REFLAG LumenDisplay();", ""]
     L += ["// Actions"] + [decl("void", a.fn, a.params) for a in ACTIONS]
@@ -663,6 +689,7 @@ def ctor_inc():
           "          edPtr->Props.IsPropChecked(std::string_view(\"Colored lights\")),",
           "          edPtr->Props.GetPropertyNum(std::string_view(\"Light calculation frame skipping\")),",
           "          edPtr->Props.IsPropChecked(std::string_view(\"Global illumination (DX11)\")),",
+          "          edPtr->Props.GetPropertyNum(std::string_view(\"Light image memory limit (MB)\")),",
           "          (int)edPtr->objSize.width, (int)edPtr->objSize.height);"]
     return "\n".join(L) + "\n"
 

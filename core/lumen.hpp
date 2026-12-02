@@ -21,6 +21,27 @@ struct IRect {
 	bool operator==(const IRect& o) const { return l == o.l && t == o.t && r == o.r && b == o.b; }
 };
 
+// A light image layer: the image and how it moves, scrolling in image widths per second and turning in degrees per second
+// (about the image's middle), from where it was (startU, startV, startRot) at t0 on the engine's clock.
+struct LightLayer {
+	std::shared_ptr<const LightImage> img;
+	float speedU = 0, speedV = 0, speedRot = 0, startU = 0, startV = 0, startRot = 0;
+	double t0 = 0;
+	bool moves() const { return img && (speedU != 0 || speedV != 0 || speedRot != 0); }
+	// repeats at its edges once it is moved at all (else the edge pixels stretch outwards, as an image always did)
+	bool wraps() const { return speedU != 0 || speedV != 0 || speedRot != 0 || startU != 0 || startV != 0 || startRot != 0; }
+	void at(double t, float& u, float& v, float& rot) const {   // scroll (0..1 image widths) and turn (0..360 degrees) at t
+		const double dt = t - t0;
+		auto wrap1 = [](double x) { x -= std::floor(x); return (float)x; };
+		u = wrap1(startU + speedU * dt); v = wrap1(startV + speedV * dt);
+		double r = std::fmod(startRot + speedRot * dt, 360.0); if (r < 0) r += 360.0; rot = (float)r;
+	}
+	bool sameAs(const LightLayer& o) const {
+		return img == o.img && speedU == o.speedU && speedV == o.speedV && speedRot == o.speedRot && startU == o.startU &&
+			startV == o.startV && startRot == o.startRot && t0 == o.t0;
+	}
+};
+
 struct Light {
 	int id = 0;
 	float x = 0, y = 0;       // world (frame) pixels
@@ -44,7 +65,10 @@ struct Light {
 	bool areaShadows = true;     // area light: true = the fill plus the light itself (its shape and shadows); false = only
 	                             // the fill, the light itself is not drawn
 	float spill = 0;             // light spill: 0..1 of its brightness, filling the open space within its radius by walking
-	std::shared_ptr<const LightImage> mask, proj;   // light images (see LightImage in lumen_gpu.hpp); null = none
+	// light images (see LightImage in lumen_gpu.hpp), two of each kind, combined by multiplying; no image = none
+	LightLayer masks[kLightImageLayers], projs[kLightImageLayers];
+	bool hasProjection() const { for (const auto& l : projs) if (l.img) return true; return false; }
+	bool imagesMove() const { for (int k = 0; k < kLightImageLayers; ++k) if (masks[k].moves() || projs[k].moves()) return true; return false; }
 	// Optional attachment to a Fusion object (Fixed value, 0 = none).
 	long attachedObj = 0;
 	float offX = 0, offY = 0;
@@ -202,8 +226,15 @@ public:
 	void setAreaUnread(std::function<bool(int px, int py)> unread) { areaUnread_ = std::move(unread); }
 	void areaTileRead(const IRect& r) { if (!regions_.empty()) { ++wallsVersion_; areaDirty_.push_back(r); dirty_ = true; } }
 	void setAreaWallsReady(bool ready) { if (ready != areaWallsReady_) { areaWallsReady_ = ready; if (ready && !regions_.empty()) dirty_ = true; } }
-	bool setMask(int id, std::shared_ptr<const LightImage> image);        // null removes it
-	bool setProjection(int id, std::shared_ptr<const LightImage> image);
+	// light images in slot 0 or 1 (null removes it; slot -1 with null: both)
+	bool setMask(int id, int slot, std::shared_ptr<const LightImage> image);
+	bool setProjection(int id, int slot, std::shared_ptr<const LightImage> image);
+	// how a light image moves: scroll speed (image widths per second), turn speed (degrees per second), and where it is now
+	// (startU / startV in image widths, startRot in degrees; negative = keep where it is). kind: 0 mask, 1 projection.
+	bool setImageMotion(int id, int kind, int slot, float speedU, float speedV, float speedRot, float startU, float startV, float startRot);
+	// a light's image layers as drawn now (see ImageLayerState; pixel = frame pixels per output pixel, for the level)
+	void imageLayers(const Light& L, float pixel, ImageLayerState out[kLightImageSlots]) const;
+	double clock() const { return time_; }
 	bool setLayer(int id, int layer);
 	bool attach(int id, long obj, float offX, float offY, bool deleteWithObject);
 	bool detach(int id);
@@ -295,7 +326,7 @@ private:
 		std::vector<uint8_t> data;
 		float x = 0, y = 0, radius = 0, brightness = 0, falloff = 0, edge = 0;
 		int shape = 0; float sx = 0, sy = 0, rotation = 0, softness = 0;
-		const LightImage* mask = nullptr; const LightImage* proj = nullptr;   // the images the pixels were made with
+		ImageLayerState layers[kLightImageSlots];  // the images the pixels were made with, as they were placed
 		std::vector<std::uint32_t> rgb;          // with a projection: each pixel's colour (0xRRGGBB), like data
 		std::vector<float> hits;                 // ray hit distances (GPU mode reads them)
 		int rays = 0;
@@ -315,10 +346,18 @@ private:
 	static bool sameShape(const Light& a, const Light& b);
 	// images: also compare the light images (the processor bakes them into the pixels; the GPU applies them while shading,
 	// so a new animation frame there needs no new rays)
-	static bool cacheMatches(const Cache& c, const Light& L, bool images) {
+	bool sameImages(const Cache& c, const Light& L) const {   // the images where the pixels have them (a moving one: never)
+		ImageLayerState now[kLightImageSlots]; imageLayers(L, (float)s_.divisor, now);
+		for (int k = 0; k < kLightImageSlots; ++k) {
+			const ImageLayerState &a = c.layers[k], &b = now[k];
+			if (a.img != b.img || (b.img && (a.u0 != b.u0 || a.v0 != b.v0 || a.cosA != b.cosA || a.sinA != b.sinA || a.wrap != b.wrap))) return false;
+		}
+		return true;
+	}
+	bool cacheMatches(const Cache& c, const Light& L, bool images) const {
 		return c.valid && c.x == L.x && c.y == L.y && c.radius == L.radius && c.brightness == L.brightness && c.falloff == L.falloff &&
 			c.edge == L.edge && c.layer == L.layer && c.shape == L.shape && c.sx == L.sx && c.sy == L.sy && c.rotation == L.rotation &&
-			c.softness == L.softness && (!images || (c.mask == L.mask.get() && c.proj == L.proj.get()));
+			c.softness == L.softness && (!images || sameImages(c, L));
 	}
 
 	Settings s_;

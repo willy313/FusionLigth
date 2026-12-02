@@ -37,7 +37,7 @@ need('"AreaSeedPS"' in asm and '"AreaStepPS"' in asm and '"AreaBlurPS"' in asm a
      "area light shaders compiled; smoothing passes as in the reference")
 need("L.spill * 255.0f" in d3d and "<< 24);   // light spill" in d3d and "(L.c.y >> 24) & 0xFF" in hlsl, "light spill strength packed above the haze (bits 24-31 of the solid mask)")
 need("gpuAreaNoShadow(L) * 255.0f" in d3d and "(L.c.z >> 24) & 0xFF" in hlsl, "area light without shadows: its fill strength in bits 24-31 of the shape word on both sides")
-need("PSGetShaderResources(0, 10, psSRV)" in d3d and "PSGetConstantBuffers(0, 5, psCB)" in d3d, "the 10 shader resources and 5 constant buffers used are saved and restored")
+need("PSGetConstantBuffers(0, 5, psCB)" in d3d, "the 5 constant buffers used are saved and restored")
 need("c[3]) + 0.5f) << 24" in d3d and "(a - 1) / 254.0" in hlsl and "(a - 1) / 254.0f" in hpp and "f.arHide ? 4 : 0" in d3d, "area fill alpha: 0 wall, 1 + 254 x hiding cover, the same on both sides")
 need("soft shadow" in hlsl and "(L.c.x >> 24)" in hlsl and "<< 24)" in d3d, "soft shadow size packed above the colour")
 tile = re.search(r"constexpr int kGpuTile = (\d+);", hpp)
@@ -50,12 +50,19 @@ need("static_assert(sizeof(LightCB) == 64" in d3d and "float4 d;" in hlsl, "ligh
 need("std::vector<std::uint16_t> indices;" in hpp and "sd.Format = DXGI_FORMAT_R16_UINT; sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER" in d3d,
      "tile light index buffer: 16-bit on both sides")
 need(maxl and int(maxl.group(1)) <= 65536, "light numbers must fit 16 bits")
-need("Texture2DArray<float4> gImages : register(t4)" in hlsl and "DXGI_FORMAT_R8G8B8A8_UNORM" in d3d and "PSSetShaderResources(0, 10, srvs)" in d3d,
-     "light images: an RGBA texture array at t4")
+need("Buffer<float4> gLayers : register(t4);" in hlsl and all("Texture2DArray<float4> gImg%d : register(t%d);" % (q, 10 + q) in hlsl for q in range(5)) and
+     "SamplerState gWrapSampler : register(s0);" in hlsl and "SamplerState gClampSampler : register(s1);" in hlsl and
+     "PSSetShaderResources(10, kLightImageQualities, v)" in d3d and "PSSetSamplers(0, 2, sm)" in d3d and "DXGI_FORMAT_R8G8B8A8_UNORM" in d3d and
+     "constexpr int kLightImageSizes[kLightImageQualities] = { 32, 64, 128, 256, 512 };" in hpp,
+     "light images: layer records at t4, one RGBA array per quality (32 to 512) at t10 to t14, samplers s0 (repeat) and s1 (clamp)")
+need("rec << 8" in d3d and "(L.c.z >> 8) & 0xFFFF" in hlsl and "base = (rec - 1) * 8" in hlsl and "r[32]" in d3d and "layersData_.size() / 32" in d3d and
+     "(fl >> 4) & 7" in hlsl and "(fl >> 8) & 0xFFFF" in hlsl and "((UINT)slice << 8)" in d3d and "lightImageQuality(l.img->size) << 4" in d3d,
+     "light image records: 8 float4 per light (scroll, turn; flags = there | repeats | quality << 4 | slice << 8, level), index + 1 in bits 8-23 of the shape word")
+need("PSGetShaderResources(0, 15, psSRV)" in d3d and "PSGetSamplers(0, 2, psSmp)" in d3d, "the 15 shader resources and 2 samplers used are saved and restored")
 need("float4 gArQ;" in hlsl and "Texture2D<float4> gRegionFrom : register(t8);" in hlsl and "Texture2D<float2> gRegionTime : register(t9);" in hlsl and "ac.now = f.arNow" in d3d and "& 8" in hlsl and "(fading ? 8 : 0)" in d3d and "DXGI_FORMAT_R32G32_FLOAT" in d3d and "saturate((gArQ.x - tm.x) * tm.y)" in hlsl and "(now - start) * inv" in hpp,
      "area fill fades per cell: from at t8, start and 1 / seconds at t9 (2 floats), the clock in gArQ.x, flag 8 on both sides")
-need("constexpr int kLightImageSize = 128;" in hpp and "const float S = 128;" in hlsl, "light image size must match the shader")
-need("(L.c.z & 0xFF) == 3" in hlsl and "L.c.z & 0xFF;" in hlsl, "the shape is the low byte of c.z (image slots above it)")
+
+need("(L.c.z & 0xFF) == 3" in hlsl and "L.c.z & 0xFF;" in hlsl, "the shape is the low byte of c.z (the image record above it)")
 need("0x8000u" in hpp and "1u << (std::min)(14" in hpp, "layer bits: 15 Lumen layers + backdrops in 16 bits")
 if errs:
     print("gpu interface FAILED:"); [print(" -", e) for e in errs]; sys.exit(1)

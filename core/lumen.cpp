@@ -200,11 +200,16 @@ Engine::Engine(int frameW, int frameH, const Settings& s) : s_(s), grid_(frameW,
 	setThreads(hw > 1 ? (int)std::min(7u, hw - 1) : 0);   // the light calculation is split over the CPU's cores
 }
 
+static bool layersSame(const Light& a, const Light& b) {
+	for (int k = 0; k < kLightImageLayers; ++k) if (!a.masks[k].sameAs(b.masks[k]) || !a.projs[k].sameAs(b.projs[k])) return false;
+	return true;
+}
+
 bool Engine::sameShape(const Light& a, const Light& b) {
 	return a.x == b.x && a.y == b.y && a.radius == b.radius && a.brightness == b.brightness &&
 		a.falloff == b.falloff && a.layer == b.layer && a.enabled == b.enabled && a.color == b.color && a.edge == b.edge &&
 		a.shape == b.shape && a.sx == b.sx && a.sy == b.sy && a.rotation == b.rotation && a.softness == b.softness &&
-		a.mask == b.mask && a.proj == b.proj &&
+		layersSame(a, b) &&
 		// the effects: a change has to be drawn too (it was not: an area light showed only once the light moved)
 		a.shadowSoftness == b.shadowSoftness && a.haze == b.haze && a.area == b.area && a.areaFade == b.areaFade &&
 		a.areaShadows == b.areaShadows && a.areaHide == b.areaHide && a.spill == b.spill;
@@ -254,8 +259,42 @@ bool Engine::setRotation(int id, float degrees) {
 	degrees = std::fmod(degrees, 360.0f); if (degrees < 0) degrees += 360.0f;
 	LUMEN_EDIT(id, n.rotation = degrees)
 }
-bool Engine::setMask(int id, std::shared_ptr<const LightImage> image) { LUMEN_EDIT(id, n.mask = std::move(image)) }
-bool Engine::setProjection(int id, std::shared_ptr<const LightImage> image) { LUMEN_EDIT(id, n.proj = std::move(image)) }
+bool Engine::setMask(int id, int slot, std::shared_ptr<const LightImage> image) {
+	if (slot < 0 && !image) { LUMEN_EDIT(id, for (auto& l : n.masks) l = LightLayer()) }
+	slot = std::max(0, std::min(kLightImageLayers - 1, slot));
+	LUMEN_EDIT(id, n.masks[slot].img = std::move(image); if (!n.masks[slot].img) n.masks[slot] = LightLayer())
+}
+bool Engine::setProjection(int id, int slot, std::shared_ptr<const LightImage> image) {
+	if (slot < 0 && !image) { LUMEN_EDIT(id, for (auto& l : n.projs) l = LightLayer()) }
+	slot = std::max(0, std::min(kLightImageLayers - 1, slot));
+	LUMEN_EDIT(id, n.projs[slot].img = std::move(image); if (!n.projs[slot].img) n.projs[slot] = LightLayer())
+}
+bool Engine::setImageMotion(int id, int kind, int slot, float speedU, float speedV, float speedRot, float startU, float startV, float startRot) {
+	slot = std::max(0, std::min(kLightImageLayers - 1, slot));
+	auto it = lights_.find(id);
+	if (it == lights_.end()) return false;
+	Light n = it->second;
+	LightLayer& l = kind ? n.projs[slot] : n.masks[slot];
+	float u = 0, v = 0, r = 0;
+	l.at(time_, u, v, r);                             // where it is now (kept unless set)
+	l.startU = startU >= 0 ? startU : u; l.startV = startV >= 0 ? startV : v; l.startRot = startRot >= 0 ? startRot : r;
+	l.speedU = speedU; l.speedV = speedV; l.speedRot = speedRot; l.t0 = time_;
+	return setLight(n);
+}
+void Engine::imageLayers(const Light& L, float pixel, ImageLayerState out[kLightImageSlots]) const {
+	const bool box = L.shape == SHAPE_ELLIPSE || L.shape == SHAPE_RECTANGLE;
+	const float ex = box ? L.sx : L.radius, ey = box ? L.sy : L.radius;
+	for (int k = 0; k < kLightImageSlots; ++k) {
+		const LightLayer& l = k < kLightImageLayers ? L.masks[k] : L.projs[k - kLightImageLayers];
+		ImageLayerState& o = out[k];
+		o = ImageLayerState();
+		if (!l.img) continue;
+		float u, v, r; l.at(time_, u, v, r);
+		const float a = r * 3.14159265358979f / 180.0f;
+		o.img = l.img.get(); o.u0 = u; o.v0 = v; o.cosA = std::cos(a); o.sinA = std::sin(a); o.wrap = l.wraps();
+		o.lod = lightImageLod(l.img->size, ex, ey, pixel);
+	}
+}
 void Engine::setGlobalIllumination(float strength, float reach) {
 	const float st = std::max(0.0f, std::min(1.0f, strength)), re = std::max(16.0f, std::min(2048.0f, reach));
 	if (st != giStrength_ || re != giReach_) { giStrength_ = st; giReach_ = re; dirty_ = true; }
@@ -268,6 +307,7 @@ bool Engine::setSpill(int id, float amount) { LUMEN_EDIT(id, n.spill = std::max(
 void Engine::advanceTime(double seconds) {
 	time_ += std::max(0.0, seconds);
 	if (time_ < fadeUntil_ + 0.1) dirty_ = true;      // cells fading: draw again (the card blends; nothing is sent)
+	if (!dirty_) for (const auto& kv : lights_) if (kv.second.enabled && kv.second.imagesMove()) { dirty_ = true; break; }   // moving images
 }
 bool Engine::setArea(int id, float amount) { LUMEN_EDIT(id, n.area = std::max(0.0f, std::min(1.0f, amount))) }
 bool Engine::setHaze(int id, float amount) { LUMEN_EDIT(id, n.haze = std::max(0.0f, std::min(1.0f, amount))) }
@@ -358,7 +398,7 @@ void Engine::gpuFrame(GpuFrame& f) {
 		g.id = id; g.x = c.x; g.y = c.y; g.radius = c.radius; g.brightness = c.brightness; g.falloff = c.falloff; g.edge = c.edge;
 		g.color = L->color; g.solidMask = gpuSolidBits(c.layer, backdropAffects(c.layer));
 		g.sp = makeShapeParams(c.shape, c.radius, c.sx, c.sy, c.rotation, c.softness, c.falloff);
-		g.mask = L->mask.get(); g.proj = L->proj.get();   // applied while shading: a new animation frame needs no new rays
+		imageLayers(*L, f.pixel, g.layers);               // applied while shading: a new animation frame or a scroll needs no new rays
 		// per light effects, at the precision the graphics card gets them (8 bits each)
 		g.shadowSoft = std::round(std::min(255.0f, std::max(0.0f, L->shadowSoftness)));
 		g.haze = std::round(std::min(1.0f, std::max(0.0f, L->haze)) * 255.0f) / 255.0f;
@@ -1073,7 +1113,8 @@ float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) con
 		} else vis = std::min(1.0f, std::max(0.0f, (ray(ang) + tol - dist) / soft));
 		if (vis <= 0) continue;
 		float prgb[3];
-		const float img = lightImageFactor(sp, L.mask.get(), L.proj.get(), dx, dy, prgb);
+		ImageLayerState lay[kLightImageSlots]; imageLayers(L, (float)s_.divisor, lay);
+		const float img = lightImageFactor(sp, lay, dx, dy, prgb);
 		lit += std::min(1.0f, std::max(0.0f, L.brightness * shape * vis * img));
 	}
 	if (gpuMode_) {
@@ -1140,7 +1181,7 @@ void Engine::computeLight(const Light& L, Cache& c, const IRect& region, bool pi
 	const float C = (float)grid_.cell();
 	c.x = L.x; c.y = L.y; c.radius = L.radius; c.brightness = L.brightness; c.falloff = L.falloff; c.edge = L.edge; c.layer = L.layer;
 	c.shape = L.shape; c.sx = L.sx; c.sy = L.sy; c.rotation = L.rotation; c.softness = L.softness;
-	c.mask = L.mask.get(); c.proj = L.proj.get();
+	imageLayers(L, (float)d, c.layers);
 	c.rgb.clear();
 	const ShapeParams sp = makeShapeParams(L.shape, L.radius, L.sx, L.sy, L.rotation, L.softness, L.falloff);
 	// Only the cells of `region` (the light's box clipped to the view plus a margin) are computed, so a huge radius costs
@@ -1189,8 +1230,10 @@ void Engine::computeLight(const Light& L, Cache& c, const IRect& region, bool pi
 		return (la && la[k]) || (lb && lb[k]);
 	};
 	const float scale = N / (2 * kPi);
-	const LightImage* mask = L.mask.get();
-	const LightImage* proj = L.proj.get();
+	const ImageLayerState* lay = c.layers;
+	bool images = false;
+	for (int k = 0; k < kLightImageSlots; ++k) if (lay[k].img) images = true;
+	const bool proj = L.hasProjection();
 	if (proj) c.rgb.assign((size_t)c.w * c.h, L.color);
 	// Rows are independent (each writes only its own row of c.data), so they are split over the worker threads.
 	parallelFor(c.h, 8, [&](int j0, int j1) {
@@ -1227,7 +1270,7 @@ void Engine::computeLight(const Light& L, Cache& c, const IRect& region, bool pi
 				}
 			}
 			float prgb[3];
-			const float img = (mask || proj) ? lightImageFactor(sp, mask, proj, wx, wy, prgb) : 1.0f;
+			const float img = images ? lightImageFactor(sp, lay, wx, wy, prgb) : 1.0f;
 			const float v = L.brightness * shape * vis * img * 255.0f + 0.5f;
 			row[i] = (uint8_t)std::min(255.0f, std::max(0.0f, v));
 			if (proj) c.rgb[(size_t)j * c.w + i] = tintColor(L.color, prgb);
@@ -1340,7 +1383,7 @@ bool Engine::render(const View& v) {
 	if (gpuMode_) {
 		// the shader draws the colour; noted here too, for DebugInfo ("color on")
 		bool tint = false;
-		if (tintEnabled_) for (const Light* L : visible) if ((L->color & 0xFFFFFF) != 0xFFFFFF || L->proj) { tint = true; break; }
+		if (tintEnabled_) for (const Light* L : visible) if ((L->color & 0xFFFFFF) != 0xFFFFFF || L->hasProjection()) { tint = true; break; }
 		colorUsed_ = tint || ambientColor_ != 0;
 		out_.clear(); dirty_ = false; ++stats_.composes; return true;
 	}
@@ -1351,7 +1394,7 @@ bool Engine::render(const View& v) {
 	// strength covers its centre with red at about 50%, fading out with the light.
 	const size_t n = (size_t)gw_ * gh_;
 	bool anyTint = false;
-	if (tintEnabled_) for (const Light* L : visible) if ((L->color & 0xFFFFFF) != 0xFFFFFF || L->proj) { anyTint = true; break; }
+	if (tintEnabled_) for (const Light* L : visible) if ((L->color & 0xFFFFFF) != 0xFFFFFF || L->hasProjection()) { anyTint = true; break; }
 	accum_.assign(n, 0);
 	if (anyTint) tint_.assign(n * 4, 0);                               // per pixel: weight, r, g, b (together, for the cache)
 	for (const Light* L : visible) {

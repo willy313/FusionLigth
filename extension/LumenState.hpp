@@ -127,10 +127,12 @@ struct LumenState {
 		std::uint64_t diskSecond[60] = {}; int diskIdx = 0; std::uint64_t diskAtWindow = 0, diskLastMinute = 0;
 		std::string warnings;
 	} hw;
-	// Light images (mask, projection): each light plays its own copy of an animation, or follows an object's image
+	// Light images (masks, projections): each light slot plays its own copy of an animation, or follows an object's image.
+	// Keyed by (light, kind x 2 + slot), kind 0 = mask, 1 = projection. Frames are taken from imageCache when shown (so
+	// the cache can let go of frames not shown).
 	struct ImagePlayer {
 		std::vector<int> imageIds;                                    // the animation's frames (image numbers)
-		std::vector<std::shared_ptr<const lumen::LightImage>> frames;
+		int quality = 2;                                              // 0..4 (lumen::kLightImageSizes)
 		double fps = 0; bool loop = true; int startFrame = 0;
 		std::chrono::steady_clock::time_point start{};
 		bool follow = false; long objFixed = 0; int lastImg = 0;       // "Use object's image": follow it (or a snapshot)
@@ -160,7 +162,12 @@ struct LumenState {
 	double extRecheckMs = 0.25, lastExtMs = 0;
 	int precisionRequested = 2;              // Shadow precision (px) asked for
 	std::string precisionNote = "shadow precision 2 px";         // (light id, 0 = mask / 1 = projection)
-	std::map<int, std::shared_ptr<const lumen::LightImage>> imageCache;   // by image number
+	// light images read from Fusion's image bank, by (image number, quality); the least recently used that no light holds
+	// are let go when imageCacheBytes is over imageCacheLimit
+	struct CachedImage { std::shared_ptr<const lumen::LightImage> im; std::uint64_t used = 0; std::size_t bytes = 0; };
+	std::map<std::pair<int, int>, CachedImage> imageCache;
+	std::size_t imageCacheBytes = 0, imageCacheLimit = (std::size_t)32 << 20;
+	std::uint64_t imageTick = 0; long imagesLetGo = 0;
 	std::uint64_t imageUid = 0;
 	std::string imageNote = "none";
 	double gpuFusionMs = 0, gpuOwnMs = 0;   // GPU method: the pass split into Fusion's BeginRendering/EndRendering and Lumen's part

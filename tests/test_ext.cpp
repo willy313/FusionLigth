@@ -23,7 +23,7 @@ int g_maskLayout = 2; bool g_maskInverted = false;
 static const std::map<std::string, std::wstring> kDefaultProps = {
 	{ "Ambient brightness (%)", L"0" }, { "Ambient color", L"0" }, { "Backdrops cast shadows", L"1" },
 	{ "Use exact object shapes for shadows", L"1" }, { "Lightmap pixel size", L"2" },
-	{ "Colored lights", L"1" }, { "Light calculation frame skipping", L"0" }, { "Global illumination (DX11)", L"0" },
+	{ "Colored lights", L"1" }, { "Light calculation frame skipping", L"0" }, { "Global illumination (DX11)", L"0" }, { "Light image memory limit (MB)", L"32" },
 	{ "Shadow rays per light", L"1024" }, { "Shadow precision (px)", L"2" } };
 std::map<std::string, std::wstring> g_props = kDefaultProps;
 int g_unknownProps = 0;
@@ -777,45 +777,88 @@ int main() {
 		holder.anims[{ 0, 0 }] = { 501, 502, 503 };
 		x.Runtime.objects[holder.fixed] = &holder;
 		x.CreateLight(1, 200, 150, 100, 100, 0); x.CreateLight(2, 400, 150, 100, 100, 0);
-		CHECK(x.LightMaskFrame(1) == -1 && x.LightProjectionFrame(1) == -1);
-		x.SetLightProjectionAnimation(1, &holder, 0, 0, 10, 1, 0);
-		CHECK(x.LightProjectionFrame(1) == 0 && x.lx->engine.find(1)->proj != nullptr);
+		CHECK(x.LightMaskFrame(1, 0) == -1 && x.LightProjectionFrame(1, 0) == -1);
+		x.SetLightProjectionAnimation(1, &holder, 0, 0, 10, 1, 0, 0, 2);
+		CHECK(x.LightProjectionFrame(1, 0) == 0 && x.lx->engine.find(1)->projs[0].img != nullptr);
 		{
-			const auto& im = *x.lx->engine.find(1)->proj;
-			CHECK(im.px.size() == (size_t)lumen::kLightImageSize * lumen::kLightImageSize && im.px[0] == 0xFFFF0000u && im.uid > 0);   // red, opaque
+			const auto& im = *x.lx->engine.find(1)->projs[0].img;
+			CHECK(im.size == 32 && im.px().size() == 32u * 32 && im.px()[0] == 0xFFFF0000u && im.uid > 0 && im.mips.size() == 6);   // red, opaque (a 4 x 4 picture: the smallest size)
 		}
-		auto& P = x.lx->imagePlayers[{ 1, 1 }];
+		auto& P = x.lx->imagePlayers[{ 1, 2 }];
 		P.start -= std::chrono::milliseconds(250); x.LumenHandle();                   // 10 frames per second: 0.25 s -> frame 2
-		CHECK(x.LightProjectionFrame(1) == 2);
+		CHECK(x.LightProjectionFrame(1, 0) == 2);
 		{
-			const auto& im = *x.lx->engine.find(1)->proj;
-			CHECK((im.px[0] >> 24) == 0);                                              // image 503: transparent (its transparent colour)
+			const auto& im = *x.lx->engine.find(1)->projs[0].img;
+			CHECK((im.px()[0] >> 24) == 0);                                              // image 503: transparent (its transparent colour)
 		}
 		P.start -= std::chrono::milliseconds(200); x.LumenHandle();                   // 0.45 s -> frame 4 -> loops to 1
-		CHECK(x.LightProjectionFrame(1) == 1);
+		CHECK(x.LightProjectionFrame(1, 0) == 1);
 		{
-			const auto& im = *x.lx->engine.find(1)->proj;
-			const int S = lumen::kLightImageSize;
-			CHECK(im.px[0] == 0xFF0000FFu && (im.px[(size_t)(S / 2)] >> 24) == 0);    // blue at the side, transparent in the middle
+			const auto& im = *x.lx->engine.find(1)->projs[0].img;
+			const int S = im.size;
+			CHECK(im.px()[0] == 0xFF0000FFu && (im.px()[(size_t)(S / 2)] >> 24) == 0);    // blue at the side, transparent in the middle
 		}
-		x.SetLightMaskAnimation(2, &holder, 0, 0, 0, 1, -1);                          // random start, standing still
-		CHECK(x.LightMaskFrame(2) >= 0 && x.LightMaskFrame(2) < 3 && x.lx->engine.find(2)->mask != nullptr);
+		x.SetLightMaskAnimation(2, &holder, 0, 0, 0, 1, -1, 0, 2);                          // random start, standing still
+		CHECK(x.LightMaskFrame(2, 0) >= 0 && x.LightMaskFrame(2, 0) < 3 && x.lx->engine.find(2)->masks[0].img != nullptr);
 		CHECK(x.lx->imageCache.size() == 3);                                          // each frame read once, shared
-		x.SetLightMaskAnimation(2, &holder, 7, 0, 5, 1, 0);                           // no animation 7: follows the object's image
-		CHECK(std::wcsstr(x.LastError(), L"following the object's image") != nullptr && x.lx->engine.find(2)->mask == x.lx->imageCache[501]);
+		x.SetLightMaskAnimation(2, &holder, 7, 0, 5, 1, 0, 0, 2);                           // no animation 7: follows the object's image
+		CHECK(std::wcsstr(x.LastError(), L"following the object's image") != nullptr && x.lx->engine.find(2)->masks[0].img == x.lx->imageCache[std::make_pair(501, 2)].im);
 		holder.roc.image = 502; x.LumenHandle();
-		CHECK(x.lx->engine.find(2)->mask == x.lx->imageCache[502] && x.LightMaskFrame(2) == 0);
+		CHECK(x.lx->engine.find(2)->masks[0].img == x.lx->imageCache[std::make_pair(502, 2)].im && x.LightMaskFrame(2, 0) == 0);
 		x.SetLightMaskImage(2, &holder, 0);                                           // a snapshot: no longer follows
 		holder.roc.image = 501; x.LumenHandle();
-		CHECK(x.lx->engine.find(2)->mask == x.lx->imageCache[502]);
+		CHECK(x.lx->engine.find(2)->masks[0].img == x.lx->imageCache[std::make_pair(502, 2)].im);
 		x.SetLightMaskImage(2, &holder, 1); x.LumenHandle();                          // follows again
-		CHECK(x.lx->engine.find(2)->mask == x.lx->imageCache[501]);
-		x.RemoveLightMask(2); x.RemoveLightProjection(1); x.LumenHandle();
-		CHECK(x.LightMaskFrame(2) == -1 && x.LightProjectionFrame(1) == -1 && x.lx->imagePlayers.empty());
+		CHECK(x.lx->engine.find(2)->masks[0].img == x.lx->imageCache[std::make_pair(501, 2)].im);
+		x.RemoveLightMask(2, -1); x.RemoveLightProjection(1, -1); x.LumenHandle();
+		CHECK(x.LightMaskFrame(2, 0) == -1 && x.LightProjectionFrame(1, 0) == -1 && x.lx->imagePlayers.empty());
 		x.SetLightProjectionImage(99, &holder, 1); CHECK(std::wcsstr(x.LastError(), L"no such light") != nullptr);
-		x.SetLightMaskAnimation(1, &holder, 0, 0, 10, 1, 0); x.DeleteLight(1); x.LumenHandle();
+		x.SetLightMaskAnimation(1, &holder, 0, 0, 10, 1, 0, 0, 2); x.DeleteLight(1); x.LumenHandle();
 		CHECK(x.lx->imagePlayers.empty());                                            // players of deleted lights go
 		CHECK(std::wcsstr(x.DebugInfo(), L"light images: ") != nullptr);
+		// quality: the size asked for, or the smallest that holds the picture (a small one is not blown up)
+		{
+			std::vector<std::string> rows(300, std::string(300, 'X'));
+			g_bank[510] = MockBankImage{ rows, false, 0, 0xFF00FF, RGB(255, 255, 255) };
+			RunObject big = makeObj(0x20005, 50, 50, 300, 300, 0, 0); big.hasRoc = true; big.roc.image = 510; big.ho.hoType = 2;
+			big.anims[{ 0, 0 }] = { 510 };
+			x.Runtime.objects[big.fixed] = &big;
+			x.CreateLight(3, 300, 300, 100, 100, 0);
+			x.SetLightMaskAnimation(3, &big, 0, 0, 0, 1, 0, 0, 4); CHECK(x.lx->engine.find(3)->masks[0].img->size == 512);
+			x.SetLightMaskAnimation(3, &big, 0, 0, 0, 1, 0, 0, 3); CHECK(x.lx->engine.find(3)->masks[0].img->size == 256);
+			x.SetLightMaskAnimation(3, &big, 0, 0, 0, 1, 0, 0, 0); CHECK(x.lx->engine.find(3)->masks[0].img->size == 32);
+			x.SetLightMaskAnimation(3, &big, 0, 0, 0, 1, 0, 0, 9); CHECK(x.lx->engine.find(3)->masks[0].img->size == 512);   // (clamped)
+			x.SetLightMaskAnimation(3, &holder, 0, 0, 0, 1, 0, 0, 4); CHECK(x.lx->engine.find(3)->masks[0].img->size == 32);   // 4 x 4: smallest
+			// slot 1, and removing one slot or both
+			x.SetLightMaskAnimation(3, &big, 0, 0, 0, 1, 0, 1, 2);
+			CHECK(x.LightMaskFrame(3, 1) == 0 && x.LightMaskFrame(3, 0) == 0 && x.lx->engine.find(3)->masks[1].img != nullptr);
+			x.SetLightMaskAnimation(3, &big, 0, 0, 0, 1, 0, 2, 2); CHECK(std::wcsstr(x.LastError(), L"slot is 0 or 1") != nullptr);
+			x.RemoveLightMask(3, 1); CHECK(x.LightMaskFrame(3, 1) == -1 && x.LightMaskFrame(3, 0) == 0);
+			x.SetLightProjectionAnimation(3, &big, 0, 0, 0, 1, 0, 1, 1); CHECK(x.LightProjectionFrame(3, 1) == 0 && x.LightProjectionFrame(3, 0) == -1);
+			// moving: start position and speeds (percent of the image, degrees), read back
+			x.SetLightMaskTransform(3, 0, 50, 0, 90, 25, 10, 30);
+			CHECK(std::fabs(x.LightMaskScrollX(3, 0) - 25) < 0.01f && std::fabs(x.LightMaskScrollY(3, 0) - 10) < 0.01f && std::fabs(x.LightMaskRotation(3, 0) - 30) < 0.01f);
+			x.lx->engine.advanceTime(0.5);
+			CHECK(std::fabs(x.LightMaskScrollX(3, 0) - 50) < 0.01f && std::fabs(x.LightMaskRotation(3, 0) - 75) < 0.01f);
+			x.SetLightMaskTransform(3, 0, 0, 0, 0, -1, -1, -1);       // stop where it is
+			CHECK(std::fabs(x.LightMaskScrollX(3, 0) - 50) < 0.01f);
+			x.SetLightProjectionTransform(3, 1, -20, 0, 0, 10, 0, 0); x.lx->engine.advanceTime(1);
+			CHECK(std::fabs(x.LightProjectionScrollX(3, 1) - 90) < 0.01f);   // (wraps round: 10 - 20 = -10 = 90)
+			CHECK(x.LightMaskScrollX(3, 1) == 0 && x.LightMaskScrollX(99, 0) == 0);   // (empty slot, no light: 0)
+			x.SetLightMaskTransform(3, 5, 0, 0, 0, 0, 0, 0); CHECK(std::wcsstr(x.LastError(), L"slot is 0 or 1") != nullptr);
+			x.SetLightMaskTransform(99, 0, 0, 0, 0, 0, 0, 0); CHECK(std::wcsstr(x.LastError(), L"no such light") != nullptr);
+			// the memory limit: the least recently used images no light holds are let go; images in use are kept
+			const std::size_t inUse = x.lx->engine.find(3)->masks[0].img->bytes();
+			x.SetLightImageMemory(1);
+			CHECK(x.lx->engine.find(3)->masks[0].img != nullptr && x.lx->imageCacheBytes >= inUse);
+			CHECK(x.lx->imagesLetGo > 0);
+			x.RemoveLightMask(3, -1); x.RemoveLightProjection(3, -1); x.LumenHandle();
+			x.SetLightImageMemory(1);                                  // nothing in use now: down to the limit
+			CHECK(x.lx->imageCacheBytes <= ((std::size_t)1 << 20));
+			x.SetLightMaskAnimation(3, &big, 0, 0, 0, 1, 0, 0, 2); CHECK(x.LightMaskFrame(3, 0) == 0);   // read again when needed
+			CHECK(std::wcsstr(x.DebugInfo(), L"of 1 MB") != nullptr);
+			x.Runtime.objects.erase(big.fixed);
+		}
 	}
 	// ---- another extension's object casts shadows through its collision mask (like a Tiled map), patched as it changes
 	{
@@ -1151,6 +1194,9 @@ int main() {
 		  CHECK(std::fabs(xg.GlobalIllumination() - 30) < 0.01f && xg.GlobalIlluminationReach() == 200 && xg.GlobalIlluminationDepth() == -1); }
 		g_props = kDefaultProps;
 		{ Frame fg; RunHeader rg; rg.rhFrame = &fg; EDITDATA eg; RunObject og; Extension xg(&rg, &og, &eg); CHECK(xg.GlobalIllumination() == 0); }
+		g_props["Light image memory limit (MB)"] = L"8";
+		{ Frame fg; RunHeader rg; rg.rhFrame = &fg; EDITDATA eg; RunObject og; Extension xg(&rg, &og, &eg); CHECK(xg.lx->imageCacheLimit == ((std::size_t)8 << 20)); }
+		g_props = kDefaultProps;
 		CHECK(g_unknownProps == 0);
 	}
 	{   // breadcrumb log written for diagnosing hard crashes
