@@ -1070,6 +1070,7 @@ static void updateExtCasters(Extension& e, LumenState& S) {
 	// With global illumination on, bounced light travels its reach beyond the light: walls there matter too.
 	const float gr = S.engine.giStrength() > 0 ? S.engine.giReach() : 0.0f;
 	std::vector<lumen::IRect> reach;
+	S.scanner.clearUrgent();
 	S.engine.forEachEnabledLight([&](const lumen::Light& L) {
 		const float R = L.radius + gr;
 		reach.push_back(lumen::IRect{ (int)std::floor(L.x - R), (int)std::floor(L.y - R), (int)std::ceil(L.x + R), (int)std::ceil(L.y + R) });
@@ -1421,7 +1422,8 @@ static void scanBackdrops(Extension& e, LumenState& S, const lumen::View& v) {
 		const int l = (int)std::floor((L.x - R) / tile) * tile, t = (int)std::floor((L.y - R) / tile) * tile;
 		const int r = (int)std::ceil((L.x + R) / tile) * tile, b = (int)std::ceil((L.y + R) / tile) * tile;
 		const lumen::IRect box{ (std::max)(base.l, l), (std::max)(base.t, t), (std::min)(base.r, r), (std::min)(base.b, b) };
-		if (!box.empty()) { S.scanner.request(box); reach.push_back(box); }
+		// (a light not drawn yet waits for these walls: read them first, see below)
+		if (!box.empty()) { S.scanner.request(box, !S.engine.lightShown(L.id)); reach.push_back(box); }
 	});
 	{   // area lights fill the whole enclosed space round the window: its walls are read wherever Fusion has them
 		bool anyArea = false;
@@ -1461,13 +1463,21 @@ static void scanBackdrops(Extension& e, LumenState& S, const lumen::View& v) {
 	if (logged < 2) { ++logged; crumb("backdrops: scanning, " + std::to_string(S.scanner.tilesQueued()) + " tiles queued, total mask " + (total ? "1" : "0")); }
 	const bool trueIsObstacle = S.bdTrueMeans > 0;
 	const bool platforms = S.backdropPlatforms;
-	S.scanner.step(S.engine, [&](int x, int y, int w, int h) {
+	const lumen::BackdropScanner::HitTest hit = [&](int x, int y, int w, int h) {
 		auto obstacle = [&](int plane) {
 			for (int l : layers) if ((test(ho, x, y, w, h, l, plane) != FALSE) == trueIsObstacle) return true;
 			return false;
 		};
 		return obstacle(0) || (platforms && obstacle(1));
-	}, S.backdropBudget);
+	};
+	// The walls of new lights (they wait for them) are read now, within a time limit, not a little per frame: with a
+	// big light at a low frame rate that took up to a second. The rest goes on at the usual pace.
+	if (S.scanner.hasUrgent()) {
+		const auto tu = std::chrono::steady_clock::now();
+		while (S.scanner.hasUrgent() && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tu).count() < 8.0)
+			S.scanner.step(S.engine, hit, 5000);
+	}
+	S.scanner.step(S.engine, hit, S.backdropBudget);
 	S.backdropStatus = S.scanner.idle() ? "ok" : "scanning";
 	if (logged < 3 && S.scanner.idle()) { ++logged; crumb("backdrops: done, cells " + std::to_string(S.scanner.cellsFound()) + ", tests " + std::to_string(S.scanner.tests())); }
 #else

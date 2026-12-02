@@ -197,6 +197,7 @@ public:
 	// a little per frame: drawn earlier it would shine through walls not read yet). Null: always.
 	void setWallsReady(std::function<bool(const IRect&)> ready) { wallsReady_ = std::move(ready); }
 	int lightsWaiting() const { return lightsWaiting_; }
+	bool lightShown(int id) const { return shownIds_.count(id) != 0; }
 	static constexpr int kMaxWallWait = 60;
 	void setAreaUnread(std::function<bool(int px, int py)> unread) { areaUnread_ = std::move(unread); }
 	void areaTileRead(const IRect& r) { if (!regions_.empty()) { ++wallsVersion_; areaDirty_.push_back(r); dirty_ = true; } }
@@ -414,7 +415,10 @@ class BackdropScanner {
 public:
 	using HitTest = std::function<bool(int x, int y, int w, int h)>;   // frame pixels; true = an obstacle in the rectangle
 	void reset(int frameW, int frameH, int cell);    // forgets everything; tiles are 16 x 16 grid cells
-	void request(const IRect& region);
+	// urgent: read these tiles first (a new light waits for the walls in its reach), also when already queued
+	void request(const IRect& region, bool urgent = false);
+	void clearUrgent() { urgent_.clear(); }        // (requested again each frame for the lights still waiting)
+	bool hasUrgent() const { for (int t : urgent_) if (state_[(size_t)t] != 2) return true; return false; }
 	long step(Engine& e, const HitTest& test, long budget);   // returns the number of hit tests used
 	// Reads tiles already scanned again, in turn, and patches the ones whose backdrops changed (backdrops added or removed
 	// while the frame runs: Fusion does not tell extensions). Only tiles completely inside one of `regions` (frame pixels)
@@ -456,6 +460,7 @@ private:
 	int fw_ = 0, fh_ = 0, cell_ = 4, tile_ = 64, tw_ = 0, th_ = 0;
 	std::vector<uint8_t> state_;                     // per tile: 0 not scanned, 1 queued, 2 done
 	std::deque<int> queue_;
+	std::deque<int> urgent_;                         // tiles to read before the queue (may also be in it)
 	long tests_ = 0, cells_ = 0;
 	int done_ = 0;
 	int cursor_ = 0;                                 // recheck: the next tile to look at

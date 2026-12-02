@@ -1144,6 +1144,20 @@ static void test_area_light() {
 		CHECK(f.arX == gf.arX && f.arW == gf.arW && f.arRegion && gf.arRegion && *f.arRegion == *gf.arRegion);
 		CHECK(sizes == 1);
 	}
+	{   // urgent tiles (the walls of a light that waits for them) are read before the rest of the queue
+		Engine e(4000, 400, S(2));
+		BackdropScanner sc; sc.reset(4000, 400, 8);
+		long tests = 0;
+		auto hit = [&](int, int, int, int) { ++tests; return false; };
+		sc.request(IRect{ 0, 0, 3000, 400 });                       // a lot queued first
+		sc.request(IRect{ 3200, 0, 3456, 256 }, true);              // then the new light's reach, urgent
+		CHECK(sc.hasUrgent() && !sc.readIn(IRect{ 3200, 0, 3456, 256 }, IRect{ 0, 0, 4000, 400 }));
+		sc.step(e, hit, 4);                                          // a few tests: the urgent tiles only
+		CHECK(!sc.hasUrgent() && sc.readIn(IRect{ 3200, 0, 3456, 256 }, IRect{ 0, 0, 4000, 400 }) && !sc.readIn(IRect{ 0, 0, 128, 128 }, IRect{ 0, 0, 4000, 400 }));
+		sc.request(IRect{ 0, 0, 3000, 400 }, true); sc.clearUrgent(); CHECK(!sc.hasUrgent());
+		while (!sc.idle()) sc.step(e, hit, 1000);
+		CHECK(sc.readIn(IRect{ 0, 0, 2944, 400 }, IRect{ 0, 0, 4000, 400 }));   // (whole tiles inside the request)
+	}
 	{   // a new light waits until the walls in its reach are read (it never shines through walls not read yet)
 		Engine e(400, 400, S(2));
 		bool ready = false; int asked = 0;

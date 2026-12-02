@@ -1300,7 +1300,8 @@ bool Engine::render(const View& v) {
 		const int gx0 = (int)std::floor((L.x - L.radius) / d), gx1 = (int)std::floor((L.x + L.radius) / d);
 		const int gy0 = (int)std::floor((L.y - L.radius) / d), gy1 = (int)std::floor((L.y + L.radius) / d);
 		if (gx1 < ox_ || gx0 >= ox_ + gw_ || gy1 < oy_ || gy0 >= oy_ + gh_) continue;
-		if (wallsReady_ && !shownIds_.count(L.id)) {      // a new light: not before the walls in its reach are read
+		if (!wallsReady_) shownIds_.insert(L.id);
+		else if (!shownIds_.count(L.id)) {                // a new light: not before the walls in its reach are read
 			const float R = L.radius + L.edge;
 			if (!wallsReady_(IRect{ (int)std::floor(L.x - R), (int)std::floor(L.y - R), (int)std::ceil(L.x + R), (int)std::ceil(L.y + R) }) &&
 			    ++waitedFor_[L.id] <= kMaxWallWait) { ++lightsWaiting_; dirty_ = true; continue; }   // (never longer than that)
@@ -1427,12 +1428,12 @@ void BackdropScanner::reset(int frameW, int frameH, int cell) {
 	cell_ = std::max(1, cell); tile_ = cell_ * 16;
 	tw_ = ceilDiv(fw_, tile_); th_ = ceilDiv(fh_, tile_);
 	state_.assign((size_t)tw_ * th_, 0);
-	queue_.clear();
+	queue_.clear(); urgent_.clear();
 	tests_ = cells_ = 0; done_ = 0;
 	cursor_ = 0; sweepTiles_ = -1; sweepCount_ = 0; quota_ = 0; sweepStarted_ = false;
 }
 
-void BackdropScanner::request(const IRect& region) {
+void BackdropScanner::request(const IRect& region, bool urgent) {
 	const IRect r{ std::max(0, region.l), std::max(0, region.t), std::min(fw_, region.r), std::min(fh_, region.b) };
 	if (r.empty() || state_.empty()) return;
 	const int tx0 = floorDiv(r.l, tile_), tx1 = std::min(tw_, ceilDiv(r.r, tile_));
@@ -1440,11 +1441,11 @@ void BackdropScanner::request(const IRect& region) {
 	for (int ty = ty0; ty < ty1; ++ty)
 		for (int tx = tx0; tx < tx1; ++tx) {
 			uint8_t& st = state_[(size_t)ty * tw_ + tx];
-			if (st) continue;
+			if (st == 2 || (st == 1 && !urgent)) continue;
 			const int l = tx * tile_, t = ty * tile_, rr = std::min(fw_, l + tile_), b = std::min(fh_, t + tile_);
 			if (l < r.l || t < r.t || rr > r.r || b > r.b) continue;   // only tiles completely inside the region
-			st = 1;
-			queue_.push_back(ty * tw_ + tx);
+			if (urgent) urgent_.push_back(ty * tw_ + tx);
+			if (st == 0) { st = 1; queue_.push_back(ty * tw_ + tx); }
 		}
 }
 
@@ -1478,8 +1479,10 @@ long BackdropScanner::step(Engine& e, const HitTest& test, long budget) {
 	long used = 0;
 	std::vector<std::pair<int, int>> cells;
 	const int cpt = tile_ / cell_;
-	while (!queue_.empty() && used < budget) {
-		const int t = queue_.front(); queue_.pop_front();
+	while ((!queue_.empty() || !urgent_.empty()) && used < budget) {
+		std::deque<int>& from = !urgent_.empty() ? urgent_ : queue_;   // urgent tiles first
+		const int t = from.front(); from.pop_front();
+		if (state_[(size_t)t] == 2) continue;          // (read already: an urgent tile is also in the queue)
 		const int tx = t % tw_, ty = t / tw_;
 		cells.clear();
 		scan(tx * cpt, ty * cpt, (tx + 1) * cpt, (ty + 1) * cpt, test, cells, used);
