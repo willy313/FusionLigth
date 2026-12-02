@@ -873,17 +873,8 @@ static void test_area_light() {
 		CHECK(gpuRegionValue(f, 300, 200, c) == 0);              // room B: closed off
 		e.removeObstacle(0, { 200, 180, 216, 220 }); e.render(V);   // the door opens
 		GpuFrame f2; e.gpuFrame(f2);
-		CHECK(gpuRegionValue(f2, 300, 200, c) < 0.05f);         // fading in: not yet
-		e.advanceTime(0.25); e.render(V);
-		GpuFrame f3; e.gpuFrame(f3);
-		const float half = gpuRegionValue(f3, 300, 200, c);
-		CHECK(half > 0.15f && half < 0.35f);                      // half way
-		CHECK(f3.arRegionVersion == f2.arRegionVersion && f3.arRegion == f2.arRegion);   // fading: the fill is not made or sent again
-		CHECK(f2.arFading && f3.arFading && f3.arRegionFrom == f2.arRegionFrom && f3.arNow > f2.arNow);   // only the clock moves
-		e.advanceTime(0.3); e.render(V);
-		GpuFrame f4; e.gpuFrame(f4);
-		CHECK(gpuRegionValue(f4, 300, 200, c) > 0.45f && gpuRegionValue(f4, 180, 380, c) > 0.45f);   // both rooms lit
-		CHECK(!f4.arFading);                                     // the fade is over
+		CHECK(gpuRegionValue(f2, 300, 200, c) > 0.45f && gpuRegionValue(f2, 180, 380, c) > 0.45f);   // part of the area at once
+		CHECK(!f2.arFading);                                     // (only entering another area fades)
 		// a fade time of 0: at once; and a small change (a caster moving in the room) never fades
 		e.setAreaFill(1, 0, false); e.addObstacle(0, { 200, 180, 216, 220 }); e.render(V);
 		GpuFrame f5; e.gpuFrame(f5);
@@ -1024,10 +1015,43 @@ static void test_area_light() {
 		at(100);                                                    // back into A before it finished
 		const float a1 = show(100, 350), b1 = show(300, 350);
 		CHECK(std::fabs(a1 - a0) < 0.02f && std::fabs(b1 - b0) < 0.02f);   // the same as a moment ago
-		e.advanceTime(0.5);
+		GpuFrame g1; e.render(V); e.gpuFrame(g1); e.advanceTime(0.5);
+		GpuFrame g2; e.render(V); e.gpuFrame(g2);
+		CHECK(g1.arFading && g2.arFading && g2.arRegionVersion == g1.arRegionVersion && g2.arRegionFrom == g1.arRegionFrom && g2.arNow > g1.arNow);   // fading: only the clock moves
 		const float a2 = show(100, 350), b2 = show(300, 350);
 		CHECK(a2 > a1 + 0.05f && b2 < b1 - 0.02f);                // and on from there: A comes back, B goes
 		e.advanceTime(1); CHECK(show(100, 350) > 0.45f && show(300, 350) == 0);
+	}
+	{   // back and forth before the fades finish, then scrolling fast: space scrolled in fades at its area's rate
+		const int FW = 6000, FH = 800;
+		Engine e(FW, FH, S(2));
+		e.addObstacle(0, { 0, 0, FW, 40 }); e.addObstacle(0, { 0, FH - 40, FW, FH });
+		e.addObstacle(0, { 600, 0, 616, FH });                    // room A (0..600) | room B (616..6000, long)
+		e.setGpuMode(true);
+		View v{ 200, 0, 800, 400 };
+		auto at = [&](float x) { Light L = mk(1, x, 200, 40); L.edge = 0; e.setLight(L); e.setArea(1, 0.5f); e.setAreaFill(1, 5.0f, true); };
+		auto frame = [&](GpuFrame& f) { e.render(v); e.gpuFrame(f); };
+		GpuFrame f;
+		at(400); frame(f); e.advanceTime(6); frame(f);
+		for (int k = 0; k < 3; ++k) {                              // B, A, B: each before the last fade finished
+			at(k % 2 ? 400.0f : 800.0f); frame(f); e.advanceTime(0.7); frame(f);
+		}
+		float worst = 0;
+		for (int fr = 0; fr < 60; ++fr) {                           // scroll right through B fast while it fades in
+			v.camX = std::min(FW - 800, 200 + fr * 60);
+			at(v.camX + 400.0f); e.advanceTime(1.0 / 60); frame(f);
+			GpuFrame g = f; g.arFading = false;
+			float lo = 9, hi = -1;
+			for (int y = 60; y < 360; y += 40)
+				for (int x = std::max(v.camX, 640) + 20; x < v.camX + 800; x += 40) {
+					float c[3]; const float full = gpuRegionValue(g, (float)x, (float)y, c);
+					if (full < 0.4f) continue;
+					const float shown = gpuRegionValue(f, (float)x, (float)y, c) / full;
+					lo = std::min(lo, shown); hi = std::max(hi, shown);
+				}
+			if (hi >= 0) worst = std::max(worst, hi - lo);
+		}
+		CHECK(worst < 0.05f);
 	}
 	{   // a light inside a wall while the grid scrolls keeps its area on that area's own grid (it once read it with the new
 		// grid's width: striped light, and a crash past the end); coming out into another room fades as entering it

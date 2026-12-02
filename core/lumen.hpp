@@ -227,11 +227,7 @@ public:
 	const ObstacleGrid& grid() const { return grid_; }
 	// Backdrop obstacles live in their own grid layer (kBackdropLayer) and block the lights of one shadow layer, or of
 	// all of them (target -1, the default).
-	// fresh: read for the first time (not a change: area lights fade into the space as if it had just opened)
-	void addBackdropCells(const std::vector<std::pair<int, int>>& cells, const IRect& dirtyWorldRect, bool fresh = false) {
-		grid_.addCells(kBackdropLayer, cells, dirtyWorldRect);
-		if (fresh) freshReads_.push_back(dirtyWorldRect);
-	}
+	void addBackdropCells(const std::vector<std::pair<int, int>>& cells, const IRect& dirtyWorldRect) { grid_.addCells(kBackdropLayer, cells, dirtyWorldRect); }
 	void clearBackdrops() { grid_.clearLayer(kBackdropLayer); }
 	void removeBackdropCells(const std::vector<std::pair<int, int>>& cells, const IRect& dirtyWorldRect) { grid_.removeCells(kBackdropLayer, cells, dirtyWorldRect); }
 	// Obstacle cells on a Lumen layer (other extensions' collision masks, read tile by tile)
@@ -317,12 +313,19 @@ private:
 		int gx0 = 0, gy0 = 0, w = 0, h = 0;          // grid of `cur` (absolute cells of `cell` pixels)
 		float cell = 0;
 		std::vector<std::uint8_t> cur;               // 1 = filled
-		// the area the light was in before it entered this one (a door opening: the space before it opened), fading
-		// out while cur fades in: from fadeStart over fadeDur seconds (fadeStart < 0: no fade)
-		std::vector<float> old;                      // how lit each cell was when the fade started (0..1)
-		int ogx0 = 0, ogy0 = 0, ow = 0, oh = 0;
+		// A fade (from fadeStart over fadeDur seconds; fadeStart < 0: none) goes from how lit each area was when it
+		// started to the area the light is in now. Kept per area, not per cell, so space read or scrolled in later
+		// fades at the same rate as the rest of its area: curFrom = how lit the area the light is in was; parts =
+		// the other areas, each found again from a point in it (sx, sy: absolute cells) on the grid of the moment.
+		struct Part {
+			int sx = 0, sy = 0; float w = 0;            // a point in the area, and how lit it was when the fade started
+			std::vector<std::uint8_t> fill; int gx0 = 0, gy0 = 0, w0 = 0, h0 = 0;
+			bool isIn(int gx, int gy) const { return !fill.empty() && gx >= gx0 && gy >= gy0 && gx < gx0 + w0 && gy < gy0 + h0 && fill[(size_t)(gy - gy0) * w0 + (gx - gx0)]; }
+		};
+		std::vector<Part> parts;
+		float curFrom = 1;
 		double fadeStart = -1; float fadeDur = 0;
-		float wasIn(int gx, int gy) const { return !old.empty() && gx >= ogx0 && gy >= ogy0 && gx < ogx0 + ow && gy < ogy0 + oh ? old[(size_t)(gy - ogy0) * ow + (gx - ogx0)] : 0.0f; }
+		int cseedX = 0, cseedY = 0;                  // a point in cur (absolute cells: where the light was)
 		std::uint64_t wallsVer = ~0ull;
 		int seedX = -(1 << 30), seedY = -(1 << 30), layer = -1;
 		bool isIn(int gx, int gy) const { return !cur.empty() && gx >= gx0 && gy >= gy0 && gx < gx0 + w && gy < gy0 + h && cur[(size_t)(gy - gy0) * w + (gx - gx0)]; }
@@ -345,8 +348,6 @@ private:
 	// seconds, 1 / fade seconds; 0 = not fading), made from the lights' areas (AreaRegion::old, cur, fadeStart)
 	std::shared_ptr<const std::vector<float>> regionFrom_, regionTime_;
 	double fadeUntil_ = -1e9;
-	std::vector<IRect> areaObst_;
-	std::vector<IRect> freshReads_;                  // backdrop tiles read for the first time this frame (see addBackdropCells)                    // obstacle changes (not walls just read) since the wall grids were made
 	std::string regionParams_;                       // the lights' settings the cached fill was made with
 	void fillAreaRegions(GpuFrame& f);
 	bool moved_ = false;       // the lightmap's window moved (scrolling); recomposed unless the picture is uniform

@@ -521,23 +521,6 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 	int bx0 = W, by0 = H, bx1 = 0, by1 = 0;
 	auto grow = [&](int x0, int y0, int x1, int y1) { bx0 = std::min(bx0, std::max(0, x0)); by0 = std::min(by0, std::max(0, y0)); bx1 = std::max(bx1, std::min(W, x1)); by1 = std::max(by1, std::min(H, y1)); };
 	bool full = false;
-	std::vector<std::array<int, 4>> wallBoxes;          // cells round this frame's obstacle changes (x0, y0, x1, y1)
-	for (const IRect& r : areaObst_)
-		wallBoxes.push_back({ (int)std::floor(r.l / cell) - f.arX - 2, (int)std::floor(r.t / cell) - f.arY - 2,
-		                      (int)std::ceil(r.r / cell) - f.arX + 2, (int)std::ceil(r.b / cell) - f.arY + 2 });
-	auto nearWallChange = [&](int x, int y) {
-		for (const auto& b : wallBoxes) if (x >= b[0] && y >= b[1] && x < b[2] && y < b[3]) return true;
-		return false;
-	};
-	std::vector<std::array<int, 4>> readBoxes;          // cells round walls read for the first time (no change: space only now known)
-	for (const IRect& r : areaDirty_)
-		if (std::find(areaObst_.begin(), areaObst_.end(), r) == areaObst_.end())
-			readBoxes.push_back({ (int)std::floor(r.l / cell) - f.arX - 2, (int)std::floor(r.t / cell) - f.arY - 2,
-			                      (int)std::ceil(r.r / cell) - f.arX + 2, (int)std::ceil(r.b / cell) - f.arY + 2 });
-	auto nearRead = [&](int x, int y) {
-		for (const auto& b : readBoxes) if (x >= b[0] && y >= b[1] && x < b[2] && y < b[3]) return true;
-		return false;
-	};
 	// walls changed since the wall grids were made: only the cells round the changes are looked at again
 	if (solidWalls_ != wallsVersion_) {
 		for (auto& kv : solidCache_) {
@@ -549,7 +532,7 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 				if (kv.first == -2) grow(x0, y0, x1, y1);
 			}
 		}
-		areaDirty_.clear(); areaObst_.clear(); solidWalls_ = wallsVersion_;
+		areaDirty_.clear(); solidWalls_ = wallsVersion_;
 	}
 	// wall cells of the fill area for one Lumen layer (and backdrops when they block it), or of any layer (-2)
 	auto solidFor = [&](int layer) -> const std::vector<std::uint8_t>& {
@@ -591,10 +574,11 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 		const bool seedInside = R.isIn(f.arX + sx, f.arY + sy);
 		if (!(sameGrid && R.wallsVer == wallsVersion_ && R.layer == layer && (seedInside || (R.cur.empty() && R.seedX == sx && R.seedY == sy)))) {
 			const std::vector<std::uint8_t>& solid = solidFor(layer);
-			std::vector<std::uint8_t> fill((size_t)W * H, 0);
-			if (sx >= 0 && sy >= 0 && sx < W && sy < H && !solid[(size_t)sy * W + sx]) {
+			auto flood = [&](int fx, int fy) {           // the open cells connected to (fx, fy) (grid cells)
+				std::vector<std::uint8_t> fill((size_t)W * H, 0);
+				if (fx < 0 || fy < 0 || fx >= W || fy >= H || solid[(size_t)fy * W + fx]) return fill;
 				std::vector<int> q; q.reserve(4096);
-				q.push_back(sy * W + sx); fill[(size_t)sy * W + sx] = 1;
+				q.push_back(fy * W + fx); fill[(size_t)fy * W + fx] = 1;
 				for (size_t h = 0; h < q.size(); ++h) {
 					const int x = q[h] % W, y = q[h] / W;
 					const int nx[4] = { x + 1, x - 1, x, x }, ny[4] = { y, y, y + 1, y - 1 };
@@ -605,43 +589,64 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 						fill[i] = 1; q.push_back(ny[k] * W + nx[k]);
 					}
 				}
-			}
+				return fill;
+			};
+			auto refind = [&](AreaRegion::Part& p) {     // an area the light left, found again on this grid (if its point is on it)
+				std::vector<std::uint8_t> pf = flood(p.sx - f.arX, p.sy - f.arY);
+				if (std::find(pf.begin(), pf.end(), (std::uint8_t)1) == pf.end()) return;   // (off the grid: kept as it was)
+				p.fill = std::move(pf); p.gx0 = f.arX; p.gy0 = f.arY; p.w0 = W; p.h0 = H;
+			};
+			for (auto& p : R.parts) refind(p);
+			std::vector<std::uint8_t> fill = flood(sx, sy);
 			// (no fill now (the light inside a wall): it keeps the area it was in, so coming out is no new area)
 			const bool none = std::find(fill.begin(), fill.end(), (std::uint8_t)1) == fill.end();
 			if (!none && (fill != R.cur || !sameGrid)) {
-				long diff = 0, count = 0;
 				bool overlap = false;                   // the same area as before (they share space)
 				for (int y = 0; y < H; ++y)
 					for (int x = 0; x < W; ++x) {
 						const bool now = fill[(size_t)y * W + x] != 0, before = R.isIn(f.arX + x, f.arY + y);
-						count += now;
 						if (now && before) overlap = true;
-						if (now == before) continue;
-						grow(x, y, x + 1, y + 1);
-						// (a door: space that opened away from the wall change itself, not just read, inside the old grid)
-						const int ax = f.arX + x, ay = f.arY + y;
-						if (!wallBoxes.empty() && ax >= R.gx0 && ay >= R.gy0 && ax < R.gx0 + R.w && ay < R.gy0 + R.h && !nearWallChange(x, y) && !nearRead(x, y)) ++diff;
+						if (now != before) grow(x, y, x + 1, y + 1);
 					}
 				if (!sameGrid || R.cur.empty()) full = true;
-				// the light entered another area (or a door opened, or it is new): the area before fades out while the new
-				// one fades in, every time. Anything else (space just read, scrolled in, a caster moving) is part of the
-				// area as it is (in step with its fade, if it is fading).
-				const bool entered = R.cur.empty() || (count > 0 && !overlap) || diff > std::max(16L, count / 50);
+				// the light entered another area (or it is new): the areas fade from how lit they are now (the area it
+				// left fully, or as far as a fade had got) to the one it is in, every time. Anything else (space read,
+				// scrolled in, a caster moving, a door) is part of its area as it is (at its area's place in a fade).
+				const bool entered = R.cur.empty() || !overlap;
 				if (entered && L && L->areaFade > 0) {
-					// what shows now is where the new fade starts: the area it was in, or (turning back before a fade has
-					// finished) the fade as far as it got, on the grid of the area it was in
-					const double k = R.fadeStart >= 0 && R.fadeDur > 0 ? std::min(1.0, std::max(0.0, (time_ - R.fadeStart) / R.fadeDur)) : 1.0;
-					std::vector<float> shown((size_t)R.w * R.h, 0.0f);
-					for (int y = 0; y < R.h; ++y)
-						for (int x = 0; x < R.w; ++x) {
-							const size_t i = (size_t)y * R.w + x;
-							const float now = R.cur.empty() ? 0.0f : (float)R.cur[i];
-							shown[i] = k >= 1 ? now : (float)((1 - k) * R.wasIn(R.gx0 + x, R.gy0 + y) + k * now);
+					const bool fading = R.fadeStart >= 0 && R.fadeDur > 0 && time_ < R.fadeStart + R.fadeDur;
+					const float k = fading ? (float)std::max(0.0, (time_ - R.fadeStart) / R.fadeDur) : 1.0f;
+					std::vector<AreaRegion::Part> parts;
+					if (fading) for (auto& p : R.parts) { p.w *= 1 - k; parts.push_back(std::move(p)); }
+					if (!R.cur.empty()) {                 // the area it left: as lit as it is now
+						AreaRegion::Part p; p.sx = R.cseedX; p.sy = R.cseedY; p.w = fading ? R.curFrom + (1 - R.curFrom) * k : 1.0f;
+						p.fill = std::move(R.cur); p.gx0 = R.gx0; p.gy0 = R.gy0; p.w0 = R.w; p.h0 = R.h;
+						refind(p); parts.push_back(std::move(p));
+					}
+					// the area it is in now may be one of them (turning back): how lit it was is where it starts
+					R.curFrom = 0;
+					std::vector<AreaRegion::Part> others;
+					for (auto& p : parts) {
+						bool same = false;
+						for (int y = 0; y < H && !same; ++y)
+							for (int x = 0; x < W; ++x) if (fill[(size_t)y * W + x] && p.isIn(f.arX + x, f.arY + y)) { same = true; break; }
+						if (same) R.curFrom += p.w;
+						else if (p.w > 0.004f) {
+							bool merged = false;              // (the same area twice: one, as lit as both)
+							for (auto& q : others) if (q.isIn(p.sx, p.sy)) { q.w = std::min(1.0f, q.w + p.w); merged = true; break; }
+							if (!merged) others.push_back(std::move(p));
 						}
-					R.old = std::move(shown); R.ogx0 = R.gx0; R.ogy0 = R.gy0; R.ow = R.w; R.oh = R.h;
+					}
+					R.curFrom = std::min(1.0f, R.curFrom);
+					if (others.size() > 8) {              // (keep the 8 most lit)
+						std::sort(others.begin(), others.end(), [](const AreaRegion::Part& a, const AreaRegion::Part& b) { return a.w > b.w; });
+						others.resize(8);
+					}
+					R.parts = std::move(others);
 					R.fadeStart = time_; R.fadeDur = L->areaFade; full = true;
 				}
 				R.cur = std::move(fill); changed = true;
+				R.cseedX = f.arX + sx; R.cseedY = f.arY + sy;
 				R.gx0 = f.arX; R.gy0 = f.arY; R.w = W; R.h = H; R.cell = cell;   // (the grid of cur: only with it)
 			} else if (!none) { R.gx0 = f.arX; R.gy0 = f.arY; R.w = W; R.h = H; R.cell = cell; }   // the same fill (none: cur kept on its own grid)
 			R.wallsVer = wallsVersion_; R.layer = layer;
@@ -678,7 +683,7 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 		auto it = regions_.find(g.id);
 		if (it == regions_.end()) continue;
 		AreaRegion& R = it->second;
-		if (R.fadeStart >= 0 && time_ >= R.fadeStart + R.fadeDur) { R.old.clear(); R.old.shrink_to_fit(); R.fadeStart = -1; }   // over
+		if (R.fadeStart >= 0 && time_ >= R.fadeStart + R.fadeDur) { R.parts.clear(); R.curFrom = 1; R.fadeStart = -1; }   // over
 		if (R.fadeStart >= 0) fadeUntil_ = std::max(fadeUntil_, R.fadeStart + R.fadeDur);
 		const float k = g.area * std::min(1.0f, g.brightness);
 		lit.push_back({ &R, ((g.color >> 16) & 0xFF) / 255.0f * k, ((g.color >> 8) & 0xFF) / 255.0f * k, (g.color & 0xFF) / 255.0f * k, g.areaHide });
@@ -693,7 +698,12 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 			const int ax = f.arX + x, ay = f.arY + y;
 			for (const Lit& l : lit) {
 				const bool inN = l.R->isIn(ax, ay), fading = l.R->fadeStart >= 0;
-				const float wFrom = fading ? l.R->wasIn(ax, ay) : (inN ? 1.0f : 0.0f);   // how lit it was when the fade started
+				float wFrom = inN ? 1.0f : 0.0f;            // how lit it was when the fade started
+				if (fading) {
+					wFrom = inN ? l.R->curFrom : 0.0f;
+					for (const auto& pt : l.R->parts) if (pt.isIn(ax, ay)) wFrom += pt.w;
+					wFrom = std::min(1.0f, wFrom);
+				}
 				if (inN) { o[0] += l.r; o[1] += l.g; o[2] += l.b; if (l.hide && !wall) to3 = 255; }
 				if (wFrom > 0) { p[0] += l.r * wFrom; p[1] += l.g * wFrom; p[2] += l.b * wFrom; if (l.hide && !wall) from3 = std::max(from3, 1 + 254 * wFrom); }
 				if (fading && std::fabs(wFrom - (inN ? 1.0f : 0.0f)) > 0.001f && (float)l.R->fadeStart >= w[0]) { w[0] = (float)l.R->fadeStart; w[1] = 1.0f / l.R->fadeDur; }
@@ -759,7 +769,7 @@ void Engine::resizeFrame(int w, int h, int cell) {
 	if (cell > 0) s_.cell = cell;
 	grid_.reset(w, h, cell);
 	++wallsVersion_;
-	solidCache_.clear(); areaDirty_.clear(); areaObst_.clear();
+	solidCache_.clear(); areaDirty_.clear();
 	for (auto& r : rects_) grid_.addRect(r.first, r.second);   // user rectangles survive a frame resize
 	for (auto& kv : casters_) { kv.second.has = false; kv.second.usesCells = false; kv.second.cells.clear(); }
 	for (auto& kv : caches_) kv.second.valid = false;
@@ -1052,14 +1062,9 @@ bool Engine::render(const View& v) {
 		// area lights fill the whole enclosed space: any wall change is drawn, not only those near a light
 		if (!regions_.empty()) {
 			dirty_ = true;
-			for (auto& dr : dirtyRects) {
-				areaDirty_.push_back(dr.rect);
-				const bool fresh = dr.layer == kBackdropLayer && std::find(freshReads_.begin(), freshReads_.end(), dr.rect) != freshReads_.end();
-				if (!fresh) areaObst_.push_back(dr.rect);   // (walls read for the first time are no change: no instant cells round them)
-			}
+			for (auto& dr : dirtyRects) areaDirty_.push_back(dr.rect);
 		}
 	}
-	freshReads_.clear();
 
 	if (!dirtyRects.empty()) {
 		const float C = (float)grid_.cell();
@@ -1258,7 +1263,7 @@ long BackdropScanner::step(Engine& e, const HitTest& test, long budget) {
 		cells.clear();
 		scan(tx * cpt, ty * cpt, (tx + 1) * cpt, (ty + 1) * cpt, test, cells, used);
 		if (!cells.empty())
-			e.addBackdropCells(cells, IRect{ tx * tile_, ty * tile_, std::min(fw_, (tx + 1) * tile_), std::min(fh_, (ty + 1) * tile_) }, true);
+			e.addBackdropCells(cells, IRect{ tx * tile_, ty * tile_, std::min(fw_, (tx + 1) * tile_), std::min(fh_, (ty + 1) * tile_) });
 		state_[(size_t)t] = 2;
 		++done_;
 		e.areaTileRead(IRect{ tx * tile_, ty * tile_, std::min(fw_, (tx + 1) * tile_), std::min(fh_, (ty + 1) * tile_) });
