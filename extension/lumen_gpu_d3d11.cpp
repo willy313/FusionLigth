@@ -496,13 +496,15 @@ public:
 			ctx_->OMSetRenderTargets(1, &noRt, nullptr);
 			arResult = arSrv_[cur]; arSteps_ = f.arSteps; arResultTex = arTex_[cur];
 		}
-		if (f.copyGrids) {   // a light level was asked for: copy the bounced light and light spill back (collected next frame)
-			GpuGridCopy gm; gm.x = f.giX; gm.y = f.giY; gm.w = f.giW; gm.h = f.giH; gm.cell = f.giCell; gm.strength = f.giStrength; gm.depth = f.giDepth;
-			if (giResultTex && f.giW > 0 && f.giH > 0) copyOut(giBack_, giResultTex, gm);
-			else if (!giBack_.pending) { giOut_ = GpuGridCopy(); outFresh_ = true; }
-			GpuGridCopy sm; sm.x = f.arX; sm.y = f.arY; sm.w = f.arW; sm.h = f.arH; sm.cell = f.arCell; sm.fade = f.arFade;
-			if (arResultTex && f.arW > 0 && f.arH > 0) copyOut(spillBack_, arResultTex, sm);
-			else if (!spillBack_.pending) { spillOut_ = GpuGridCopy(); outFresh_ = true; }
+		{   // this pass's bounced light and light spill: copied back for light levels when asked (refreshGridCopies)
+			giLast_.tex = giResultTex && f.giW > 0 && f.giH > 0 ? giResultTex : nullptr;
+			giLast_.meta = GpuGridCopy(); GpuGridCopy& gm = giLast_.meta;
+			gm.x = f.giX; gm.y = f.giY; gm.w = f.giW; gm.h = f.giH; gm.cell = f.giCell; gm.strength = f.giStrength; gm.depth = f.giDepth;
+			++giLast_.version;
+			spillLast_.tex = arResultTex && f.arW > 0 && f.arH > 0 ? arResultTex : nullptr;
+			spillLast_.meta = GpuGridCopy(); GpuGridCopy& sm = spillLast_.meta;
+			sm.x = f.arX; sm.y = f.arY; sm.w = f.arW; sm.h = f.arH; sm.cell = f.arCell; sm.fade = f.arFade;
+			++spillLast_.version;
 		}
 		if (cbAr_ && !arSteps_ && !regResult) ctx_->UpdateSubresource(cbAr_, 0, nullptr, &ac, 0, 0);   // none: the shading pass skips it
 		ctx_->VSSetShader(vs_, nullptr, 0); ctx_->PSSetShader(ps_, nullptr, 0); ctx_->GSSetShader(nullptr, nullptr, 0);
@@ -665,6 +667,14 @@ private:
 	// in a later frame with DO_NOT_WAIT, so nothing waits for the graphics card
 	struct Back { ID3D11Texture2D* stage = nullptr; int texW = 0, texH = 0; bool pending = false; GpuGridCopy meta; };
 	Back giBack_, spillBack_;
+	// the last pass's result textures (kept until the next pass) and which of them were copied back
+	struct Last { ID3D11Texture2D* tex = nullptr; GpuGridCopy meta; std::uint64_t version = 0, copied = 0; };
+	Last giLast_, spillLast_;
+	void refreshOne(Last& l, Back& b, GpuGridCopy& out) {
+		if (l.version == l.copied || b.pending) return;  // copied already, or the last copy is still on its way
+		if (l.tex) copyOut(b, l.tex, l.meta); else { out = GpuGridCopy(); outFresh_ = true; }
+		l.copied = l.version;
+	}
 	GpuGridCopy giOut_, spillOut_;
 	bool outFresh_ = false;
 	long gridCopies_ = 0;
@@ -698,7 +708,17 @@ private:
 		return true;
 	}
 public:
+	// Called in every frame a light level was asked for, drawn or not (a still scene is not drawn again): copies of the
+	// last pass's grids are made if there are none yet, and the ones on their way collected when they have arrived.
+	void refreshGridCopies() override {
+		if (collect(giBack_, giOut_)) outFresh_ = true;
+		if (collect(spillBack_, spillOut_)) outFresh_ = true;
+		refreshOne(giLast_, giBack_, giOut_);
+		refreshOne(spillLast_, spillBack_, spillOut_);
+	}
 	bool takeGridCopies(GpuGridCopy& gi, GpuGridCopy& spill) override {
+		if (collect(giBack_, giOut_)) outFresh_ = true;
+		if (collect(spillBack_, spillOut_)) outFresh_ = true;
 		if (!outFresh_) return false;
 		gi = giOut_; spill = spillOut_; outFresh_ = false;
 		return true;

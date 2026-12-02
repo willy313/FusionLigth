@@ -299,6 +299,11 @@ EXPRESSIONS = [
      [(F, "X position in the frame"), (F, "Y position in the frame")], "Light levels"),
  Exp("LightLevelFromLight", "Light level at position (single light)", "LightLevelFromLight(", F,
      [(I, "Light ID"), (F, "X position in the frame"), (F, "Y position in the frame")], "Light levels"),
+ # (per instance: Fixed("Object") in an object's action gives each instance its own value; -1 = no such object)
+ Exp("LightLevelAtObject", "Light level at object (all lights)", "LightLevelAtObject(", F,
+     [(I, "Fixed value of the object (Fixed( gives it); the result is -1 if there is no such object)"), (I, "Where to check (0 = hot spot, 1 = center of its box, 2 = the most lit of its box's corners and center)")], "Light levels"),
+ Exp("LightLevelAtObjectFromLight", "Light level at object (single light)", "LightLevelAtObjectFromLight(", F,
+     [(I, "Light ID"), (I, "Fixed value of the object (Fixed( gives it); the result is -1 if there is no such object)"), (I, "Where to check (0 = hot spot, 1 = center of its box, 2 = the most lit of its box's corners and center)")], "Light levels"),
 ]
 
 # The expression menu, laid out like the action menu ("---" separators, "(Heading)" greyed lines, (name, [...]) submenus).
@@ -323,7 +328,7 @@ EXPRESSION_MENU = [
      "LightLumenLayer", "LightEnabled",
    ]),
  ]),
- ("Light levels", ["LightLevelAt", "LightLevelFromLight"]),
+ ("Light levels", ["LightLevelAtObject", "LightLevelAtObjectFromLight", "---", "LightLevelAt", "LightLevelFromLight"]),
  ("Performance", ["RenderMethod", "MemoryUsage"]),
  ("Light debug", ["DebugInfo", "LastError"]),
 ]

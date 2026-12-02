@@ -702,9 +702,7 @@ static bool writeGpu(Extension& e, LumenState& S) {
 	const auto tb = clk::now();
 	if (logIt) { ++logged; crumb("gpu: render " + std::to_string(f.width) + "x" + std::to_string(f.height) + ", " + std::to_string(f.lights.size()) + " lights, BeginRendering " + std::to_string(begin)); }
 	std::string err;
-	f.copyGrids = S.engine.takeLevelAsked();   // a light level was asked for: copy the bounced light and light spill back
 	const bool ok = G.gpu->render(f, err);
-	{ lumen::GpuGridCopy gi, sp; if (G.gpu->takeGridCopies(gi, sp)) { S.engine.setGiReadback(std::move(gi)); S.engine.setSpillReadback(std::move(sp)); } }
 	const auto te = clk::now();
 	G.gpuRT->EndRendering();
 	const auto t1 = clk::now();
@@ -1923,6 +1921,7 @@ REFLAG Extension::LumenDisplay() {
 		S.engine.updateCasters([this, &S](long o, lumen::CasterInfo& ci) { return objCaster(*this, S, o, ci); });
 		if (S.engine.render(S.handleView)) { S.maskDirty = true; ++S.displayCatchUps; }
 	}
+	lumenSyncGpuGrids(S);
 	if (S.softwareDisplay && S.softDrawing && S.gfx && !S.engine.gpuMode()) {
 		Surface& D = frameSurface(*this, S);
 		const bool was = S.softActive;
@@ -2399,6 +2398,16 @@ bool Extension::LightInsideObstacle(int p0) {
 }
 
 // ------------------------------------------------------------------ light levels
+// Light levels: the bounced light and light spill come from the graphics card. In each frame one was asked for, the last
+// pass's grids are copied back if they are not yet (also when nothing is drawn: a still scene is not drawn again), and
+// handed to the engine once they have arrived (a frame later; nothing waits for the card). Called from LumenDisplay.
+void lumenSyncGpuGrids(LumenState& S) {
+	if (!S.gfx || !S.gfx->gpu || !S.engine.gpuMode()) return;
+	if (S.engine.takeLevelAsked()) S.gfx->gpu->refreshGridCopies();
+	lumen::GpuGridCopy gi, sp;
+	if (S.gfx->gpu->takeGridCopies(gi, sp)) { S.engine.setGiReadback(std::move(gi)); S.engine.setSpillReadback(std::move(sp)); }
+}
+
 // How lit one instance is, 0 to 100 (where: 0 = hot spot, 1 = the middle of its box, 2 = the most lit of its box's corners
 // and middle). Its own shape does not shadow it (a shadow-casting player would otherwise always be in its own shadow).
 static float objectLevel(Extension& e, LumenState& S, RunObject* ro, int where, int onlyLight) {
@@ -2460,6 +2469,14 @@ bool Extension::PointIsLit(float p0, float p1, float p2) { return lx->engine.lig
 bool Extension::PointIsLitBy(int p0, float p1, float p2, float p3) { return lx->engine.lightLevel(p1, p2, p0 < 0 ? 0 : p0) * 100.0f >= p3; }
 float Extension::LightLevelAt(float p0, float p1) { return lx->engine.lightLevel(p0, p1) * 100.0f; }
 float Extension::LightLevelFromLight(int p0, float p1, float p2) { return lx->engine.lightLevel(p1, p2, p0 < 0 ? 0 : p0) * 100.0f; }
+float Extension::LightLevelAtObject(int p0, int p1) {
+	RunObject* ro = Runtime.RunObjPtrFromFixed(p0);
+	return ro ? objectLevel(*this, *lx, ro, p1, -1) : -1.0f;
+}
+float Extension::LightLevelAtObjectFromLight(int p0, int p1, int p2) {
+	RunObject* ro = Runtime.RunObjPtrFromFixed(p1);
+	return ro ? objectLevel(*this, *lx, ro, p2, p0 < 0 ? 0 : p0) : -1.0f;
+}
 
 // ------------------------------------------------------------------ expressions
 

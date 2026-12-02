@@ -132,6 +132,7 @@ def run(variant):
         need("CopyToPoint(frameSurf" in rd("Edittime.cpp") and "EditorDisplay" in rd("Edittime.cpp"), "icon drawing kept")
     need("WindowsXPCompatibility = false" in open(os.path.join(tmp, "sdk", "FusionSDKConfig.ini")).read(), "ini in SDK root")
     need(not os.path.exists(os.path.join(p, "DarkExt.PostMinify.json")), "stale PostMinify removed")
+    need(open(os.path.join(p, "Icon.png"), "rb").read() == open(os.path.join(REPO, "extension", "Icon.png"), "rb").read(), "extension icon in place")
     need(os.path.exists(os.path.join(p, "Lumen.Windows.vcxproj")) and os.path.exists(os.path.join(p, "Lumen.Shared.vcxitems")), "renamed files")
     need("FUSION_INTERNAL_ACCESS;DARKEDIF_LOG_MIN_LEVEL=6;" in rd("Lumen.Windows.vcxproj"), "defines")
     need("lumen.cpp" in rd("Lumen.Shared.vcxitems") and "LumenExt.cpp" in rd("Lumen.Shared.vcxitems") and "lumen_gpu_d3d11.cpp" in rd("Lumen.Shared.vcxitems"), "sources")

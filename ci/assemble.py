@@ -215,6 +215,12 @@ def main():
     write(hpp, t)
     print("patched", hpp)
 
+    # 4a2. the extension icon (Ext.rc embeds Icon.png: the object list and the editor show it)
+    icon_src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "extension", "Icon.png")
+    icon_dst = find_one(proj, "Icon.png") or os.path.join(proj, "Icon.png")
+    shutil.copyfile(icon_src, icon_dst)
+    print("icon:", icon_dst)
+
     # 4b. Extension.cpp: constructor links
     cpp = find_one(proj, "Extension.cpp") or die("Extension.cpp not found in the template")
     show(cpp, r"Link(Action|Condition|Expression)|Extension::|GetZone|GetDisplay|GetCollision")

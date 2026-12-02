@@ -211,8 +211,6 @@ struct GpuFrame {
 	bool maskFull = true;
 	std::vector<Box> maskUpdates;
 	std::vector<GpuLight> lights;
-	// copy the bounced light and light spill grids back this frame (someone asked for a light level; see takeGridCopies)
-	bool copyGrids = false;
 };
 
 class GpuRenderer {
@@ -231,8 +229,10 @@ public:
 	virtual std::uint64_t lastPassBytes() const { return 0; }      // bytes sent to the graphics card by the last render()
 	virtual std::uint64_t memoryBytes() const { return 0; }        // graphics card memory held by the renderer
 	virtual bool canCastRays() const { return false; }             // the ray pass is available (GpuFrame::raysOnGpu)
-	// The grids copied back for GpuFrame::copyGrids, once they have arrived (a frame or so later, never waiting for the
-	// card): true when new ones are here (an empty grid: none that frame).
+	// Light levels (Engine::lightLevel) need the bounced light and light spill grids: refreshGridCopies (each frame one was
+	// asked for) copies the last pass's grids back, and takeGridCopies hands them over once they have arrived (a frame or
+	// so later, never waiting for the card): true when new ones are here (an empty grid: none in that pass).
+	virtual void refreshGridCopies() {}
 	virtual bool takeGridCopies(GpuGridCopy& gi, GpuGridCopy& spill) { (void)gi; (void)spill; return false; }
 #ifdef _WIN32
 	// device: ID3D11Device*, context: ID3D11DeviceContext* (from Fusion's GetDriverInfo). Null + error if it cannot start.

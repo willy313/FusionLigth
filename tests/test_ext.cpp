@@ -34,6 +34,20 @@ static int g_checks = 0, g_fail = 0;
 static const int CELL = 2;   // obstacle grid cell of the test frames (2000 x 1500 and smaller)
 #define CHECK(c) do { ++g_checks; if (!(c)) { ++g_fail; std::printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
 
+// A stand-in for the Direct3D 11 renderer: counts the light level copies asked for and hands back a bounced light grid.
+struct FakeGpu : lumen::GpuRenderer {
+	int refreshes = 0; bool ready = false;
+	bool render(const lumen::GpuFrame&, std::string&) override { return false; }
+	std::string describe() const override { return "fake"; }
+	void refreshGridCopies() override { ++refreshes; ready = true; }
+	bool takeGridCopies(lumen::GpuGridCopy& gi, lumen::GpuGridCopy& spill) override {
+		if (!ready) return false;
+		ready = false;
+		gi = lumen::GpuGridCopy(); gi.w = gi.h = 4; gi.cell = 1000; gi.strength = 0.8f; gi.data.assign(4 * 4 * 4, 1.0f);   // bounced light everywhere
+		spill = lumen::GpuGridCopy();
+		return true;
+	}
+};
 static RunObject makeObj(int fixed, int x, int y, int w, int h, int sx, int sy) {
 	RunObject o; o.fixed = fixed; o.ho.x = x; o.ho.y = y; o.ho.imgW = w; o.ho.imgH = h; o.ho.spotX = sx; o.ho.spotY = sy; return o;
 }
@@ -1111,6 +1125,24 @@ int main() {
 		x.Runtime.objects[edge.fixed] = &edge;
 		CHECK(!x.ObjectIsLit(edge.fixed, 15, 0) && !x.ObjectIsLit(edge.fixed, 15, 1) && x.ObjectIsLit(edge.fixed, 15, 2));
 		CHECK(!x.ObjectIsLit(0x7777, 0, 0));                       // no such object
+		// the same by fixed value, as numbers (per instance with Fixed( in an object's action)
+		CHECK(x.LightLevelAtObject(guard.fixed, 0) > 30 && std::fabs(x.LightLevelAtObject(thief.fixed, 0) - 10) < 0.5f);
+		CHECK(x.LightLevelAtObject(edge.fixed, 0) < 15 && x.LightLevelAtObject(edge.fixed, 2) > 15);
+		CHECK(x.LightLevelAtObjectFromLight(1, guard.fixed, 0) > 20 && x.LightLevelAtObjectFromLight(1, thief.fixed, 1) == 0);
+		CHECK(x.LightLevelAtObject(0x7777, 0) == -1 && x.LightLevelAtObjectFromLight(1, 0x7777, 0) == -1);   // no such object
+		// bounced light from the graphics card: copied back when a level was asked for, also in a frame with nothing drawn
+		{
+			if (!x.lx->gfx) x.lx->gfx = new LumenGfx();
+			auto fake = std::make_unique<FakeGpu>(); FakeGpu* fg = fake.get(); x.lx->gfx->gpu = std::move(fake);
+			x.lx->engine.setGpuMode(true);
+			const float before = x.LightLevelAt(300, 200);              // (asks: the next Display gets the grids)
+			lumenSyncGpuGrids(*x.lx);                                   // (what LumenDisplay does each frame)
+			CHECK(fg->refreshes == 1);
+			CHECK(x.LightLevelAt(300, 200) > before + 30);             // the bounced light counts now
+			lumenSyncGpuGrids(*x.lx); lumenSyncGpuGrids(*x.lx);         // (asked once more above: one more copy, then none)
+			CHECK(fg->refreshes == 2);
+			x.lx->gfx->gpu.reset(); x.lx->engine.setGpuMode(false);
+		}
 		// the property: global illumination on at strength 80, reach 512, depth 0 (the action changes them later)
 		g_props["Global illumination (DX11)"] = L"1";
 		{ Frame fg; RunHeader rg; rg.rhFrame = &fg; EDITDATA eg; RunObject og; Extension xg(&rg, &og, &eg);

@@ -169,3 +169,7 @@ struct LumenState {
 	LumenState(int fw, int fh, const lumen::Engine::Settings& s) : engine(fw, fh, s), frameW(fw), frameH(fh) {}
 	~LumenState();
 };
+
+// Light levels: copies the bounced light and light spill back from the graphics card when asked (see LumenExt.cpp).
+void lumenSyncGpuGrids(LumenState& S);
+
