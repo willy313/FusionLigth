@@ -887,6 +887,7 @@ static void test_area_light() {
 		GpuFrame f4b; e.gpuFrame(f4b);
 		const float closing = gpuRegionValue(f4b, 300, 200, c);
 		CHECK(closing > 0.15f && closing < 0.35f && gpuRegionValue(f4b, 180, 380, c) > 0.45f);
+		CHECK(e.areaFades().opened == 1 && e.areaFades().shut == 1 && e.areaFades().entered == 1);   // (DebugInfo: by cause)
 		e.advanceTime(0.5); e.removeObstacle(0, { 200, 180, 216, 220 }); e.render(V); { GpuFrame fo; e.gpuFrame(fo); }
 		e.advanceTime(1); e.render(V); { GpuFrame fo; e.gpuFrame(fo); }   // (open again)
 		// a fade time of 0: at once; and a small change (a caster moving in the room) never fades

@@ -665,6 +665,7 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 				const long enough = 8;
 				const bool opened = !entered && grown > enough, shut = !entered && lost > enough;
 				if ((entered || opened || shut) && L && L->areaFade > 0) {
+					if (entered) ++areaFades_.entered; else if (opened) ++areaFades_.opened; else ++areaFades_.shut;
 					const bool fading = R.fadeStart >= 0 && R.fadeDur > 0 && time_ < R.fadeStart + R.fadeDur;
 					const float k = fading ? (float)std::max(0.0, (time_ - R.fadeStart) / R.fadeDur) : 1.0f;
 					const float shown = fading ? R.curFrom + (1 - R.curFrom) * k : 1.0f;   // how lit its area is now

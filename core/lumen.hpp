@@ -176,6 +176,9 @@ public:
 	// Area lights: where backdrop walls have not been read yet (frame pixels; null = everywhere read). Such space counts
 	// as closed for the fill, so it never leaks round a room through walls not read yet; areaTileRead says a part has
 	// been read (the fill then grows into it).
+	// area light fades started so far, by cause (DebugInfo)
+	struct AreaFades { long entered = 0, opened = 0, shut = 0; };
+	const AreaFades& areaFades() const { return areaFades_; }
 	void setAreaUnread(std::function<bool(int px, int py)> unread) { areaUnread_ = std::move(unread); }
 	void areaTileRead(const IRect& r) { if (!regions_.empty()) { ++wallsVersion_; areaDirty_.push_back(r); dirty_ = true; } }
 	void setAreaWallsReady(bool ready) { if (ready != areaWallsReady_) { areaWallsReady_ = ready; if (ready && !regions_.empty()) dirty_ = true; } }
@@ -355,6 +358,7 @@ private:
 	// seconds, 1 / fade seconds; 0 = not fading), made from the lights' areas (AreaRegion::old, cur, fadeStart)
 	std::shared_ptr<const std::vector<float>> regionFrom_, regionTime_;
 	double fadeUntil_ = -1e9;
+	AreaFades areaFades_;
 	std::string regionParams_;                       // the lights' settings the cached fill was made with
 	void fillAreaRegions(GpuFrame& f);
 	bool moved_ = false;       // the lightmap's window moved (scrolling); recomposed unless the picture is uniform
