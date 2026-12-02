@@ -873,8 +873,22 @@ static void test_area_light() {
 		CHECK(gpuRegionValue(f, 300, 200, c) == 0);              // room B: closed off
 		e.removeObstacle(0, { 200, 180, 216, 220 }); e.render(V);   // the door opens
 		GpuFrame f2; e.gpuFrame(f2);
-		CHECK(gpuRegionValue(f2, 300, 200, c) > 0.45f && gpuRegionValue(f2, 180, 380, c) > 0.45f);   // part of the area at once
-		CHECK(!f2.arFading);                                     // (only entering another area fades)
+		CHECK(gpuRegionValue(f2, 300, 200, c) < 0.05f && gpuRegionValue(f2, 180, 380, c) > 0.45f);   // the new room: not yet
+		e.advanceTime(0.25); e.render(V);
+		GpuFrame f3; e.gpuFrame(f3);
+		const float half = gpuRegionValue(f3, 300, 200, c);
+		CHECK(half > 0.15f && half < 0.35f && gpuRegionValue(f3, 180, 380, c) > 0.45f);   // half way; room A as it was
+		CHECK(f3.arRegionVersion == f2.arRegionVersion && f3.arRegion == f2.arRegion);   // fading: the fill is not made or sent again
+		e.advanceTime(0.3); e.render(V);
+		GpuFrame f4; e.gpuFrame(f4);
+		CHECK(gpuRegionValue(f4, 300, 200, c) > 0.45f && gpuRegionValue(f4, 180, 380, c) > 0.45f && !f4.arFading);   // both lit
+		e.addObstacle(0, { 200, 180, 216, 220 }); e.render(V); { GpuFrame fc; e.gpuFrame(fc); }   // the door closes: room B fades out
+		e.advanceTime(0.25); e.render(V);
+		GpuFrame f4b; e.gpuFrame(f4b);
+		const float closing = gpuRegionValue(f4b, 300, 200, c);
+		CHECK(closing > 0.15f && closing < 0.35f && gpuRegionValue(f4b, 180, 380, c) > 0.45f);
+		e.advanceTime(0.5); e.removeObstacle(0, { 200, 180, 216, 220 }); e.render(V); { GpuFrame fo; e.gpuFrame(fo); }
+		e.advanceTime(1); e.render(V); { GpuFrame fo; e.gpuFrame(fo); }   // (open again)
 		// a fade time of 0: at once; and a small change (a caster moving in the room) never fades
 		e.setAreaFill(1, 0, false); e.addObstacle(0, { 200, 180, 216, 220 }); e.render(V);
 		GpuFrame f5; e.gpuFrame(f5);
@@ -1001,6 +1015,25 @@ static void test_area_light() {
 			CHECK(back > 0.15f && back < 0.35f);                    // back to where it was: fades again
 			e.advanceTime(0.5); show(0, 0);
 		}
+	}
+	{   // a sliding door (a caster moving a little every frame): the room behind it fades in once, smoothly
+		Engine e(400, 400, S(2));
+		e.addObstacle(0, { 200, 0, 216, 160 }); e.addObstacle(0, { 200, 240, 216, 400 });
+		int dy = 0; e.addObstacle(0, { 200, 160, 216, 240 });     // the door
+		Light L = mk(1, 60, 200, 40); L.edge = 0; e.setLight(L);
+		e.setArea(1, 0.5f); e.setAreaFill(1, 1.0f, true); e.setGpuMode(true);
+		auto frame = [&](GpuFrame& f) { e.render(V); e.gpuFrame(f); };
+		GpuFrame f; frame(f); e.advanceTime(2); frame(f);
+		float last = 0; bool drop = false, popped = false;
+		for (int k = 0; k < 60; ++k) {
+			if (dy < 80) { e.removeObstacle(0, { 200, 160 - dy, 216, 240 - dy }); dy += 4; e.addObstacle(0, { 200, 160 - dy, 216, 240 - dy }); }
+			e.advanceTime(1.0 / 60); frame(f);
+			float c[3]; const float b = gpuRegionValue(f, 330, 300, c);
+			if (b < last - 0.01f) drop = true;
+			if (last < 0.05f && b > 0.2f) popped = true;
+			last = b;
+		}
+		CHECK(!drop && !popped && last > 0.45f);
 	}
 	{   // turning back before a fade has finished: the new fade starts from what shows (no jump)
 		Engine e(400, 400, S(2));

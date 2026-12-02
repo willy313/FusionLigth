@@ -227,7 +227,11 @@ public:
 	const ObstacleGrid& grid() const { return grid_; }
 	// Backdrop obstacles live in their own grid layer (kBackdropLayer) and block the lights of one shadow layer, or of
 	// all of them (target -1, the default).
-	void addBackdropCells(const std::vector<std::pair<int, int>>& cells, const IRect& dirtyWorldRect) { grid_.addCells(kBackdropLayer, cells, dirtyWorldRect); }
+	// fresh: read for the first time (no change: area lights take it as part of their area as it is, no fade)
+	void addBackdropCells(const std::vector<std::pair<int, int>>& cells, const IRect& dirtyWorldRect, bool fresh = false) {
+		grid_.addCells(kBackdropLayer, cells, dirtyWorldRect);
+		if (fresh) freshReads_.push_back(dirtyWorldRect);
+	}
 	void clearBackdrops() { grid_.clearLayer(kBackdropLayer); }
 	void removeBackdropCells(const std::vector<std::pair<int, int>>& cells, const IRect& dirtyWorldRect) { grid_.removeCells(kBackdropLayer, cells, dirtyWorldRect); }
 	// Obstacle cells on a Lumen layer (other extensions' collision masks, read tile by tile)
@@ -319,6 +323,7 @@ private:
 		// the other areas, each found again from a point in it (sx, sy: absolute cells) on the grid of the moment.
 		struct Part {
 			int sx = 0, sy = 0; float w = 0;            // a point in the area, and how lit it was when the fade started
+			std::vector<IRect> closed;                  // walls it had then and has no longer (a door opened: frame pixels)
 			std::vector<std::uint8_t> fill; int gx0 = 0, gy0 = 0, w0 = 0, h0 = 0;
 			bool isIn(int gx, int gy) const { return !fill.empty() && gx >= gx0 && gy >= gy0 && gx < gx0 + w0 && gy < gy0 + h0 && fill[(size_t)(gy - gy0) * w0 + (gx - gx0)]; }
 		};
@@ -339,6 +344,8 @@ private:
 	GridKey solidKey_;
 	GridKey regionKey_;                               // the grid regionCache_ (and regionFrom_, regionTime_) were made on
 	std::uint64_t solidWalls_ = ~0ull;               // walls version the wall grids were made for
+	std::vector<IRect> freshReads_;                  // backdrop tiles read for the first time this frame
+	std::vector<IRect> areaChanged_;                 // wall changes (not first reads) not yet looked at by the area lights (doors)
 	std::vector<IRect> areaDirty_;                   // wall changes (frame pixels) not yet in the wall grids
 	bool areaWallsReady_ = true;
 	std::function<bool(int, int)> areaUnread_;
