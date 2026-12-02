@@ -20,15 +20,11 @@ def spec(entries):
         else: out.append(e)
     return out
 
-def cond_menu():
-    groups = {}
-    for c in g.CONDITIONS: groups.setdefault(c.group, []).append(c.fn)
-    return [{"sub": k, "items": v} for k, v in groups.items()]
 
 data = {
     "actions": [item(a, "act") for a in g.ACTIONS], "conditions": [item(c, "cond") for c in g.CONDITIONS],
     "expressions": [item(x, "exp") for x in g.EXPRESSIONS],
-    "menus": {"actions": spec(g.ACTION_MENU), "conditions": cond_menu(), "expressions": spec(g.EXPRESSION_MENU)},
+    "menus": {"actions": spec(g.ACTION_MENU), "conditions": spec(g.CONDITION_MENU), "expressions": spec(g.EXPRESSION_MENU)},
     "hidden": {"actions": sorted(g.RETIRED_ACTIONS)},
     "props": [{"kind": p[0], "title": p[1], "info": p[2]} for p in g.PROPERTIES],
 }
