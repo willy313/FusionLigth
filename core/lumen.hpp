@@ -319,10 +319,10 @@ private:
 		std::vector<std::uint8_t> cur;               // 1 = filled
 		// the area the light was in before it entered this one (a door opening: the space before it opened), fading
 		// out while cur fades in: from fadeStart over fadeDur seconds (fadeStart < 0: no fade)
-		std::vector<std::uint8_t> old;
+		std::vector<float> old;                      // how lit each cell was when the fade started (0..1)
 		int ogx0 = 0, ogy0 = 0, ow = 0, oh = 0;
 		double fadeStart = -1; float fadeDur = 0;
-		bool wasIn(int gx, int gy) const { return !old.empty() && gx >= ogx0 && gy >= ogy0 && gx < ogx0 + ow && gy < ogy0 + oh && old[(size_t)(gy - ogy0) * ow + (gx - ogx0)]; }
+		float wasIn(int gx, int gy) const { return !old.empty() && gx >= ogx0 && gy >= ogy0 && gx < ogx0 + ow && gy < ogy0 + oh ? old[(size_t)(gy - ogy0) * ow + (gx - ogx0)] : 0.0f; }
 		std::uint64_t wallsVer = ~0ull;
 		int seedX = -(1 << 30), seedY = -(1 << 30), layer = -1;
 		bool isIn(int gx, int gy) const { return !cur.empty() && gx >= gx0 && gy >= gy0 && gx < gx0 + w && gy < gy0 + h && cur[(size_t)(gy - gy0) * w + (gx - gx0)]; }

@@ -628,7 +628,17 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 				// area as it is (in step with its fade, if it is fading).
 				const bool entered = R.cur.empty() || (count > 0 && !overlap) || diff > std::max(16L, count / 50);
 				if (entered && L && L->areaFade > 0) {
-					R.old = std::move(R.cur); R.ogx0 = R.gx0; R.ogy0 = R.gy0; R.ow = R.w; R.oh = R.h;
+					// what shows now is where the new fade starts: the area it was in, or (turning back before a fade has
+					// finished) the fade as far as it got, on the grid of the area it was in
+					const double k = R.fadeStart >= 0 && R.fadeDur > 0 ? std::min(1.0, std::max(0.0, (time_ - R.fadeStart) / R.fadeDur)) : 1.0;
+					std::vector<float> shown((size_t)R.w * R.h, 0.0f);
+					for (int y = 0; y < R.h; ++y)
+						for (int x = 0; x < R.w; ++x) {
+							const size_t i = (size_t)y * R.w + x;
+							const float now = R.cur.empty() ? 0.0f : (float)R.cur[i];
+							shown[i] = k >= 1 ? now : (float)((1 - k) * R.wasIn(R.gx0 + x, R.gy0 + y) + k * now);
+						}
+					R.old = std::move(shown); R.ogx0 = R.gx0; R.ogy0 = R.gy0; R.ow = R.w; R.oh = R.h;
 					R.fadeStart = time_; R.fadeDur = L->areaFade; full = true;
 				}
 				R.cur = std::move(fill); changed = true;
@@ -683,10 +693,10 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 			const int ax = f.arX + x, ay = f.arY + y;
 			for (const Lit& l : lit) {
 				const bool inN = l.R->isIn(ax, ay), fading = l.R->fadeStart >= 0;
-				const bool inFrom = fading ? l.R->wasIn(ax, ay) : inN;
+				const float wFrom = fading ? l.R->wasIn(ax, ay) : (inN ? 1.0f : 0.0f);   // how lit it was when the fade started
 				if (inN) { o[0] += l.r; o[1] += l.g; o[2] += l.b; if (l.hide && !wall) to3 = 255; }
-				if (inFrom) { p[0] += l.r; p[1] += l.g; p[2] += l.b; if (l.hide && !wall) from3 = 255; }
-				if (fading && inN != inFrom && (float)l.R->fadeStart >= w[0]) { w[0] = (float)l.R->fadeStart; w[1] = 1.0f / l.R->fadeDur; }
+				if (wFrom > 0) { p[0] += l.r * wFrom; p[1] += l.g * wFrom; p[2] += l.b * wFrom; if (l.hide && !wall) from3 = std::max(from3, 1 + 254 * wFrom); }
+				if (fading && std::fabs(wFrom - (inN ? 1.0f : 0.0f)) > 0.001f && (float)l.R->fadeStart >= w[0]) { w[0] = (float)l.R->fadeStart; w[1] = 1.0f / l.R->fadeDur; }
 			}
 			for (int m = 0; m < 3; ++m) { o[m] = std::min(1.0f, o[m]); p[m] = std::min(1.0f, p[m]); }
 			o[3] = to3; p[3] = from3;

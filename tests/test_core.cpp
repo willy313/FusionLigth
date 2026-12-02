@@ -1011,6 +1011,24 @@ static void test_area_light() {
 			e.advanceTime(0.5); show(0, 0);
 		}
 	}
+	{   // turning back before a fade has finished: the new fade starts from what shows (no jump)
+		Engine e(400, 400, S(2));
+		e.addObstacle(0, { 200, 0, 216, 400 });                   // room A | room B
+		e.setGpuMode(true);
+		auto at = [&](float x) { Light L = mk(1, x, 200, 40); L.edge = 0; e.setLight(L); e.setArea(1, 0.5f); e.setAreaFill(1, 1.0f, true); };
+		auto show = [&](float wx, float wy) { e.render(V); GpuFrame f; e.gpuFrame(f); float c[3]; return gpuRegionValue(f, wx, wy, c); };
+		at(100); show(0, 0); e.advanceTime(2);
+		at(300); show(0, 0); e.advanceTime(0.3);                  // into B: 30 percent of the way
+		const float a0 = show(100, 350), b0 = show(300, 350);
+		CHECK(a0 > 0.3f && a0 < 0.4f && b0 > 0.1f && b0 < 0.2f);
+		at(100);                                                    // back into A before it finished
+		const float a1 = show(100, 350), b1 = show(300, 350);
+		CHECK(std::fabs(a1 - a0) < 0.02f && std::fabs(b1 - b0) < 0.02f);   // the same as a moment ago
+		e.advanceTime(0.5);
+		const float a2 = show(100, 350), b2 = show(300, 350);
+		CHECK(a2 > a1 + 0.05f && b2 < b1 - 0.02f);                // and on from there: A comes back, B goes
+		e.advanceTime(1); CHECK(show(100, 350) > 0.45f && show(300, 350) == 0);
+	}
 	{   // a light inside a wall while the grid scrolls keeps its area on that area's own grid (it once read it with the new
 		// grid's width: striped light, and a crash past the end); coming out into another room fades as entering it
 		Engine e(3000, 400, S(2));
