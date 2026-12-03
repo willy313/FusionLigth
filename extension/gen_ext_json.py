@@ -187,12 +187,12 @@ ACTIONS = [
  Act("SetLightImageMemory", "Set light image memory limit", "Set light image memory limit to %0 MB",
      [(F, "Memory for light images (masks and projections) in MB. The images used least recently are let go above it (images in use are kept)")], "Performance"),
  Act("SetLightHeight", "Set light height", "Set height of light %0 to %1",
-     [(I, "Light ID"), (F, "Height in pixels above the floor (0 = no height, the default: every object casts a full shadow from it). Objects lower than the light cast shorter shadows and never cover it, like a lamp hanging over a table. Up to 4095")], "Height (z-axis)"),
+     [(I, "Light ID"), (F, "Light height in pixels (0 = none). Only objects and backdrops given a lower height cast shorter shadows from it")], "Height (z-axis)"),
  Act("SetObjectHeight", "Set object height", "Set height of %0 to %1",
      [(O, "Object that casts shadows (it can be set before the object is added as a shadow)"),
-      (F, "Height in pixels (0 = full height, the default: as tall as any light). Lights higher than the object shine over it: its shadow ends where the line from the light over its top reaches the floor. Up to 4095")], "Height (z-axis)"),
+      (F, "Object height in pixels (0 = full height). Lights higher than it shine over it: its shadow gets shorter")], "Height (z-axis)"),
  Act("SetBackdropHeight", "Set backdrop height", "Set height of all backdrops to %0",
-     [(F, "Height in pixels of all backdrops that cast shadows (0 = full height, the default). Lights higher than that shine over them. Up to 4095")], "Height (z-axis)"),
+     [(F, "Height in pixels of all backdrops (0 = full height). Lights higher than that shine over them")], "Height (z-axis)"),
 ]
 
 # Not in the menu: the retired ones, and "Set light radius" (replaced by Set light shape and size > Circle; still works in
@@ -370,6 +370,8 @@ RELEASED = None   # e.g. {"actions": [...], "conditions": [...], "expressions": 
 # asks DarkEdif to upgrade objects placed with an older build (new properties get their defaults). Without that, a new
 # property broke placed objects ("property name ... does not exist").
 EXT_VERSION = 3
+
+MAX_PARAM_TEXT = 150   # parameter texts longer than this show an empty expression editor title (see selfcheck)
 
 # Editor properties: (kind, title, info, default, extra). Kinds: heading (Fusion's "Group" property: the blue section title
 # other extensions show; "Folder" would make collapsible sections, "Text" a plain row) / checkbox / slider or spin (extra = (min, max)) / color / combo (extra = items; default = an
@@ -777,6 +779,12 @@ def selfcheck(root):
                 if i >= len(names) or names[i] != fn:
                     errs.append("released %s ID %d (%s) was removed or moved: released IDs must stay; add new ones at the end" % (key[:-1], i, fn))
                     break
+    # Fusion shows a parameter's text as the title of its expression editor, and shows nothing at all when the text is
+    # too long (204 characters: empty; 140: shown). Kept to MAX_PARAM_TEXT.
+    for e in ACTIONS + CONDITIONS + EXPRESSIONS:
+        for p in e.params:
+            if len(p[1]) > MAX_PARAM_TEXT:
+                errs.append("%s: parameter text is %d characters, at most %d (Fusion shows an empty title above that): %s" % (e.fn, len(p[1]), MAX_PARAM_TEXT, p[1][:60]))
     # Fusion drops a "%" that is not a placeholder (%0, %1, ... and %o in conditions) from titles and prompts: write
     # "percent" instead.
     for e in ACTIONS + CONDITIONS + EXPRESSIONS:

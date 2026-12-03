@@ -229,14 +229,14 @@ In the order of the action menu.
   - Integer: 1 = shadows follow each object's image (its transparent parts let light through), 0 = each object's rectangle (slightly faster)
 
 ### Height (z-axis)
-- **Set light height**: Set height of light <Light ID> to <Height in pixels above the floor>
+- **Set light height**: Set height of light <Light ID> to <Light height in pixels>
   - Integer: Light ID
-  - Float: Height in pixels above the floor (0 = no height, the default: every object casts a full shadow from it). Objects lower than the light cast shorter shadows and never cover it, like a lamp hanging over a table. Up to 4095
-- **Set object height**: Set height of <Object that casts shadows> to <Height in pixels>
+  - Float: Light height in pixels (0 = none). Only objects and backdrops given a lower height cast shorter shadows from it
+- **Set object height**: Set height of <Object that casts shadows> to <Object height in pixels>
   - Object: Object that casts shadows (it can be set before the object is added as a shadow)
-  - Float: Height in pixels (0 = full height, the default: as tall as any light). Lights higher than the object shine over it: its shadow ends where the line from the light over its top reaches the floor. Up to 4095
-- **Set backdrop height**: Set height of all backdrops to <Height in pixels of all backdrops that cast shadows>
-  - Float: Height in pixels of all backdrops that cast shadows (0 = full height, the default). Lights higher than that shine over them. Up to 4095
+  - Float: Object height in pixels (0 = full height). Lights higher than it shine over it: its shadow gets shorter
+- **Set backdrop height**: Set height of all backdrops to <Height in pixels of all backdrops>
+  - Float: Height in pixels of all backdrops (0 = full height). Lights higher than that shine over them
 
 ### Ambient light
 - **Set ambient brightness**: Set ambient brightness to <Ambient brightness>

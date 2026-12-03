@@ -428,7 +428,10 @@ inline float shortShadowEnd(float exit, float lightHeight, float h) { return exi
 // Rules, in order along the ray:
 //  - The cell the light starts in is passed (cells are coarse: a light just outside a wall can start in one of its cells).
 //  - While still in solid cells from the start: cells of the light's own layer up to ownReach (it is inside its own
-//    object, see Engine::ownObjectReach) and short objects (a ceiling light above a table) are passed; a wall stops it.
+//    object, see Engine::ownObjectReach) are passed; a wall stops it.
+//  - Short objects cast their shadow even from a light above them (the start cell included): a lamp over a table
+//    still shadows a ring of floor around it, as the table's edge hides the floor just past it. (Passing them there
+//    made the shadow vanish over the object and flicker ray by ray at its edge: streaks.)
 //  - A short object (lower than the light; lightHeight 0 = the light has no height: nothing is short) casts a short
 //    shadow, and the ray goes on to the first full hit (a crate before a wall leaves the wall's shadow as it is). One
 //    shadow is kept: short cells met again inside it lengthen it; met again within 2 cells of where it starts (a notch of
@@ -452,6 +455,11 @@ inline RayHit walkRay(const CellFn& cell, float C, float ox, float oy, float dx,
 		else { if (shortIn - r.shortExit <= 2 * C) r.shortExit = t; r.shortEnd = (std::max)(r.shortEnd, end); }
 		inShort = false;
 	};
+	{   // the start cell: a light above a short object is in it from the start
+		float h = 0;
+		const int k = cell(cx, cy, h);
+		if ((k == kRayShortObject || k == kRayShortWall) && lightHeight > h) { inShort = true; shortH = h; shortIn = 0; }
+	}
 	for (int i = 0; i < maxSteps; ++i) {
 		float t;
 		if (tmx < tmy) { t = tmx; cx += sx; tmx += tdx; } else { t = tmy; cy += sy; tmy += tdy; }
@@ -460,7 +468,6 @@ inline RayHit walkRay(const CellFn& cell, float C, float ox, float oy, float dx,
 		int k = cell(cx, cy, h);
 		if (k == kRayShortObject || k == kRayShortWall) {
 			if (lightHeight > h) {
-				if (leaving) continue;                                   // the light is above it
 				if (!inShort && (r.shortExit >= kGpuNoHit || t <= r.shortEnd)) { inShort = true; shortH = h; shortIn = t; }
 				else if (inShort) shortH = (std::max)(shortH, h);
 				continue;

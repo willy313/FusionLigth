@@ -807,6 +807,11 @@ float WalkRay(uint row, int k, out float2 sh)
 	bool inShort = false;   // inside short cells that make the shadow (walkRay: met again inside it they lengthen it)
 	float shortH = 0, shortIn = 0;
 	const int maxSteps = (int)(2 * maxDist / C) + 4;
+	{   // the start cell: a light above a short object is in it from the start (walkRay)
+		float h0;
+		const int c0 = RayCell(cx, cy, bits, h0);
+		if ((c0 == RAY_SHORT_OBJECT || c0 == RAY_SHORT_WALL) && lightHeight > h0) { inShort = true; shortH = h0; shortIn = 0; }
+	}
 	[loop] for (int s = 0; s < maxSteps; ++s)
 	{
 		float t;
@@ -818,7 +823,6 @@ float WalkRay(uint row, int k, out float2 sh)
 		{
 			if (lightHeight > h)
 			{
-				if (leaving) continue;                                   // the light is above it
 				if (!inShort && (sh.x >= NOHIT || t <= sh.y)) { inShort = true; shortH = h; shortIn = t; }
 				else if (inShort) shortH = max(shortH, h);
 				continue;

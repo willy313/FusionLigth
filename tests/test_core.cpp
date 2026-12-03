@@ -174,9 +174,13 @@ static void test_heights() {
 	}
 	{ Engine e(1200, 600, S(2)); build(e, 0, 50); CHECK(lit(e, 390) == 0 && lit(e, 160) > 0.5f); }     // no light height: full
 	{ Engine e(1200, 600, S(2)); build(e, 40, 50); CHECK(lit(e, 390) == 0); }                         // as tall as the light, or more: full
-	{   // a light above the crate it starts in shines over it
+	{   // a light above the crate: the crate's top is lit, and the floor around it is shadowed in a ring (its edge, 20 px
+		// away, hides the floor up to 20 * 100 / 50 = 40 px away), as from a light beside it: no jump at its edge
 		Engine e(1200, 600, S(2)); build(e, 100, 50); e.setPosition(1, 220, 200); e.render(V);
-		CHECK(lit(e, 300) > 0.3f && lit(e, 120) > 0.3f);
+		CHECK(lit(e, 230) > 0.3f && lit(e, 250) < 0.02f && lit(e, 300) > 0.3f && lit(e, 190) < 0.02f && lit(e, 120) > 0.3f);
+		e.setPosition(1, 238, 200); e.render(V); const float in = lit(e, 180);   // just inside its right edge, and just outside:
+		e.setPosition(1, 242, 200); e.render(V); const float out = lit(e, 180);  // the same shadow behind it
+		CHECK(in < 0.02f && out < 0.02f && lit(e, 300) > 0.3f);
 	}
 	{   // short backdrops: a backdrop wall 50 high under the light, then the full wall
 		Engine e(1200, 600, S(2));
