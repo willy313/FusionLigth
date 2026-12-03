@@ -186,6 +186,13 @@ ACTIONS = [
       (I, "Tile (0 = one image, transparent around it; 1 = the image repeats, so a scale of 0.5 gives 2 x 2 tiles)")], "Lights"),
  Act("SetLightImageMemory", "Set light image memory limit", "Set light image memory limit to %0 MB",
      [(F, "Memory for light images (masks and projections) in MB. The images used least recently are let go above it (images in use are kept)")], "Performance"),
+ Act("SetLightHeight", "Set light height", "Set height of light %0 to %1",
+     [(I, "Light ID"), (F, "Height in pixels above the floor (0 = no height, the default: every object casts a full shadow from it). Objects lower than the light cast shorter shadows and never cover it, like a lamp hanging over a table. Up to 4095")], "Height (z-axis)"),
+ Act("SetObjectHeight", "Set object height", "Set height of %0 to %1",
+     [(O, "Object that casts shadows (it can be set before the object is added as a shadow)"),
+      (F, "Height in pixels (0 = full height, the default: as tall as any light). Lights higher than the object shine over it: its shadow ends where the line from the light over its top reaches the floor. Up to 4095")], "Height (z-axis)"),
+ Act("SetBackdropHeight", "Set backdrop height", "Set height of all backdrops to %0",
+     [(F, "Height in pixels of all backdrops that cast shadows (0 = full height, the default). Lights higher than that shine over them. Up to 4095")], "Height (z-axis)"),
 ]
 
 # Not in the menu: the retired ones, and "Set light radius" (replaced by Set light shape and size > Circle; still works in
@@ -226,6 +233,7 @@ ACTION_MENU = [
    ("Remove shadow casting objects", ["RemoveShadowCasterObject", "RemoveObstacleRect", "---", "RemoveAllShadowCasterObjects", "ClearObstacles"]),
    ("Shadow settings", ["SetShadowShape"]),
  ]),
+ ("Height (z-axis)", ["SetLightHeight", "SetObjectHeight", "SetBackdropHeight"]),
  ("Ambient light", ["SetAmbient", "SetAmbientColor"]),
  ("Performance", ["SetQuality", "SetMaxRays", "SetShadowPrecision", "SetColoredLights", "SetFrameSkipping", "SetMaxTextureUpdates", "SetLightImageMemory"]),
  ("Light debug", ["SetRenderOptions", "ShowBlendTest", "DebugShadowMask", "DebugShadowSource", "DebugBackdropMeaning", "DebugGpuPremultiply", "DebugGpuRays", "DebugStandardDrawing", "DebugSceneCheck", "---", "DebugCrashNow", "---", "CreateCrashReport", "CreateLogFile"]),
@@ -316,6 +324,9 @@ EXPRESSIONS = [
  Exp("LightProjectionAngle", "Projection angle (degrees)", "LightProjectionAngle(", F, [(I, "Light ID"), (I, "Light projection slot (0 or 1)")], "Lights"),
  Exp("LightProjectionScaleX", "Projection scale X", "LightProjectionScaleX(", F, [(I, "Light ID"), (I, "Light projection slot (0 or 1)")], "Lights"),
  Exp("LightProjectionScaleY", "Projection scale Y", "LightProjectionScaleY(", F, [(I, "Light ID"), (I, "Light projection slot (0 or 1)")], "Lights"),
+ Exp("LightHeight", "Light height", "LightHeight(", F, [(I, "Light ID")], "Height (z-axis)"),
+ Exp("ObjectHeight", "Object height", "ObjectHeight(", F, [(I, "Fixed value of the object (the result is 0 for full height)")], "Height (z-axis)"),
+ Exp("BackdropHeight", "Backdrop height", "BackdropHeight(", F, [], "Height (z-axis)"),
 ]
 
 # The expression menu, laid out like the action menu ("---" separators, "(Heading)" greyed lines, (name, [...]) submenus).
@@ -342,6 +353,7 @@ EXPRESSION_MENU = [
      "LightLumenLayer", "LightEnabled",
    ]),
  ]),
+ ("Height (z-axis)", ["LightHeight", "ObjectHeight", "BackdropHeight"]),
  ("Light levels", ["LightLevelAtObject", "LightLevelAtObjectFromLight", "---", "LightLevelAt", "LightLevelFromLight"]),
  ("Performance", ["RenderMethod", "MemoryUsage"]),
  ("Light debug", ["DebugInfo", "LastError"]),

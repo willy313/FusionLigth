@@ -271,7 +271,7 @@ static void extClear(LumenState& S, LumenState::ExtCaster& X) {
 			auto& bits = X.tiles[(size_t)ty * X.tilesX + tx];
 			if (!(bits[0] | bits[1] | bits[2] | bits[3])) continue;
 			extTileCells(X, tx, ty, bits, cells);
-			S.engine.removeLayerCells(X.layer, cells, extTileRect(S, X, tx, ty));
+			S.engine.removeLayerCells(X.gridLayer, cells, extTileRect(S, X, tx, ty));
 			bits = {};
 		}
 	X.tiles.clear(); X.tilesX = X.tilesY = 0; X.read = false; X.solidCells = 0;
@@ -307,7 +307,7 @@ static void updateExtCasters(Extension& e, LumenState& S) {
 	for (auto it = S.extCasters.begin(); it != S.extCasters.end();) {
 		auto& X = it->second;
 		RunObject* ro = e.Runtime.RunObjPtrFromFixed((int)it->first);
-		if (!ro) { extClear(S, X); it = S.extCasters.erase(it); continue; }   // the object is gone
+		if (!ro) { extClear(S, X); S.engine.setObjectHeight(it->first, 0); it = S.extCasters.erase(it); continue; }   // the object is gone
 		std::string why;
 		const sMask* m = extensionMask(e, S, ro, why);
 		if (!m || m->mkWidth <= 0 || m->mkHeight <= 0 || m->mkWidth > 65536 || m->mkHeight > 65536) {
@@ -333,7 +333,7 @@ static void updateExtCasters(Extension& e, LumenState& S) {
 					if (!(bits[0] | bits[1] | bits[2] | bits[3])) continue;
 					X.tiles[(size_t)ty * X.tilesX + tx] = bits;
 					extTileCells(X, tx, ty, bits, newCells);
-					S.engine.addLayerCells(X.layer, newCells, extTileRect(S, X, tx, ty));
+					S.engine.addLayerCells(X.gridLayer, newCells, extTileRect(S, X, tx, ty));
 					X.solidCells += (long)newCells.size();
 				}
 			X.read = true; X.cursor = 0;
@@ -374,7 +374,7 @@ static void updateExtCasters(Extension& e, LumenState& S) {
 				if (bits == old) continue;
 				extTileCells(X, tx, ty, old, oldCells); extTileCells(X, tx, ty, bits, newCells);
 				const lumen::IRect r = extTileRect(S, X, tx, ty);
-				S.engine.removeLayerCells(X.layer, oldCells, r); S.engine.addLayerCells(X.layer, newCells, r);
+				S.engine.removeLayerCells(X.gridLayer, oldCells, r); S.engine.addLayerCells(X.gridLayer, newCells, r);
 				X.solidCells += (long)newCells.size() - (long)oldCells.size();
 				old = bits;
 			}

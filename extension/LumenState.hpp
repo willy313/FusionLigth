@@ -143,6 +143,7 @@ struct LumenState {
 	// kept as tiles of 16 x 16 grid cells (one bit per cell) so changes are patched tile by tile
 	struct ExtCaster {
 		int layer = 0;
+		int gridLayer = 0;                       // the grid layer its cells are on (its Lumen layer, or a short one: heights)
 		int ox = 0, oy = 0, w = 0, h = 0;        // where the mask lies (frame pixels) and its size; a change re-reads it all
 		int gx0 = 0, gy0 = 0, tilesX = 0, tilesY = 0;
 		std::vector<std::array<std::uint64_t, 4>> tiles;   // solid cells per tile

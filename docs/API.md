@@ -11,14 +11,14 @@ In the order of the action menu.
 
 #### Lights > Create or delete lights
 - **Create light at position**: Create light <Light ID> at X=<X position>, Y=<Y position>, radius <Radius in pixels>, brightness <Brightness>, Lumen layer <Lumen layer>
-  - Integer: Light ID (-1 = pick a free one; LastCreatedLightID( gives it)
+  - Integer: Light ID (-1 = pick a free one)
   - Float: X position
   - Float: Y position
   - Float: Radius in pixels
   - Float: Brightness (0 to 100)
   - Integer: Lumen layer (lights and objects on the same Lumen layer interact: the objects cast shadows from those lights)
 - **Create and attach light at object**: Create light <Light ID> on <Object to attach the light to>, radius <Radius in pixels>, brightness <Brightness>, Lumen layer <Lumen layer>, offset X=<Offset X from the object's hot spot>, Y=<Offset Y from the object's hot spot>
-  - Integer: Light ID (-1 = pick a free one; LastCreatedLightID( gives it)
+  - Integer: Light ID (-1 = pick a free one)
   - Object: Object to attach the light to
   - Float: Radius in pixels
   - Float: Brightness (0 to 100)
@@ -52,51 +52,93 @@ In the order of the action menu.
   - Integer: Light ID
   - Float: X position
   - Float: Y position
-- **Set light rotation**: Set rotation of light <Light ID> to <Rotation in degrees>
+- **Set light rotation**: Set rotation of light <Light ID> to <Rotation in degrees for ellipses, rectangles and cones>
   - Integer: Light ID
-  - Float: Rotation in degrees (0 = right, 90 = up, counter-clockwise as Fusion's angles); turns ellipses, rectangles and cones
+  - Float: Rotation in degrees for ellipses, rectangles and cones (0 = right, 90 = up)
 - *Brightness and color*
 - **Set light brightness**: Set brightness of light <Light ID> to <Brightness>
   - Integer: Light ID
   - Float: Brightness (0 = off, 100 = full)
 - **Set light color**: Set color of light <Light ID> to R=<Red>, G=<Green>, B=<Blue>
   - Integer: Light ID
-  - Integer: Red (0 to 255; 255, 255, 255 = white, no tint)
+  - Integer: Red (0 to 255)
   - Integer: Green (0 to 255)
   - Integer: Blue (0 to 255)
 
 ##### Lights > Update light > Set light fade
 - **Set center fade**: Set center fade of light <Light ID> to <Center fade: how the light fades from its center to its edge>
   - Integer: Light ID
-  - Float: Center fade: how the light fades from its center to its edge (1 = evenly, 2 = smooth glow, higher = a bright core that drops off quickly)
+  - Float: Center fade: how the light fades from its center to its edge (1 = evenly, 2 = smooth, higher = a bright core that drops off quickly)
 - **Set edge fade**: Set edge fade of light <Light ID> to <Edge fade in pixels: the light's outline fades out over this distance>
   - Integer: Light ID
-  - Float: Edge fade in pixels: the light's outline fades out over this distance (cone sides, rectangle corners; 0 = a hard outline)
+  - Float: Edge fade in pixels: the light's outline fades out over this distance (0 = a hard outline)
 - *Effects*
 
 ##### Lights > Update light > Light mask
-- **Set light mask**: Set mask of light <Light ID> to animation <Animation number>, direction <Direction> of <Active object whose animation is the mask>, <Frames per second> fps, loop <Loop>, start frame <Start frame>
+- **Add light mask**: Set mask <Light mask slot> of light <Light ID> to animation <Animation number>, direction <Direction> of <Active object whose animation is the mask>, <Frames per second> fps, loop <Loop>, start frame <Start frame>, quality <Image quality>
   - Integer: Light ID
   - Object: Active object whose animation is the mask (dark parts block the light)
   - Integer: Animation number (0 = Stopped, 1 = Walking, ...)
   - Integer: Direction (0 to 31)
-  - Float: Frames per second (0 = stand still on the start frame)
+  - Float: Frames per second
   - Integer: Loop (1 = yes, 0 = no)
-  - Integer: Start frame (-1 = random, so lights do not move in step)
-- **Remove light mask**: Remove mask of light <Light ID>
+  - Integer: Start frame (-1 = random)
+  - Integer: Light mask slot (0 or 1: each light holds up to 2 masks, for several masks on the same light)
+  - Integer: Image quality (0 = 32 x 32 pixels, 1 = 64, 2 = 128, 3 = 256, 4 = 512; higher is sharper and uses more memory)
+- **Set light mask position**: Set position of mask <Light mask slot> of light <Light ID> to X <X position in percent of the light's size>, Y <Y position in percent of the light's size> percent, moving <X speed in percent of the light's size per second>, <Y speed in percent of the light's size per second> percent per second
   - Integer: Light ID
+  - Integer: Light mask slot (0 or 1: each light holds up to 2 masks, for several masks on the same light)
+  - Float: X position in percent of the light's size (0 = centered on the light, 50 = half the light to the right)
+  - Float: Y position in percent of the light's size (0 = centered on the light, 50 = half the light down)
+  - Float: X speed in percent of the light's size per second (negative = to the left)
+  - Float: Y speed in percent of the light's size per second (negative = up)
+- **Set light mask rotation**: Set rotation of mask <Light mask slot> of light <Light ID> to <Angle in degrees, counter-clockwise, around the image's hot spot> degrees, turning <Rotation speed in degrees per second> degrees per second
+  - Integer: Light ID
+  - Integer: Light mask slot (0 or 1: each light holds up to 2 masks, for several masks on the same light)
+  - Float: Angle in degrees, counter-clockwise, around the image's hot spot
+  - Float: Rotation speed in degrees per second (negative = clockwise)
+- **Set light mask scale**: Set scale of mask <Light mask slot> of light <Light ID> to X <X scale>, Y <Y scale>, tile <Tile>
+  - Integer: Light ID
+  - Integer: Light mask slot (0 or 1: each light holds up to 2 masks, for several masks on the same light)
+  - Float: X scale (1 = the image fills the light, 2 = twice as big, 0.5 = half)
+  - Float: Y scale (1 = the image fills the light)
+  - Integer: Tile (0 = one image, transparent around it; 1 = the image repeats, so a scale of 0.5 gives 2 x 2 tiles)
+- **Remove light mask**: Remove mask <Light mask slot> of light <Light ID>
+  - Integer: Light ID
+  - Integer: Light mask slot (0 or 1; -1 = both)
 
 ##### Lights > Update light > Light projection
-- **Set light projection**: Set projection of light <Light ID> to animation <Animation number>, direction <Direction> of <Active object whose animation the light projects>, <Frames per second> fps, loop <Loop>, start frame <Start frame>
+- **Add light projection**: Set projection <Light projection slot> of light <Light ID> to animation <Animation number>, direction <Direction> of <Active object whose animation the light projects>, <Frames per second> fps, loop <Loop>, start frame <Start frame>, quality <Image quality>
   - Integer: Light ID
   - Object: Active object whose animation the light projects (its colours tint the light)
   - Integer: Animation number (0 = Stopped, 1 = Walking, ...)
   - Integer: Direction (0 to 31)
-  - Float: Frames per second (0 = stand still on the start frame)
+  - Float: Frames per second
   - Integer: Loop (1 = yes, 0 = no)
-  - Integer: Start frame (-1 = random, so lights do not move in step)
-- **Remove light projection**: Remove projection of light <Light ID>
+  - Integer: Start frame (-1 = random)
+  - Integer: Light projection slot (0 or 1: each light holds up to 2 projections, for several projections on the same light)
+  - Integer: Image quality (0 = 32 x 32 pixels, 1 = 64, 2 = 128, 3 = 256, 4 = 512; higher is sharper and uses more memory)
+- **Set light projection position**: Set position of projection <Light projection slot> of light <Light ID> to X <X position in percent of the light's size>, Y <Y position in percent of the light's size> percent, moving <X speed in percent of the light's size per second>, <Y speed in percent of the light's size per second> percent per second
   - Integer: Light ID
+  - Integer: Light projection slot (0 or 1: each light holds up to 2 projections, for several projections on the same light)
+  - Float: X position in percent of the light's size (0 = centered on the light, 50 = half the light to the right)
+  - Float: Y position in percent of the light's size (0 = centered on the light, 50 = half the light down)
+  - Float: X speed in percent of the light's size per second (negative = to the left)
+  - Float: Y speed in percent of the light's size per second (negative = up)
+- **Set light projection rotation**: Set rotation of projection <Light projection slot> of light <Light ID> to <Angle in degrees, counter-clockwise, around the image's hot spot> degrees, turning <Rotation speed in degrees per second> degrees per second
+  - Integer: Light ID
+  - Integer: Light projection slot (0 or 1: each light holds up to 2 projections, for several projections on the same light)
+  - Float: Angle in degrees, counter-clockwise, around the image's hot spot
+  - Float: Rotation speed in degrees per second (negative = clockwise)
+- **Set light projection scale**: Set scale of projection <Light projection slot> of light <Light ID> to X <X scale>, Y <Y scale>, tile <Tile>
+  - Integer: Light ID
+  - Integer: Light projection slot (0 or 1: each light holds up to 2 projections, for several projections on the same light)
+  - Float: X scale (1 = the image fills the light, 2 = twice as big, 0.5 = half)
+  - Float: Y scale (1 = the image fills the light)
+  - Integer: Tile (0 = one image, transparent around it; 1 = the image repeats, so a scale of 0.5 gives 2 x 2 tiles)
+- **Remove light projection**: Remove projection <Light projection slot> of light <Light ID>
+  - Integer: Light ID
+  - Integer: Light projection slot (0 or 1; -1 = both)
 
 ##### Lights > Update light > Light effect
 - *Effects on individual lights*
@@ -186,6 +228,16 @@ In the order of the action menu.
 - **Use exact object shapes for shadows**: Use exact object shapes for shadows: <1 = shadows follow each object's image>
   - Integer: 1 = shadows follow each object's image (its transparent parts let light through), 0 = each object's rectangle (slightly faster)
 
+### Height (z-axis)
+- **Set light height**: Set height of light <Light ID> to <Height in pixels above the floor>
+  - Integer: Light ID
+  - Float: Height in pixels above the floor (0 = no height, the default: every object casts a full shadow from it). Objects lower than the light cast shorter shadows and never cover it, like a lamp hanging over a table. Up to 4095
+- **Set object height**: Set height of <Object that casts shadows> to <Height in pixels>
+  - Object: Object that casts shadows (it can be set before the object is added as a shadow)
+  - Float: Height in pixels (0 = full height, the default: as tall as any light). Lights higher than the object shine over it: its shadow ends where the line from the light over its top reaches the floor. Up to 4095
+- **Set backdrop height**: Set height of all backdrops to <Height in pixels of all backdrops that cast shadows>
+  - Float: Height in pixels of all backdrops that cast shadows (0 = full height, the default). Lights higher than that shine over them. Up to 4095
+
 ### Ambient light
 - **Set ambient brightness**: Set ambient brightness to <Ambient brightness>
   - Float: Ambient brightness (0 = pitch black, 100 = no darkness at all)
@@ -207,10 +259,8 @@ In the order of the action menu.
   - Integer: Most frames the lighting may skip after an expensive update (0 = never, 3 = default; higher = smoother frame rate, moving lights trail more)
 - **Set maximum lightmap updates per second**: Set maximum lightmap updates per second to <Most lightmap updates per second>
   - Integer: Most lightmap updates per second (0 = no limit). Only for Direct3D 8/9 and Standard display modes; no effect in Direct3D 11
-- **Create crash report**: Create crash report at <Report file path>
-  - Text: Report file path (e.g. Appdir$ + "lumen-crash.txt"). Written only at a crash, with a .dmp of the same name
-- **Create log file**: Create log file at <File path of the log>
-  - Text: File path of the log (e.g. Appdir$ + "lumen-log.txt"). Written once, now: Lumen's state, recent steps and warnings
+- **Set light image memory limit**: Set light image memory limit to <Memory for light images> MB
+  - Float: Memory for light images (masks and projections) in MB. The images used least recently are let go above it (images in use are kept)
 
 ### Light debug
 - **Debug: render options**: Debug: method <Method>, shade levels <Shade levels>, invert blend <Invert blend direction>, transparent <Transparent flag of the blit>, copy-alpha <Copy-alpha blit flag>, smooth <Anti-alias>
@@ -238,12 +288,20 @@ In the order of the action menu.
 - **Debug: scene colour check (DX11)**: Debug: scene colour check <On>
   - Integer: On (1) or off (0): once a second DebugInfo shows what Fusion's screen holds when Lumen draws (size, colours at 5 points)
 - **Debug: crash now**: Debug: crash now (tests Create crash report)
+- **Create crash report**: Create crash report at <Report file path>
+  - Text: Report file path (e.g. Appdir$ + "lumen-crash.txt"). Written only at a crash, with a .dmp of the same name
+- **Create log file**: Create log file at <File path of the log>
+  - Text: File path of the log (e.g. Appdir$ + "lumen-log.txt"). Written once, now: Lumen's state, recent steps and warnings
 
 ## Conditions
 
 - **On light created** (trigger): %o : On light created
 - **Light exists**: %o : Light <Light ID> exists
 - **Light is inside an obstacle**: %o : Light <Light ID> is inside an obstacle
+- **Active object is lit (all lights)**: %o : <Object> is lit at least <Light level at least, 0 to 100 percent> (where: <Where to check>)
+- **Active object is lit (single light)**: %o : <Object> is lit at least <Light level at least, 0 to 100 percent, from this light alone> by light <Light ID> (where: <Where to check>)
+- **Point is lit (all lights)**: %o : Point (<X position>, <Y position>) is lit at least <Light level at least, 0 to 100 percent>
+- **Point is lit (single light)**: %o : Point (<X position>, <Y position>) is lit at least <Light level at least, 0 to 100 percent, from this light alone> by light <Light ID>
 
 ## Expressions
 
@@ -266,8 +324,8 @@ In the order of the action menu.
 - **Y radius**: `LightRadiusY(Light ID)` returns Float
 - **Cone width**: `LightConeWidth(Light ID)` returns Float
 - **Edge fade**: `LightEdgeFade(Light ID)` returns Float
-- **Mask frame**: `LightMaskFrame(Light ID)` returns Integer
-- **Projection frame**: `LightProjectionFrame(Light ID)` returns Integer
+- **Mask frame**: `LightMaskFrame(Light ID, Light mask slot)` returns Integer
+- **Projection frame**: `LightProjectionFrame(Light ID, Light projection slot)` returns Integer
 - **Center fade**: `LightCenterFade(Light ID)` returns Float
 - **Enabled**: `LightEnabled(Light ID)` returns Integer
 - **Depth into walls**: `LightDepthIntoWalls(Light ID)` returns Float
@@ -280,18 +338,38 @@ In the order of the action menu.
 - **Global illumination depth into walls**: `GlobalIlluminationDepth()` returns Float
 - **Area light**: `LightArea(Light ID)` returns Float
 - **Light spill**: `LightSpill(Light ID)` returns Float
+- **Light level at position (all lights)**: `LightLevelAt(X position, Y position)` returns Float
+- **Light level at position (single light)**: `LightLevelFromLight(Light ID, X position, Y position)` returns Float
+- **Light level at object (all lights)**: `LightLevelAtObject(Fixed value of the object, Where to check)` returns Float
+- **Light level at object (single light)**: `LightLevelAtObjectFromLight(Light ID, Fixed value of the object, Where to check)` returns Float
+- **Mask position X (percent of the light's size)**: `LightMaskX(Light ID, Light mask slot)` returns Float
+- **Mask position Y (percent of the light's size)**: `LightMaskY(Light ID, Light mask slot)` returns Float
+- **Mask angle (degrees)**: `LightMaskAngle(Light ID, Light mask slot)` returns Float
+- **Mask scale X**: `LightMaskScaleX(Light ID, Light mask slot)` returns Float
+- **Mask scale Y**: `LightMaskScaleY(Light ID, Light mask slot)` returns Float
+- **Projection position X (percent of the light's size)**: `LightProjectionX(Light ID, Light projection slot)` returns Float
+- **Projection position Y (percent of the light's size)**: `LightProjectionY(Light ID, Light projection slot)` returns Float
+- **Projection angle (degrees)**: `LightProjectionAngle(Light ID, Light projection slot)` returns Float
+- **Projection scale X**: `LightProjectionScaleX(Light ID, Light projection slot)` returns Float
+- **Projection scale Y**: `LightProjectionScaleY(Light ID, Light projection slot)` returns Float
+- **Light height**: `LightHeight(Light ID)` returns Float
+- **Object height**: `ObjectHeight(Fixed value of the object)` returns Float
+- **Backdrop height**: `BackdropHeight()` returns Float
 
 ## Editor properties
 
 - **Ambient light** (heading): Light everywhere in the frame, before any light is added
-  - **Ambient brightness (%)** (slider 0 to 100): How bright the frame is with no lights. 0 = pitch black, 100 = no darkness at all (default: 10)
-  - **Ambient color** (colour): Colour of the darkness. Black for plain night, dark blue for moonlight, dark red for a cave or an alarm (default: 0)
+  - **Ambient brightness (%)** (slider 0 to 100): Base brightness of the scene without light sources (0 = pitch black, 100 = fully lit) (default: 10)
+  - **Ambient color** (colour): Tints the shadows and dark areas of the scene with a color (default: 0)
 - **Shadows** (heading): What casts shadows
-  - **Backdrops cast shadows** (checkbox): Backdrops whose obstacle type is Obstacle or Platform block light (default: True)
-  - **Use exact object shapes for shadows** (checkbox): Shadows follow each object's image, so its transparent parts let light through. Off: each object's rectangle casts the shadow (slightly faster) (default: True)
+  - **Backdrops cast shadows** (checkbox): Enables shadows for backdrop obstacles and platforms (default: True)
+  - **Use exact object shapes for shadows** (checkbox): Casts shadows from each object's visible shape. Off: its bounding box casts the shadow (slightly faster) (default: True)
 - **Performance** (heading): Speed against sharpness
-  - **Lightmap pixel size** (number 1 to 16): Resolution of the lighting: one lightmap pixel covers this many screen pixels each way. 1 is the sharpest and slowest; 2 is balanced; 4 or more is faster and softer (4 has a quarter of the pixels of 2). This setting has the biggest effect on speed (default: 2)
-  - **Shadow rays per light** (number 32 to 4096): Most shadow rays a light casts. Small lights cast fewer (about one per lightmap pixel around their edge), so this only matters for big lights: more rays = smoother shadow edges far from the light; fewer = faster when many lights move. 1024 suits most games (default: 1024)
-  - **Shadow precision (px)** (number 1 to 16): How finely Lumen traces walls for shadows, in pixels; smaller is finer. 1 follows walls pixel by pixel, 2 is balanced. Large maps need more memory at fine settings: if it would go over about 64 MB, Lumen uses the next larger size and says so in DebugInfo (default: 2)
-  - **Colored lights** (checkbox): Lights tint what they light in their colour. Off: every light is white, which makes updating the lighting several times cheaper when many coloured lights move (default: True)
-  - **Light calculation frame skipping** (number 0 to 10): Keeps the frame rate up when the lighting is expensive to update, for example a big light moving every frame. Lumen times each lighting update; when one takes long, the lighting skips up to this many frames before the next update, so the game keeps its speed and a moving light trails a little behind its object instead. Cheap updates never skip, and still scenes are not affected. 0 = never skip: the lighting is always exact, but the frame rate may drop. Higher = smoother, with more trailing. 3 suits most games (default: 3)
+  - **Lightmap pixel size** (number 1 to 16): Sets lighting resolution (screen pixels per lightmap pixel). Lower is sharper; higher is pixelated and much faster (default: 2)
+  - **Shadow rays per light** (number 32 to 4096): Max shadow rays per light. Lower is faster, but causes choppy shadow rotation and light leaks through walls (default: 1024)
+  - **Shadow precision (px)** (number 1 to 16): Sets the grid resolution for shadows. Lower values hug walls tightly (1 = pixel-by-pixel). Higher values run faster and save memory, but may offset shadows slightly. Automatically scales up on large maps for the grid to stay under 64 MB. (default: 2)
+  - **Colored lights** (checkbox): Allows lights to tint surfaces with their color. When off, all lights render white, making moving lights several times faster (default: True)
+  - **Light calculation frame skipping** (number 0 to 10): Speeds up lighting updates by skipping up to this many frames between recalculations. Only triggers when updates run slow; moving lights may trail slightly behind. (0 = never skip) (default: 3)
+- **Global light settings** (heading): Light effects on the whole scene
+  - **Global illumination (DX11)** (checkbox): Light bounces off walls into the space around them (Direct3D 11 only). On: strength 80, reach 512 pixels, depth into walls 0; the Set global illumination action changes these while the game runs (default: False)
+  - **Light image memory limit (MB)** (number 1 to 1024): Memory for light images (masks and projections). Each animation frame is one image; by quality one takes about 6 KB (0), 22 KB (1), 87 KB (2), 350 KB (3) or 1.4 MB (4), so 32 MB holds about 370 frames at quality 2, 90 at quality 3 or 22 at quality 4. Above it the images used least recently are let go and read again when needed; images in use are always kept (default: 32)

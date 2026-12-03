@@ -221,6 +221,9 @@ public:
 	bool setLightHeight(int id, float px);      // 0 = none
 	void setObjectHeight(long obj, float px);   // a shadow caster's height (0 = full height); may be set before it casts
 	float objectHeight(long obj) const;
+	// The grid layer an object's obstacle cells go on for its height (its Lumen layer, or a short one): for obstacles
+	// written as cells (addLayerCells), such as other extensions' objects.
+	int heightLayer(int layer, long obj) const;
 	void setBackdropHeight(float px);           // all backdrop walls (0 = full height)
 	float backdropHeight() const { return backdropHeight_; }
 	void advanceTime(double seconds);           // the game's clock, for fades (the extension calls it every frame)

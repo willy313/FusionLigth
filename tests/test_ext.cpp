@@ -250,6 +250,16 @@ int main() {
 	e.LumenHandle();
 	CHECK(e.lx->engine.darknessAtWorld(480, 200) == 255);       // shadow behind the wall
 	CHECK(e.lx->engine.darknessAtWorld(400, 200) < 255);        // lit in front of it
+	{   // Height (z-axis): a light above the wall shines over it; the expressions read the heights back
+		e.SetLightHeight(6, 100); e.SetObjectHeight(&wall, 50); e.LumenHandle();
+		CHECK(e.LightHeight(6) == 100 && e.ObjectHeight(wall.fixed) == 50 && e.ObjectHeight(12345) == 0);
+		CHECK(e.lx->engine.darknessAtWorld(480, 200) < 255);    // its shadow ends 50 * 100 / 50 = 100 px from the light: x 480 is past it
+		CHECK(e.lx->engine.darknessAtWorld(440, 200) == 255);   // inside its short shadow
+		e.SetBackdropHeight(40); CHECK(e.BackdropHeight() == 40);
+		e.SetBackdropHeight(0); e.SetObjectHeight(&wall, 0); e.SetLightHeight(6, 0); e.LumenHandle();
+		CHECK(e.lx->engine.darknessAtWorld(480, 200) == 255 && e.LightHeight(6) == 0);
+		e.SetLightHeight(999, 10); CHECK(std::wcsstr(e.LastError(), L"Light height: no such light") != nullptr);
+	}
 	wall.ho.y = 800; e.LumenHandle();                           // wall moves away: caster follows
 	CHECK(e.lx->engine.darknessAtWorld(480, 200) < 255);
 	{   // moved after Handle (by the events or its movement): Display catches up, so its shadow is not a frame behind
@@ -932,6 +942,13 @@ int main() {
 		CHECK(g.solid(0, 300 / CELL, 200 / CELL) && !g.solid(0, 250 / CELL, 200 / CELL));
 		x.SetObjectShadowLayer(&map, 2); x.LumenHandle();
 		CHECK(!g.solid(0, 300 / CELL, 200 / CELL) && g.solid(2, 300 / CELL, 200 / CELL));
+		{   // a height: its cells move to the short grid layer of that height, and back
+			const int sl = lumen::shortLayerId(2, 30);
+			x.SetObjectHeight(&map, 30); x.LumenHandle();
+			CHECK(x.ObjectHeight(map.fixed) == 30 && !g.solid(2, 300 / CELL, 200 / CELL) && g.solid(sl, 300 / CELL, 200 / CELL));
+			x.SetObjectHeight(&map, 0); x.LumenHandle();
+			CHECK(g.solid(2, 300 / CELL, 200 / CELL) && !g.solid(sl, 300 / CELL, 200 / CELL));
+		}
 		x.RemoveShadowCasterObject(&map); x.LumenHandle();
 		CHECK(!g.solid(2, 300 / CELL, 200 / CELL) && x.lx->extCasters.empty());
 		// no mask from the extension: its rectangle casts the shadow, and LastError says why

@@ -977,6 +977,10 @@ void Engine::setObjectHeight(long obj, float px) {
 	if (it != casters_.end() && it->second.has && it->second.gridLayer != gridLayerFor(it->second, obj)) unstamp(it->second);   // stamped again at the next update
 }
 float Engine::objectHeight(long obj) const { auto it = objectHeights_.find(obj); return it == objectHeights_.end() ? 0.0f : it->second; }
+int Engine::heightLayer(int layer, long obj) const {
+	auto it = objectHeights_.find(obj);
+	return it == objectHeights_.end() || layer < 0 ? layer : shortLayerId(layer, std::max(1, (int)std::lround(it->second)));
+}
 int Engine::gridLayerFor(const Caster& c, long obj) const {
 	auto it = objectHeights_.find(obj);
 	if (it == objectHeights_.end() || c.layer == kBackdropLayer) return c.layer;

@@ -120,7 +120,9 @@ void Extension::AddShadowCasterObject(RunObject* p0, int p1) {
 		std::string why;
 		if (const sMask* m = extensionMask(*this, *lx, p0, why)) {
 			auto& X = lx->extCasters[fixed];
-			if (X.layer != lumenLayer(p1)) { extClear(*lx, X); X.layer = lumenLayer(p1); }
+			if (X.layer != lumenLayer(p1) || X.gridLayer != lx->engine.heightLayer(lumenLayer(p1), fixed)) {
+				extClear(*lx, X); X.layer = lumenLayer(p1); X.gridLayer = lx->engine.heightLayer(X.layer, fixed);
+			}
 			lx->extLastNote = who + ": mask " + std::to_string(m->mkWidth) + "x" + std::to_string(m->mkHeight) + " from the extension";
 			return;
 		}
@@ -180,9 +182,32 @@ void Extension::RescanBackdrops() { lx->backdropReset = true; }
 void Extension::SetObjectShadowLayer(RunObject* p0, int p1) {
 	if (!p0) return;
 	auto it = lx->extCasters.find(Runtime.FixedFromRunObjPtr(p0));
-	if (it != lx->extCasters.end()) { if (it->second.layer != lumenLayer(p1)) { extClear(*lx, it->second); it->second.layer = lumenLayer(p1); } return; }
+	if (it != lx->extCasters.end()) {
+		if (it->second.layer != lumenLayer(p1)) {
+			extClear(*lx, it->second); it->second.layer = lumenLayer(p1); it->second.gridLayer = lx->engine.heightLayer(it->second.layer, it->first);
+		}
+		return;
+	}
 	lx->engine.setCasterLayer(Runtime.FixedFromRunObjPtr(p0), lumenLayer(p1));
 }
+// ---- Height (z-axis): pixels above the floor. Opt-in: lights have no height, objects and backdrops are full height.
+void Extension::SetLightHeight(int p0, float p1) { if (!lx->engine.setLightHeight(p0, p1)) fail(*lx, "Light height: no such light", p0); }
+void Extension::SetObjectHeight(RunObject* p0, float p1) {
+	if (!p0) return;
+	const long fixed = Runtime.FixedFromRunObjPtr(p0);
+	lx->engine.setObjectHeight(fixed, p1);
+	auto it = lx->extCasters.find(fixed);       // another extension's object: its cells go to the grid layer of its height
+	if (it != lx->extCasters.end() && it->second.gridLayer != lx->engine.heightLayer(it->second.layer, fixed)) {
+		// (taken out from the grid layer they are on, then read again onto the new one)
+		auto& X = it->second;
+		extClear(*lx, X);
+		X.gridLayer = lx->engine.heightLayer(X.layer, fixed);
+	}
+}
+void Extension::SetBackdropHeight(float p0) { lx->engine.setBackdropHeight(p0); }
+float Extension::LightHeight(int p0) { auto* l = lx->engine.find(p0); return l ? l->height : 0.0f; }
+float Extension::ObjectHeight(int p0) { return lx->engine.objectHeight(p0); }
+float Extension::BackdropHeight() { return lx->engine.backdropHeight(); }
 void Extension::SetLightShadowLayer(int p0, int p1) { if (!lx->engine.setLayer(p0, lumenLayer(p1))) fail(*lx, "Lumen layer: no such light", p0); }
 void Extension::SetLightShapeCircle(int p0, float p1) { if (!lx->engine.setShape(p0, lumen::SHAPE_CIRCLE, p1)) fail(*lx, "Circle: no such light", p0); }
 void Extension::SetLightShapeEllipse(int p0, float p1, float p2) { if (!lx->engine.setShape(p0, lumen::SHAPE_ELLIPSE, p1, p2)) fail(*lx, "Ellipse: no such light", p0); }
