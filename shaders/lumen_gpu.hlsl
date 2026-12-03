@@ -19,7 +19,7 @@ cbuffer Frame : register(b0)
 struct LightData
 {
 	float4 a;   // x, y, radius (reach), brightness
-	float4 b;   // falloff, edge, rays, hits row
+	float4 b;   // falloff, edge, rays, own reach (rays pass through the light's own object up to here; see RayPS)
 	uint4 c;    // colour 0xRRGGBB | soft shadow size in pixels << 24, solid mask (16 bits) | haze 0-255 << 16,
 	            // shape (bits 0-7) | light image record + 1 (8-23, 0 = no images; see gLayers) | area no-shadow (24-31), edge fade (asfloat)
 	float4 d;   // shape: ellipse / rectangle X and Y radius, or cone sin / cos of half its width; then cos / sin of the rotation
@@ -274,9 +274,10 @@ float RegionCover(float2 w)
 }
 
 // gpuLightValue in core/lumen_gpu.hpp: one light's brightness at frame pixel w (shape, shadow, soft shadow, light images)
-// and its colour (projection included).
-float LightValue(LightData L, float2 w, out float3 rgb)
+// and its colour (projection included). row: the light's index (gLights, and its row of rays in gHits).
+float LightValue(uint row, float2 w, out float3 rgb)
 {
+	const LightData L = gLights[row];
 	rgb = float3(1, 1, 1);
 	if (((L.c.z >> 24) & 0xFF) != 0) return 0;   // gpuAreaNoShadow: an area light without shadows, only its fill shows
 	const float2 dv = w - L.a.xy;
@@ -289,7 +290,6 @@ float LightValue(LightData L, float2 w, out float3 rgb)
 	if (rays > 0)
 	{
 		const float fpos = (atan2(dv.y, dv.x) + PI) * rays / (2 * PI);
-		const int row = (int)L.b.w;
 		const float tolEmpty = gSoft, tolSolid = max(gSoft, L.b.y);
 		const float shadowSoft = (float)(L.c.x >> 24);
 		if (shadowSoft > 0)
@@ -426,9 +426,10 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 	const uint2 se = gTiles.Load(int3(uint2(pos.xy) / TILE, 0));   // only the lights that reach this tile
 	[loop] for (uint q = 0; q < se.y; ++q)
 	{
-		const LightData L = gLights[gIndex.Load((int)(se.x + q))];
+		const uint row = gIndex.Load((int)(se.x + q));
+		const LightData L = gLights[row];
 		float3 rgb;
-		const float v = LightValue(L, w, rgb);
+		const float v = LightValue(row, w, rgb);
 		if (v <= 0) continue;
 		lit += v;
 		AddTint(v, rgb, tw, tc);
@@ -544,7 +545,7 @@ float4 GISeedPS(float4 pos : SV_Position) : SV_Target
 	[loop] for (uint q = 0; q < gLightCount; ++q)
 	{
 		float3 rgb;
-		const float v = LightValue(gLights[q], w, rgb);
+		const float v = LightValue(q, w, rgb);
 		if (v <= 0) continue;
 		sum += v; c += v * rgb;
 	}
@@ -717,11 +718,11 @@ RayVSOut RayVS(uint id : SV_VertexID, uint inst : SV_InstanceID)
 	return o;
 }
 
-bool SolidCell(int x, int y, uint bits)
+uint MaskCell(int x, int y)
 {
 	const int2 m = int2(x, y) - gMask.xy;
-	if (m.x < 0 || m.y < 0 || m.x >= gMask.z || m.y >= gMask.w) return false;
-	return (gMaskTex.Load(int3(m, 0)) & (bits & 0xFFFF)) != 0;
+	if (m.x < 0 || m.y < 0 || m.x >= gMask.z || m.y >= gMask.w) return 0;
+	return gMaskTex.Load(int3(m, 0));
 }
 
 float RayPS(RayVSOut i) : SV_Target
@@ -745,16 +746,17 @@ float RayPS(RayVSOut i) : SV_Target
 	const float tdx = dx != 0 ? C / abs(dx) : NOHIT, tdy = dy != 0 ? C / abs(dy) : NOHIT;
 	float tmx = dx > 0 ? ((cx + 1) * C - L.a.x) / dx : (dx < 0 ? (cx * C - L.a.x) / dx : NOHIT);
 	float tmy = dy > 0 ? ((cy + 1) * C - L.a.y) / dy : (dy < 0 ? (cy * C - L.a.y) / dy : NOHIT);
-	bool leaving = SolidCell(cx, cy, L.c.y);
+	bool leaving = true;   // leaving walls at the start (Engine::castRay, passOwnCell): own object up to b.w, never backdrops
 	const int maxSteps = (int)(2 * maxDist / C) + 4;
 	[loop] for (int s = 0; s < maxSteps; ++s)
 	{
 		float t;
 		if (tmx < tmy) { t = tmx; cx += sx; tmx += tdx; } else { t = tmy; cy += sy; tmy += tdy; }
 		if (t > maxDist) return NOHIT;
-		const bool solid = SolidCell(cx, cy, L.c.y);
-		if (leaving) { if (!solid) leaving = false; }
-		else if (solid) return t;
+		const uint m = MaskCell(cx, cy) & (L.c.y & 0xFFFF);
+		if (m == 0) { leaving = false; continue; }
+		if (leaving && (m & 0x8000) == 0 && t < L.b.w) continue;
+		return t;
 	}
 	return NOHIT;
 }

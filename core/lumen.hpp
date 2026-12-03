@@ -339,6 +339,7 @@ private:
 		int rays = 0;
 		std::uint64_t hitsVersion = 0;
 		int layer = 0;
+		float ownReach = 0;                      // how far rays pass through the light's own object (see ownObjectReach)
 	};
 	struct Caster {
 		int layer = 0; IRect rect; bool has = false;
@@ -349,7 +350,11 @@ private:
 	void unstamp(Caster& c);
 	void stamp(Caster& c, const CasterInfo& ci);
 	void computeLight(const Light& L, Cache& c, const IRect& region, bool pixels = true, bool castRays = true);
-	float castRay(const ObstacleGrid::Count* a, const ObstacleGrid::Count* b, float ox, float oy, float dx, float dy, float maxDist) const;
+	float castRay(const ObstacleGrid::Count* a, const ObstacleGrid::Count* b, float ox, float oy, float dx, float dy, float maxDist, float ownReach) const;
+	// How far from its center a light's rays pass through shadow casters of its own Lumen layer it starts inside (see
+	// castRay): attached to an object, only that object (to its farthest corner; 0 if it casts no shadow on the light's
+	// layer); not attached, as far as they go.
+	float ownObjectReach(const Light& L) const;
 	static bool sameShape(const Light& a, const Light& b);
 	// images: also compare the light images (the processor bakes them into the pixels; the GPU applies them while shading,
 	// so a new animation frame there needs no new rays)
@@ -364,7 +369,7 @@ private:
 	bool cacheMatches(const Cache& c, const Light& L, bool images) const {
 		return c.valid && c.x == L.x && c.y == L.y && c.radius == L.radius && c.brightness == L.brightness && c.falloff == L.falloff &&
 			c.edge == L.edge && c.layer == L.layer && c.shape == L.shape && c.sx == L.sx && c.sy == L.sy && c.rotation == L.rotation &&
-			c.softness == L.softness && (!images || sameImages(c, L));
+			c.softness == L.softness && c.ownReach == ownObjectReach(L) && (!images || sameImages(c, L));
 	}
 
 	Settings s_;

@@ -117,6 +117,31 @@ static void test_light_inside_caster() {
 	CHECK(e.darknessAtWorld(260, 200) < 255);                // still lights the world
 }
 
+// An object walking into a wall must not shine through it (rays leave the light's start cell, and its own object, only).
+static void test_light_against_wall() {
+	{   // a backdrop wall at y 160..184; the light's center 1 pixel into it
+		Engine e(400, 400, S(2));
+		std::vector<std::pair<int, int>> cells;
+		for (int cx = 100 / 8; cx < 300 / 8; ++cx) for (int cy = 160 / 8; cy < 184 / 8; ++cy) cells.push_back({ cx, cy });
+		e.addBackdropCells(cells, IRect{ 100, 160, 300, 184 });
+		e.setLight(mk(1, 200, 183, 120));
+		e.render(V);
+		CHECK(e.darknessAtWorld(200, 230) < 255);           // lights its side
+		CHECK(e.darknessAtWorld(200, 130) == 255);          // not the other side
+		CHECK(e.lightLevel(200, 130, -1, 0) == 0);
+	}
+	{   // attached to its own shadow caster, pushed against a wall on the same Lumen layer
+		Engine e(400, 400, S(2));
+		e.addObstacle(0, { 100, 140, 300, 184 });
+		e.addCaster(9, 0); e.updateCastersRects([](long, IRect& r) { r = { 190, 184, 210, 204 }; return true; });
+		e.setLight(mk(1, 0, 0, 120)); e.attach(1, 9, 0, 0, true);
+		e.updateAttachments([](long, float& x, float& y) { x = 200; y = 194; return true; });
+		e.render(V);
+		CHECK(e.darknessAtWorld(240, 194) < 255);           // out of its own object
+		CHECK(e.darknessAtWorld(200, 120) == 255);          // not through the wall
+	}
+}
+
 static void test_culling_and_cache() {
 	Engine e(2000, 2000, S());
 	e.setLight(mk(1, 200, 200, 100));
@@ -1884,7 +1909,8 @@ static void test_mask_decoders() {
 
 int main() {
 	test_grid_counting(); test_grid_count_saturates(); test_open_light(); test_ambient(); test_shadow(); test_layers();
-	test_light_inside_caster(); test_culling_and_cache(); test_selective_invalidation();
+	test_light_inside_caster();
+	test_light_against_wall(); test_culling_and_cache(); test_selective_invalidation();
 	test_upsert_and_limits(); test_brightness_sum_clamps(); test_attachment(); test_dynamic_caster();
 	test_clear_obstacles_and_resize(); test_divisors(); test_set_divisor(); test_huge_radius(); test_shaped_casters(); test_resize_changes_cell();
 	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_backdrop_recheck(); test_align(); test_mask_decoders(); test_direct_writers(); test_gpu_matches_cpu(); test_uniform_scroll(); test_soft_compositor(); test_gpu_tiles_edges(); test_gpu_rays(); test_light_shapes(); test_light_images(); test_light_effects(); test_global_illumination(); test_area_light();

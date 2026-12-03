@@ -40,7 +40,7 @@ struct FrameCB {
 static_assert(sizeof(FrameCB) == 64, "matches cbuffer Frame");
 struct LightCB {
 	float x, y, radius, brightness;
-	float falloff, edge, rays, row;
+	float falloff, edge, rays, ownReach;
 	UINT color, solidMask, shape; float softness;
 	float p0, p1, cosR, sinR;
 };
@@ -321,7 +321,7 @@ public:
 			LightCB& c = lights_[i];
 			c = LightCB{};
 			c.x = L.x; c.y = L.y; c.radius = L.radius; c.brightness = L.brightness;
-			c.falloff = L.falloff; c.edge = L.edge; c.rays = (float)((L.hits || f.raysOnGpu) ? L.rays : 0); c.row = (float)i;   // rays on the card: no processor hits, still rays
+			c.falloff = L.falloff; c.edge = L.edge; c.rays = (float)((L.hits || f.raysOnGpu) ? L.rays : 0); c.ownReach = L.ownReach;   // rays on the card: no processor hits, still rays
 			// per light effects ride in the spare high bits: soft shadow size (pixels) above the colour, haze above the mask
 			c.color = (L.color & 0xFFFFFF) | ((UINT)(std::min)(255.0f, (std::max)(0.0f, L.shadowSoft)) << 24);
 			c.solidMask = (L.solidMask & 0xFFFF) | ((UINT)(std::min)(255.0f, (std::max)(0.0f, L.haze * 255.0f + 0.5f)) << 16) |

@@ -225,6 +225,7 @@ struct GpuLight {
 	bool areaShadows = true;             // area light: false = only its fill shows, the light itself is not drawn
 	bool areaHide = false;               // area light: all light outside its fill is hidden
 	float spill = 0;                     // light spill (within the radius, by walking), 0..1 in steps of 1/255
+	float ownReach = 0;                  // rays pass through the light's own object up to here (Engine::ownObjectReach)
 };
 
 // A grid read back from the graphics card (Engine::lightLevel): rgba floats per cell, rows of w; x, y = its first cell in
@@ -376,8 +377,10 @@ inline void gpuBuildTiles(const GpuFrame& f, GpuTiles& t) {
 	}
 }
 
+// The obstacle map has one bit per Lumen layer (layers above 14 share bit 14) and kGpuBackdropBit for backdrop walls.
+constexpr std::uint32_t kGpuBackdropBit = 0x8000u;
 inline std::uint32_t gpuSolidBits(int layer, bool backdropsBlock) {
-	return (1u << (std::min)(14, (std::max)(0, layer))) | (backdropsBlock ? 0x8000u : 0u);
+	return (1u << (std::min)(14, (std::max)(0, layer))) | (backdropsBlock ? kGpuBackdropBit : 0u);
 }
 
 // The ray pass, in C++ (shaders/lumen_gpu.hlsl RayPS mirrors it): distance from light L to the first blocking cell along
@@ -390,23 +393,21 @@ inline float gpuReferenceRay(const GpuFrame& f, const GpuLight& L, int k) {
 	const float dx = std::cos(a), dy = std::sin(a);
 	if (!rayInShape(L.sp, dx, dy, L.rays)) return kGpuNoHit;   // outside a cone: not cast
 	const float maxDist = L.radius + C + L.edge;
-	auto solidAt = [&](int x, int y) {
-		return (f.maskAt(x - f.maskX, y - f.maskY) & L.solidMask) != 0;
-	};
 	int cx = (int)std::floor(L.x / C), cy = (int)std::floor(L.y / C);
 	const int sx = dx > 0 ? 1 : -1, sy = dy > 0 ? 1 : -1;
 	const float tdx = dx != 0 ? C / std::fabs(dx) : kGpuNoHit, tdy = dy != 0 ? C / std::fabs(dy) : kGpuNoHit;
 	float tmx = dx > 0 ? ((cx + 1) * C - L.x) / dx : dx < 0 ? (cx * C - L.x) / dx : kGpuNoHit;
 	float tmy = dy > 0 ? ((cy + 1) * C - L.y) / dy : dy < 0 ? (cy * C - L.y) / dy : kGpuNoHit;
-	bool leaving = solidAt(cx, cy);
+	bool leaving = true;   // leaving walls at the start: Engine::castRay (passOwnCell)
 	const int maxSteps = (int)(2 * maxDist / C) + 4;
 	for (int i = 0; i < maxSteps; ++i) {
 		float t;
 		if (tmx < tmy) { t = tmx; cx += sx; tmx += tdx; } else { t = tmy; cy += sy; tmy += tdy; }
 		if (t > maxDist) return kGpuNoHit;
-		const bool s = solidAt(cx, cy);
-		if (leaving) { if (!s) leaving = false; }
-		else if (s) return t;
+		const std::uint32_t m = f.maskAt(cx - f.maskX, cy - f.maskY) & L.solidMask;
+		if (m == 0) { leaving = false; continue; }
+		if (leaving && (m & kGpuBackdropBit) == 0 && t < L.ownReach) continue;
+		return t;
 	}
 	return kGpuNoHit;
 }
