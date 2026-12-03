@@ -142,6 +142,91 @@ static void test_light_against_wall() {
 	}
 }
 
+// Heights (z-axis): a light above a crate casts a short shadow (from the crate's far side to where the line over its top
+// reaches the floor) and the wall behind keeps its full shadow; without heights nothing changes.
+static void test_heights() {
+	const IRect crate{ 200, 180, 240, 220 };              // ends 140 px from the light; 50 high under a light 100 high:
+	auto build = [&](Engine& e, float lightH, float crateH) {   // its shadow ends 140 * 100 / (100 - 50) = 280 px away (x 380)
+		e.addObstacle(0, { 600, 0, 616, 600 });             // a full height wall
+		e.addCaster(5, 0); e.setObjectHeight(5, crateH);
+		e.updateCastersRects([&](long, IRect& r) { r = crate; return true; });
+		Light l = mk(1, 100, 200, 800); l.height = lightH; e.setLight(l);
+		e.render(V);
+	};
+	auto lit = [](Engine& e, float x) { return e.lightLevel(x, 200, 1, 0); };
+	{
+		Engine e(1200, 600, S(2)); build(e, 100, 50);
+		CHECK(lit(e, 160) > 0.5f && lit(e, 220) > 0.3f);   // before the crate, and its top
+		CHECK(lit(e, 260) < 0.02f && lit(e, 370) < 0.02f);  // its shadow
+		CHECK(lit(e, 390) > 0.2f && lit(e, 590) > 0.05f);   // past it: lit again up to the wall
+		CHECK(lit(e, 650) == 0);                             // the wall's shadow stays
+		CHECK(e.darknessAtWorld(300, 200) == 255 && e.darknessAtWorld(390, 200) < 255);   // the processor's lightmap agrees
+		CHECK(e.objectHeight(5) == 50 && e.grid().layerCount() == 2);
+		// a lower light: a longer shadow (140 * 80 / 30 = 373: x 473)
+		e.setLightHeight(1, 80); e.render(V);
+		CHECK(lit(e, 460) < 0.02f && lit(e, 490) > 0.1f && e.darknessAtWorld(460, 200) == 255);
+		// changing the height moves it to another grid layer and frees the old one
+		e.setObjectHeight(5, 60); e.updateCastersRects([&](long, IRect& r) { r = crate; return true; }); e.render(V);
+		CHECK(e.grid().layerCount() == 2 && lit(e, 390) < 0.02f);   // 140 * 80 / 20 = 560
+		// full height again: a full shadow
+		e.setObjectHeight(5, 0); e.updateCastersRects([&](long, IRect& r) { r = crate; return true; }); e.render(V);
+		CHECK(e.grid().layerCount() == 1 && lit(e, 590) == 0 && e.darknessAtWorld(590, 200) == 255);
+	}
+	{ Engine e(1200, 600, S(2)); build(e, 0, 50); CHECK(lit(e, 390) == 0 && lit(e, 160) > 0.5f); }     // no light height: full
+	{ Engine e(1200, 600, S(2)); build(e, 40, 50); CHECK(lit(e, 390) == 0); }                         // as tall as the light, or more: full
+	{   // a light above the crate it starts in shines over it
+		Engine e(1200, 600, S(2)); build(e, 100, 50); e.setPosition(1, 220, 200); e.render(V);
+		CHECK(lit(e, 300) > 0.3f && lit(e, 120) > 0.3f);
+	}
+	{   // short backdrops: a backdrop wall 50 high under the light, then the full wall
+		Engine e(1200, 600, S(2));
+		std::vector<std::pair<int, int>> cells;
+		for (int cx = 200 / 8; cx < 240 / 8; ++cx) for (int cy = 0; cy < 600 / 8; ++cy) cells.push_back({ cx, cy });
+		e.addBackdropCells(cells, IRect{ 200, 0, 240, 600 });
+		Light l = mk(1, 100, 200, 800); l.height = 100; e.setLight(l);
+		e.render(V);
+		CHECK(lit(e, 390) == 0);                             // full height backdrops by default
+		e.setBackdropHeight(50); e.render(V);
+		CHECK(e.backdropHeight() == 50 && lit(e, 300) < 0.02f && lit(e, 390) > 0.2f);
+	}
+	{   // the graphics card's rays (gpuReferenceRay over the short map) match the processor's, short shadows too
+		Engine cpu(1200, 600, S(2)), gpu(1200, 600, S(2));
+		cpu.setGpuMode(true); gpu.setGpuMode(true); gpu.setGpuRays(true);
+		build(cpu, 100, 50); build(gpu, 100, 50);
+		GpuFrame fc, fg; cpu.gpuFrame(fc); gpu.gpuFrame(fg);
+		CHECK(fc.heights && fg.heights && fg.fillShort && fc.lights.size() == 1 && fg.lights.size() == 1);
+		if (fc.lights.size() != 1 || fg.lights.size() != 1) return;
+		const GpuLight &Lc = fc.lights[0], &Lg = fg.lights[0];
+		CHECK(Lc.shortHits != nullptr && Lg.height == 100);
+		if (!Lc.shortHits) return;
+		std::vector<float> hits((size_t)Lg.rays), shorts((size_t)Lg.rays * 2);
+		int differ = 0, withShort = 0;
+		for (int k = 0; k < Lg.rays; ++k) {
+			hits[(size_t)k] = gpuReferenceRay(fg, Lg, k, &shorts[(size_t)k * 2]);
+			auto near = [](float a, float b) { return std::fabs(a - b) <= 1e-3f * std::max(1.0f, b); };
+			if (!near(hits[(size_t)k], Lc.hits[k]) || !near(shorts[(size_t)k * 2], Lc.shortHits[k * 2]) || !near(shorts[(size_t)k * 2 + 1], Lc.shortHits[k * 2 + 1])) ++differ;
+			if (shorts[(size_t)k * 2] < 1e29f) ++withShort;
+		}
+		CHECK(differ == 0 && withShort > 0);
+		GpuFrame shade = fg;
+		shade.lights[0].hits = hits.data(); shade.lights[0].shortHits = shorts.data();
+		int worst = 0;
+		for (int j = 0; j < shade.height; ++j)
+			for (int i = 0; i < shade.width; ++i)
+				worst = std::max(worst, std::abs((int)(gpuReferencePixel(shade, i, j) >> 24) - (int)(gpuReferencePixel(fc, i, j) >> 24)));
+		CHECK(worst <= 1);
+		// the shader's shading shows the short shadow where the processor's lightmap has it
+		Engine p(1200, 600, S(2)); build(p, 100, 50);
+		const int px = (int)((300 - fc.originX) / fc.pixel), py = (int)((200 - fc.originY) / fc.pixel);
+		CHECK(p.darknessAtWorld(300, 200) == 255 && (gpuReferencePixel(fc, px, py) >> 24) >= 250);
+	}
+	{   // nothing about heights reaches the graphics card when none are used
+		Engine e(1200, 600, S(2)); e.setGpuMode(true); build(e, 100, 0);
+		GpuFrame f; e.gpuFrame(f);
+		CHECK(!f.heights && !f.fillShort && f.lights.size() == 1 && f.lights[0].shortHits == nullptr);
+	}
+}
+
 static void test_culling_and_cache() {
 	Engine e(2000, 2000, S());
 	e.setLight(mk(1, 200, 200, 100));
@@ -1955,7 +2040,7 @@ static void test_mask_decoders() {
 int main() {
 	test_grid_counting(); test_grid_count_saturates(); test_open_light(); test_ambient(); test_shadow(); test_layers();
 	test_light_inside_caster();
-	test_light_against_wall(); test_culling_and_cache(); test_selective_invalidation();
+	test_light_against_wall(); test_heights(); test_culling_and_cache(); test_selective_invalidation();
 	test_upsert_and_limits(); test_brightness_sum_clamps(); test_attachment(); test_dynamic_caster();
 	test_clear_obstacles_and_resize(); test_divisors(); test_set_divisor(); test_huge_radius(); test_shaped_casters(); test_resize_changes_cell();
 	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_backdrop_recheck(); test_align(); test_mask_decoders(); test_direct_writers(); test_gpu_matches_cpu(); test_uniform_scroll(); test_soft_compositor(); test_gpu_tiles_edges(); test_gpu_rays(); test_light_shapes(); test_light_images(); test_light_effects(); test_global_illumination(); test_area_light();

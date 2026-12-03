@@ -226,6 +226,8 @@ struct GpuLight {
 	bool areaHide = false;               // area light: all light outside its fill is hidden
 	float spill = 0;                     // light spill (within the radius, by walking), 0..1 in steps of 1/255
 	float ownReach = 0;                  // rays pass through the light's own object up to here (Engine::ownObjectReach)
+	float height = 0;                    // how high above the floor the light hangs, pixels (0 = no height; see walkRay)
+	const float* shortHits = nullptr;    // with heights: per ray its short shadow (where it starts, where it ends), else null
 };
 
 // A grid read back from the graphics card (Engine::lightLevel): rgba floats per cell, rows of w; x, y = its first cell in
@@ -297,6 +299,16 @@ struct GpuFrame {
 	struct Box { int x, y, w, h; };
 	bool maskFull = true;
 	std::vector<Box> maskUpdates;
+	// Heights (see walkRay): the short objects' map, 32 bits per cell over the same cells and boxes as the mask: bit k =
+	// a short object on Lumen layer k, the high 16 bits = the tallest short object's height in pixels. heights = some
+	// light has a height and something is short (else the map is not used, nor made).
+	bool heights = false;
+	float backdropHeight = 0;            // backdrop walls' height in pixels (0 = full height)
+	std::function<void(int x, int y, int w, int h, std::uint32_t* out)> fillShort;
+	std::uint32_t shortAt(int x, int y) const {
+		if (!heights || !fillShort || x < 0 || y < 0 || x >= maskW || y >= maskH) return 0;
+		std::uint32_t v = 0; fillShort(x, y, 1, 1, &v); return v;
+	}
 	std::vector<GpuLight> lights;
 };
 
@@ -383,35 +395,110 @@ inline std::uint32_t gpuSolidBits(int layer, bool backdropsBlock) {
 	return (1u << (std::min)(14, (std::max)(0, layer))) | (backdropsBlock ? kGpuBackdropBit : 0u);
 }
 
-// The ray pass, in C++ (shaders/lumen_gpu.hlsl RayPS mirrors it): distance from light L to the first blocking cell along
-// ray k of L.rays, walking the mask cell by cell (Engine::castRay's algorithm). 1e30 = nothing within reach.
 constexpr float kGpuNoHit = 1e30f;
-inline float gpuReferenceRay(const GpuFrame& f, const GpuLight& L, int k) {
+
+// What a cell holds for the light: open; something on its Lumen layer; a backdrop wall; or either with a height (a short
+// object or short backdrops, see walkRay), h in pixels.
+enum RayCell { kRayOpen, kRayObject, kRayWall, kRayShortObject, kRayShortWall };
+// What grid cell (cx, cy) holds for light L, from the frame's maps (see RayCell; h: a short one's height).
+inline int gpuCellFor(const GpuFrame& f, const GpuLight& L, int cx, int cy, float& h) {
+	const int x = cx - f.maskX, y = cy - f.maskY;
+	const std::uint32_t m = f.maskAt(x, y) & L.solidMask;
+	const bool obj = (m & ~kGpuBackdropBit) != 0;
+	if (m & kGpuBackdropBit) {                       // a wall stops even a light leaving its own object; unless it is short
+		if (f.backdropHeight <= 0) return kRayWall;
+		if (!obj) { h = f.backdropHeight; return kRayShortWall; }
+	}
+	if (obj) return kRayObject;
+	const std::uint32_t s = f.shortAt(x, y);
+	if (s & L.solidMask & ~kGpuBackdropBit) { h = (float)(s >> 16); return kRayShortObject; }
+	return kRayOpen;
+}
+
+// ---- Walking a ray through the wall grid, cell by cell (Amanatides-Woo). One walker for the processor's rays
+// (Engine::castRay), the light level (Engine::levelRay) and the graphics card's (gpuReferenceRay; the shader's RayPS
+// mirrors it line for line).
+//
+// The first full hit along the ray (kGpuNoHit: none within reach) and the first short object's shadow before it: from
+// where the object ends (shortExit) to where its shadow ends (shortEnd); kGpuNoHit: none.
+struct RayHit { float full = kGpuNoHit, shortExit = kGpuNoHit, shortEnd = kGpuNoHit; };
+// Height: a light hanging lightHeight above the floor, an object h tall that ends `exit` from the light: its shadow ends
+// where the line from the light over the object's top reaches the floor (similar triangles).
+inline float shortShadowEnd(float exit, float lightHeight, float h) { return exit * lightHeight / (lightHeight - h); }
+// Rules, in order along the ray:
+//  - The cell the light starts in is passed (cells are coarse: a light just outside a wall can start in one of its cells).
+//  - While still in solid cells from the start: cells of the light's own layer up to ownReach (it is inside its own
+//    object, see Engine::ownObjectReach) and short objects (a ceiling light above a table) are passed; a wall stops it.
+//  - A short object (lower than the light; lightHeight 0 = the light has no height: nothing is short) casts a short
+//    shadow: only the first one is kept, and the ray goes on to the first full hit (a crate before a wall leaves the
+//    wall's shadow as it is).
+// cell(cx, cy, h) gives the cell's RayCell and, for the short ones, writes its height.
+template <class CellFn>
+inline RayHit walkRay(const CellFn& cell, float C, float ox, float oy, float dx, float dy, float maxDist, float ownReach, float lightHeight,
+                      int maxSteps = 1 << 30) {
+	RayHit r;
+	int cx = (int)std::floor(ox / C), cy = (int)std::floor(oy / C);
+	const int sx = dx > 0 ? 1 : -1, sy = dy > 0 ? 1 : -1;
+	const float tdx = dx != 0 ? C / std::fabs(dx) : kGpuNoHit, tdy = dy != 0 ? C / std::fabs(dy) : kGpuNoHit;
+	float tmx = dx > 0 ? ((cx + 1) * C - ox) / dx : dx < 0 ? (cx * C - ox) / dx : kGpuNoHit;
+	float tmy = dy > 0 ? ((cy + 1) * C - oy) / dy : dy < 0 ? (cy * C - oy) / dy : kGpuNoHit;
+	bool leaving = true;        // still in the solid cells the light starts in (the start cell is never looked at)
+	bool inShort = false;       // inside the first short object
+	float shortH = 0;
+	for (int i = 0; i < maxSteps; ++i) {
+		float t;
+		if (tmx < tmy) { t = tmx; cx += sx; tmx += tdx; } else { t = tmy; cy += sy; tmy += tdy; }
+		if (t > maxDist) break;
+		float h = 0;
+		int k = cell(cx, cy, h);
+		if (k == kRayShortObject || k == kRayShortWall) {
+			if (lightHeight > h) {
+				if (leaving) continue;                                   // the light is above it
+				if (r.shortExit >= kGpuNoHit) { inShort = true; shortH = (std::max)(shortH, h); }
+				continue;
+			}
+			k = k == kRayShortObject ? kRayObject : kRayWall;         // as tall as the light, or more: a full hit
+		}
+		if (inShort) { r.shortExit = t; r.shortEnd = shortShadowEnd(t, lightHeight, shortH); inShort = false; }
+		if (k == kRayOpen) { leaving = false; continue; }
+		if (leaving && k == kRayObject && t < ownReach) continue;     // its own object
+		r.full = t;
+		return r;
+	}
+	if (inShort) { r.shortExit = maxDist; r.shortEnd = maxDist; }
+	return r;
+}
+// How much a short shadow (exit, end) leaves of the light at distance dist from it, with edges `soft` wide.
+inline float shortShadowVis(float exit, float end, float dist, float soft) {
+	if (exit >= kGpuNoHit) return 1;
+	const float in = (std::min)(1.0f, (std::max)(0.0f, (dist - exit) / soft)) * (std::min)(1.0f, (std::max)(0.0f, (end - dist) / soft));
+	return 1 - in;
+}
+
+// The ray pass, in C++ (shaders/lumen_gpu.hlsl RayPS mirrors it): distance from light L to the first blocking cell along
+// ray k of L.rays, walking the mask cell by cell (walkRay); with heights, the short shadow too (short: 2 floats, or null).
+inline float gpuReferenceRay(const GpuFrame& f, const GpuLight& L, int k, float* shortOut = nullptr) {
 	const float kPi = 3.14159265358979f;
 	const float C = f.cell;
 	const float a = -kPi + (2 * kPi) * k / L.rays;
 	const float dx = std::cos(a), dy = std::sin(a);
 	if (!rayInShape(L.sp, dx, dy, L.rays)) return kGpuNoHit;   // outside a cone: not cast
 	const float maxDist = L.radius + C + L.edge;
-	int cx = (int)std::floor(L.x / C), cy = (int)std::floor(L.y / C);
-	const int sx = dx > 0 ? 1 : -1, sy = dy > 0 ? 1 : -1;
-	const float tdx = dx != 0 ? C / std::fabs(dx) : kGpuNoHit, tdy = dy != 0 ? C / std::fabs(dy) : kGpuNoHit;
-	float tmx = dx > 0 ? ((cx + 1) * C - L.x) / dx : dx < 0 ? (cx * C - L.x) / dx : kGpuNoHit;
-	float tmy = dy > 0 ? ((cy + 1) * C - L.y) / dy : dy < 0 ? (cy * C - L.y) / dy : kGpuNoHit;
-	bool leaving = true;   // leaving walls at the start: Engine::castRay (passOwnCell)
-	const int maxSteps = (int)(2 * maxDist / C) + 4;
-	for (int i = 0; i < maxSteps; ++i) {
-		float t;
-		if (tmx < tmy) { t = tmx; cx += sx; tmx += tdx; } else { t = tmy; cy += sy; tmy += tdy; }
-		if (t > maxDist) return kGpuNoHit;
-		const std::uint32_t m = f.maskAt(cx - f.maskX, cy - f.maskY) & L.solidMask;
-		if (m == 0) { leaving = false; continue; }
-		if (leaving && (m & kGpuBackdropBit) == 0 && t < L.ownReach) continue;
-		return t;
-	}
-	return kGpuNoHit;
+	const RayHit r = walkRay([&](int cx, int cy, float& h) { return gpuCellFor(f, L, cx, cy, h); }, C, L.x, L.y, dx, dy, maxDist, L.ownReach, L.height,
+	                         (int)(2 * maxDist / C) + 4);
+	if (shortOut) { shortOut[0] = r.shortExit; shortOut[1] = r.shortEnd; }
+	return r.full;
 }
 
+// Short shadows (heights) at distance dist, between the two rays around fractional position fpos (2 floats per ray).
+inline float gpuShortVis(const float* sh, int rays, float fpos, float dist, float soft) {
+	int k0 = (int)std::floor(fpos);
+	const float fr = fpos - (float)k0;
+	k0 %= rays; if (k0 < 0) k0 += rays;
+	const int k1 = k0 + 1 == rays ? 0 : k0 + 1;
+	const float v0 = shortShadowVis(sh[k0 * 2], sh[k0 * 2 + 1], dist, soft), v1 = shortShadowVis(sh[k1 * 2], sh[k1 * 2 + 1], dist, soft);
+	return v0 + (v1 - v0) * fr;
+}
 // Ray k of a light's table nearest to fractional position fpos (in rays), wrapping round (soft shadows sample between rays).
 inline float gpuRayAt(const float* hits, int rays, float fpos) {
 	int k = (int)std::floor(fpos + 0.5f) % rays;
@@ -472,6 +559,7 @@ inline float gpuLightValue(const GpuFrame& f, const GpuLight& L, float wx, float
 				vis = v0 + (v1 - v0) * fr;
 			}
 		}
+		if (L.shortHits) vis *= gpuShortVis(L.shortHits, L.rays, fpos, dist, f.soft);
 	}
 	float prgb[3];
 	const float img = lightImageFactor(L.sp, L.layers, dx, dy, prgb);

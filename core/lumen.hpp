@@ -67,6 +67,8 @@ struct Light {
 	bool areaShadows = true;     // area light: true = the fill plus the light itself (its shape and shadows); false = only
 	                             // the fill, the light itself is not drawn
 	float spill = 0;             // light spill: 0..1 of its brightness, filling the open space within its radius by walking
+	float height = 0;            // how high above the floor it hangs, pixels (0 = no height: every shadow caster is full height
+	                             // for it). Objects lower than the light cast short shadows (see Engine::setObjectHeight).
 	// light images (see LightImage in lumen_gpu.hpp), two of each kind, combined by multiplying; no image = none
 	LightLayer masks[kLightImageLayers], projs[kLightImageLayers];
 	bool hasProjection() const { for (const auto& l : projs) if (l.img) return true; return false; }
@@ -92,6 +94,8 @@ public:
 	int cellsWide() const { return cw_; }
 	int cellsHigh() const { return ch_; }
 	bool hasLayer(int layer) const { return layers_.count(layer) != 0; }
+	bool hasLayerFrom(int layer) const { return layers_.lower_bound(layer) != layers_.end(); }   // any layer id >= layer
+	void dropLayer(int layer) { layers_.erase(layer); }   // frees a layer whose cells are all clear (no change to note)
 	int layerCount() const { return (int)layers_.size(); }
 	std::size_t bytes() const { std::size_t n = 0; for (auto& kv : layers_) n += kv.second.size() * sizeof(Count); return n; }
 	bool solid(int layer, int cx, int cy) const;
@@ -131,6 +135,17 @@ struct View { int camX = 0, camY = 0, width = 640, height = 480; };
 
 // Grid layer that holds backdrop obstacles (read from Fusion's background collision mask). User shadow layers are >= 0.
 constexpr int kBackdropLayer = -1;
+// Heights: shadow casters with a height (Engine::setObjectHeight) are stamped on grid layers of their own, one per Lumen
+// layer and height, so a ray can tell a crate from a wall and how tall it is. They are not walls for anything else (area
+// fills, bounced light, the graphics card's wall map). LIMITATION (edge case): Lumen layers above 16383 share one.
+constexpr int kShortLayerBase = 1 << 24;
+constexpr int kMaxHeight = 65535;   // pixels (the graphics card keeps 16 bits)
+inline int shortLayerId(int layer, int height) {
+	return kShortLayerBase + ((layer < 0 ? 0 : layer > 16383 ? 16383 : layer) << 16) + (height < 1 ? 1 : height > kMaxHeight ? kMaxHeight : height);
+}
+inline bool isShortLayer(int id) { return id >= kShortLayerBase; }
+inline int baseLayerOf(int id) { return isShortLayer(id) ? (id - kShortLayerBase) >> 16 : id; }   // its Lumen layer
+inline int shortLayerHeight(int id) { return (id - kShortLayerBase) & 0xFFFF; }
 
 struct Stats {
 	int lightsTotal = 0, lightsVisible = 0, lightsRecomputed = 0;
@@ -172,6 +187,8 @@ public:
 	// w x h cells of the graphics card's obstacle mask from (cx, cy) (grid cells) into out, row-major: bit k = Lumen layer k
 	// (above 14 share 14), bit 15 = backdrops.
 	void fillGpuMask(int cx, int cy, int w, int h, std::uint16_t* out) const;
+	// The same cells of the short casters' map (heights): bit k = Lumen layer k (as the mask), the tallest height << 16.
+	void fillGpuShort(int cx, int cy, int w, int h, std::uint32_t* out) const;
 	Engine(int frameW, int frameH) : Engine(frameW, frameH, Settings()) {}
 
 	// --- lights ---
@@ -197,6 +214,15 @@ public:
 	bool setAreaFill(int id, float fadeSeconds, bool shadows, bool hideOutside = false);   // area light: fade time, the light
 	                                                                                     // drawn too, all light outside the fill hidden
 	bool setSpill(int id, float amount);        // light spill, 0..1
+	// --- heights (z-axis), in pixels; all opt-in: lights have none, shadow casters and backdrops are full height ---
+	// A light with a height shines over shadow casters lower than itself: they cast a shadow that ends where the line from
+	// the light over their top reaches the floor, and never cover the light. Without heights nothing changes, and costs
+	// nothing.
+	bool setLightHeight(int id, float px);      // 0 = none
+	void setObjectHeight(long obj, float px);   // a shadow caster's height (0 = full height); may be set before it casts
+	float objectHeight(long obj) const;
+	void setBackdropHeight(float px);           // all backdrop walls (0 = full height)
+	float backdropHeight() const { return backdropHeight_; }
 	void advanceTime(double seconds);           // the game's clock, for fades (the extension calls it every frame)
 	// Light level (0..1) at frame point (x, y), as the darkness overlay shows it: ambient light, every enabled light (shape,
 	// shadows, soft shadows, light images, in its position now) and, with the Direct3D 11 GPU method, the area lights' fill,
@@ -342,9 +368,12 @@ private:
 		std::uint64_t hitsVersion = 0;
 		int layer = 0;
 		float ownReach = 0;                      // how far rays pass through the light's own object (see ownObjectReach)
+		float height = 0;                        // the light's height the rays were cast for
+		std::vector<float> shortHits;            // with heights: per ray its short shadow (where it starts, where it ends); else empty
 	};
 	struct Caster {
 		int layer = 0; IRect rect; bool has = false;
+		int gridLayer = 0;                           // the grid layer it is stamped on (its layer, or a short one: see heights)
 		std::uint64_t key = 0;                       // shape key of the stamped silhouette
 		bool usesCells = false;                      // stamped as individual cells (silhouette) rather than a rectangle
 		std::vector<std::pair<int, int>> cells;
@@ -352,9 +381,20 @@ private:
 		                                             // (that fill tells its own light's object moving from a door)
 	};
 	void unstamp(Caster& c);
-	void stamp(Caster& c, const CasterInfo& ci);
+	void stamp(Caster& c, const CasterInfo& ci, long obj);
 	void computeLight(const Light& L, Cache& c, const IRect& region, bool pixels = true, bool castRays = true);
-	float castRay(const ObstacleGrid::Count* a, const ObstacleGrid::Count* b, float ox, float oy, float dx, float dy, float maxDist, float ownReach) const;
+	// What a ray of light L meets in the wall grid (walkRay's cell function, see RayCell in lumen_gpu.hpp), the cells of
+	// one caster left out if `ignore` is set (Engine::lightLevel).
+	struct RayGrids {
+		const ObstacleGrid::Count *a = nullptr, *b = nullptr;     // the light's layer, backdrops (either may be null)
+		std::vector<std::pair<const ObstacleGrid::Count*, float>> shorts;   // short casters on its layer, with their heights
+		float backdropHeight = 0;
+		int cw = 0, ch = 0;
+		bool any() const { return a || b || !shorts.empty(); }
+		int cell(int x, int y, float& h) const;
+	};
+	RayGrids rayGrids(const Light& L) const;
+	RayHit castRay(const RayGrids& g, const Light& L, float dx, float dy, float maxDist, float ownReach) const;
 	// How far from its center a light's rays pass through shadow casters of its own Lumen layer it starts inside (see
 	// castRay): attached to an object, only that object (to its farthest corner; 0 if it casts no shadow on the light's
 	// layer); not attached, as far as they go.
@@ -373,7 +413,7 @@ private:
 	bool cacheMatches(const Cache& c, const Light& L, bool images) const {
 		return c.valid && c.x == L.x && c.y == L.y && c.radius == L.radius && c.brightness == L.brightness && c.falloff == L.falloff &&
 			c.edge == L.edge && c.layer == L.layer && c.shape == L.shape && c.sx == L.sx && c.sy == L.sy && c.rotation == L.rotation &&
-			c.softness == L.softness && c.ownReach == ownObjectReach(L) && (!images || sameImages(c, L));
+			c.softness == L.softness && c.ownReach == ownObjectReach(L) && c.height == L.height && (!images || sameImages(c, L));
 	}
 
 	Settings s_;
@@ -389,6 +429,13 @@ private:
 	bool tintEnabled_ = true;
 	float giStrength_ = 0, giReach_ = 160, giDepth_ = -1;
 	int backdropTarget_ = -1;
+	float backdropHeight_ = 0;
+	std::unordered_map<long, float> objectHeights_;   // set with setObjectHeight (only those with a height)
+	std::unordered_map<int, int> shortUsers_;         // casters stamped on each short grid layer (freed when none is left:
+	                                                  // a height that changes every frame must not keep a grid per height)
+	int gridLayerFor(const Caster& c, long obj) const;
+	bool heightsUsed() const;                         // short casters or short backdrops anywhere
+	bool gpuHeights_ = false;                         // the last gpuFrame had heights (a change sends the maps again)
 	bool dirty_ = true;
 	// Area lights in mode 1 (the whole enclosed space): per light, the cells its fill covers now and, while fading, before.
 	struct AreaRegion {
@@ -443,7 +490,7 @@ private:
 	// the area fill as last composed, for lightLevel (the fields gpuRegionValue / gpuRegionCover read)
 	GpuFrame levelArea_;
 	bool levelSolidAt(float x, float y, const Light* L, const Caster* ignore) const;   // see lightLevel
-	float levelRay(const Light& L, float dx, float dy, float maxDist, const Caster* ignore) const;
+	RayHit levelRay(const Light& L, float dx, float dy, float maxDist, const Caster* ignore) const;
 	std::string regionParams_;                       // the lights' settings the cached fill was made with
 	void fillAreaRegions(GpuFrame& f);
 	bool moved_ = false;       // the lightmap's window moved (scrolling); recomposed unless the picture is uniform
