@@ -1290,7 +1290,10 @@ float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) con
 }
 
 float Engine::ownObjectReach(const Light& L) const {
-	if (!L.attachedObj) return kGpuNoHit;   // placed by events: whatever it sits inside on its layer is taken as its own
+	// Placed by events: with no height, whatever it sits inside on its layer is taken as its own. With a height it is a
+	// light in the scene's 3D space: inside an object as tall as it, or taller, it is covered (dark); over a lower one it
+	// shadows a ring around it (walkRay).
+	if (!L.attachedObj) return L.height > 0 ? 0.0f : kGpuNoHit;
 	const auto it = casters_.find(L.attachedObj);
 	if (it == casters_.end() || !it->second.has || it->second.layer != L.layer) return 0;
 	const IRect& r = it->second.rect;
@@ -1337,6 +1340,7 @@ RayHit Engine::castRay(const RayGrids& g, const Light& L, float dx, float dy, fl
 		float tmx = dx > 0 ? ((cx + 1) * C - ox) / dx : dx < 0 ? (cx * C - ox) / dx : kInf;
 		float tmy = dy > 0 ? ((cy + 1) * C - oy) / dy : dy < 0 ? (cy * C - oy) / dy : kInf;
 		bool leaving = true;
+		float lastOwn = 0;
 		RayHit r;
 		for (;;) {
 			float t;
@@ -1345,8 +1349,8 @@ RayHit Engine::castRay(const RayGrids& g, const Light& L, float dx, float dy, fl
 			if (cx < 0 || cy < 0 || cx >= cw || cy >= ch) { leaving = false; continue; }
 			const size_t i = (size_t)cy * cw + cx;
 			const bool wall = b && b[i];
-			if (!wall && !(a && a[i])) { leaving = false; continue; }
-			if (leaving && !wall && t < ownReach) continue;
+			if (!wall && !(a && a[i])) { if (t - lastOwn > 2 * C) leaving = false; continue; }
+			if (leaving && !wall && t < ownReach) { lastOwn = t; continue; }
 			r.full = t;
 			return r;
 		}

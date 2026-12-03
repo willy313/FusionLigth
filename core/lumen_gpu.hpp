@@ -428,7 +428,11 @@ inline float shortShadowEnd(float exit, float lightHeight, float h) { return exi
 // Rules, in order along the ray:
 //  - The cell the light starts in is passed (cells are coarse: a light just outside a wall can start in one of its cells).
 //  - While still in solid cells from the start: cells of the light's own layer up to ownReach (it is inside its own
-//    object, see Engine::ownObjectReach) are passed; a wall stops it.
+//    object, see Engine::ownObjectReach) are passed, short ones too (its own object casts no shadow on it, whatever their
+//    heights); a wall stops it. Open cells within 2 cells of the last of them do not end that (a notch of the object's
+//    staircase edge: a ray leaving there met its own object again and stopped, a dark streak).
+//    A light with a height that is not attached to an object has no own object (ownReach 0): inside an object of its
+//    layer as tall as it, or taller, it is covered: dark.
 //  - Short objects cast their shadow even from a light above them (the start cell included): a lamp over a table
 //    still shadows a ring of floor around it, as the table's edge hides the floor just past it. (Passing them there
 //    made the shadow vanish over the object and flicker ray by ray at its edge: streaks.)
@@ -448,6 +452,7 @@ inline RayHit walkRay(const CellFn& cell, float C, float ox, float oy, float dx,
 	float tmx = dx > 0 ? ((cx + 1) * C - ox) / dx : dx < 0 ? (cx * C - ox) / dx : kGpuNoHit;
 	float tmy = dy > 0 ? ((cy + 1) * C - oy) / dy : dy < 0 ? (cy * C - oy) / dy : kGpuNoHit;
 	bool leaving = true;        // still in the solid cells the light starts in (the start cell is never looked at)
+	float lastOwn = 0;          // where the ray last went into a cell of its own object
 	bool inShort = false;       // inside short cells that make the shadow
 	float shortH = 0, shortIn = 0;   // the tallest of them, where the ray went in
 	auto close = [&](float t, float end) {   // leaving them at t
@@ -459,7 +464,7 @@ inline RayHit walkRay(const CellFn& cell, float C, float ox, float oy, float dx,
 	{   // the start cell: a light above a short object is in it from the start
 		float h = 0;
 		const int k = cell(cx, cy, h);
-		if ((k == kRayShortObject || k == kRayShortWall) && lightHeight > h) { inShort = true; shortH = h; shortIn = 0; }
+		if ((k == kRayShortObject && ownReach <= 0 || k == kRayShortWall) && lightHeight > h) { inShort = true; shortH = h; shortIn = 0; }
 	}
 	for (int i = 0; i < maxSteps; ++i) {
 		float t;
@@ -467,6 +472,7 @@ inline RayHit walkRay(const CellFn& cell, float C, float ox, float oy, float dx,
 		if (t > maxDist) break;
 		float h = 0;
 		int k = cell(cx, cy, h);
+		if (leaving && (k == kRayObject || k == kRayShortObject) && t < ownReach) { lastOwn = t; continue; }   // its own object
 		if (k == kRayShortObject || k == kRayShortWall) {
 			if (lightHeight > h) {
 				if (!inShort && (r.shortExit >= kGpuNoHit || t <= r.shortEnd)) { inShort = true; shortH = h; shortIn = t; }
@@ -476,8 +482,7 @@ inline RayHit walkRay(const CellFn& cell, float C, float ox, float oy, float dx,
 			k = k == kRayShortObject ? kRayObject : kRayWall;         // as tall as the light, or more: a full hit
 		}
 		if (inShort) close(t, shortShadowEnd(t, lightHeight, shortH));
-		if (k == kRayOpen) { leaving = false; continue; }
-		if (leaving && k == kRayObject && t < ownReach) continue;     // its own object
+		if (k == kRayOpen) { if (t - lastOwn > 2 * C) leaving = false; continue; }
 		r.full = t;
 		return r;
 	}

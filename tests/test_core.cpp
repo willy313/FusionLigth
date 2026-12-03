@@ -378,6 +378,48 @@ static void test_brightness_sum_clamps() {
 	CHECK(e.darknessAtWorld(10, 10) == 255);
 }
 
+// A light inside an object of its layer: attached to it, the object never shadows it (no streaks from rays leaving at a
+// notch of its staircase edge and meeting it again); placed there with a height and not attached, it is covered: dark.
+static void test_covered_light() {
+	Engine::Settings s2 = S(2); s2.cell = 2;
+	auto m = std::make_shared<PixelMask>(); m->w = 32; m->h = 32; m->opaque.assign(1024, 0);
+	for (int y = 0; y < 32; ++y) for (int x = 0; x < 32; ++x) if (std::fabs(x - 15.5f) + std::fabs(y - 15.5f) < 16) m->opaque[(size_t)y * 32 + x] = 1;
+	// lights around the diamond's middle (476, 396), on and off the cells' edges, and near its tips
+	const float spots[][2] = { { 476, 396 }, { 477.3f, 395.1f }, { 470, 396 }, { 476, 386.5f }, { 483.7f, 399.2f }, { 466, 397 } };
+	auto run = [&](float objH, float lightH, bool attached, int& darkSpots, int& litSpots) {
+		darkSpots = litSpots = 0;
+		for (const auto& p : spots) {
+			Engine e(1200, 800, s2);
+			e.addCaster(5, 0); e.setObjectHeight(5, objH);
+			e.updateCasters([&](long, CasterInfo& ci) { ci.rect = { 460, 380, 492, 412 }; ci.mask = m; ci.shapeKey = 1; return true; });
+			Light l = mk(1, p[0], p[1], 400); l.height = lightH; e.setLight(l);
+			if (attached) {
+				e.attach(1, 5, 0, 0, false);
+				e.updateAttachments([&](long obj, float& x, float& y) { if (obj != 5) return false; x = p[0]; y = p[1]; return true; });
+			}
+			e.render(View{ 0, 0, 1200, 800 });
+			int dark = 0, lit = 0;
+			for (int a = 0; a < 360; ++a) {   // a ring 100 px around the light: no light, or all of it, all the way round
+				const float r = a * 3.14159265f / 180;
+				const float v = e.lightLevel(p[0] + 100 * std::cos(r), p[1] + 100 * std::sin(r), 1, 0);
+				if (v == 0) ++dark; else if (v > 0.1f) ++lit;
+			}
+			if (dark == 360) ++darkSpots;
+			if (lit == 360) ++litSpots;
+		}
+	};
+	const int n = (int)(sizeof(spots) / sizeof(spots[0]));
+	int dark, lit;
+	run(32, 32, false, dark, lit); CHECK(dark == n);   // the same height: covered
+	run(32, 20, false, dark, lit); CHECK(dark == n);   // lower
+	run(0, 50, false, dark, lit); CHECK(dark == n);    // inside a full height object
+	run(32, 32, true, dark, lit); CHECK(lit == n);     // attached: its own object never shadows it
+	run(32, 60, true, dark, lit); CHECK(lit == n);     //   not even with a ring when the light is higher
+	run(0, 50, true, dark, lit); CHECK(lit == n);
+	run(0, 0, false, dark, lit); CHECK(lit == n);      // no heights at all: passes what it starts in, as before
+	run(32, 0, false, dark, lit); CHECK(lit == n);     // the light has no height: the object's height does not matter
+}
+
 static void test_attachment() {
 	Engine e(400, 400, S());
 	Light l = mk(1, 0, 0, 80);
@@ -2108,7 +2150,7 @@ static void test_mask_decoders() {
 int main() {
 	test_grid_counting(); test_grid_count_saturates(); test_open_light(); test_ambient(); test_shadow(); test_layers();
 	test_light_inside_caster();
-	test_light_against_wall(); test_heights(); test_culling_and_cache(); test_selective_invalidation();
+	test_light_against_wall(); test_heights(); test_covered_light(); test_culling_and_cache(); test_selective_invalidation();
 	test_upsert_and_limits(); test_brightness_sum_clamps(); test_attachment(); test_dynamic_caster();
 	test_clear_obstacles_and_resize(); test_divisors(); test_set_divisor(); test_huge_radius(); test_shaped_casters(); test_resize_changes_cell();
 	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_backdrop_recheck(); test_align(); test_mask_decoders(); test_direct_writers(); test_gpu_matches_cpu(); test_uniform_scroll(); test_soft_compositor(); test_gpu_tiles_edges(); test_gpu_rays(); test_light_shapes(); test_light_images(); test_light_effects(); test_global_illumination(); test_area_light();

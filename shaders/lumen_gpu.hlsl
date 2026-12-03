@@ -811,13 +811,14 @@ float WalkRay(uint row, int k, out float2 sh)
 	float tmx = dx > 0 ? ((cx + 1) * C - L.a.x) / dx : (dx < 0 ? (cx * C - L.a.x) / dx : NOHIT);
 	float tmy = dy > 0 ? ((cy + 1) * C - L.a.y) / dy : (dy < 0 ? (cy * C - L.a.y) / dy : NOHIT);
 	bool leaving = true;   // still in the solid cells the light starts in (the start cell is never looked at)
+	float lastOwn = 0;     // where the ray last went into a cell of its own object (walkRay)
 	bool inShort = false;   // inside short cells that make the shadow (walkRay: met again inside it they lengthen it)
 	float shortH = 0, shortIn = 0;
 	const int maxSteps = (int)(2 * maxDist / C) + 4;
 	{   // the start cell: a light above a short object is in it from the start (walkRay)
 		float h0;
 		const int c0 = RayCell(cx, cy, bits, h0);
-		if ((c0 == RAY_SHORT_OBJECT || c0 == RAY_SHORT_WALL) && lightHeight > h0) { inShort = true; shortH = h0; shortIn = 0; }
+		if (((c0 == RAY_SHORT_OBJECT && L.b.w <= 0) || c0 == RAY_SHORT_WALL) && lightHeight > h0) { inShort = true; shortH = h0; shortIn = 0; }
 	}
 	[loop] for (int s = 0; s < maxSteps; ++s)
 	{
@@ -826,6 +827,7 @@ float WalkRay(uint row, int k, out float2 sh)
 		if (t > maxDist) break;
 		float h;
 		int c = RayCell(cx, cy, bits, h);
+		if (leaving && (c == RAY_OBJECT || c == RAY_SHORT_OBJECT) && t < L.b.w) { lastOwn = t; continue; }   // its own object
 		if (c == RAY_SHORT_OBJECT || c == RAY_SHORT_WALL)
 		{
 			if (lightHeight > h)
@@ -837,8 +839,7 @@ float WalkRay(uint row, int k, out float2 sh)
 			c = c == RAY_SHORT_OBJECT ? RAY_OBJECT : RAY_WALL;          // as tall as the light, or more: a full hit
 		}
 		if (inShort) { sh = ShortClose(sh, shortIn, t, t * lightHeight / (lightHeight - shortH), C); inShort = false; }
-		if (c == RAY_OPEN) { leaving = false; continue; }
-		if (leaving && c == RAY_OBJECT && t < L.b.w) continue;          // its own object
+		if (c == RAY_OPEN) { if (t - lastOwn > 2 * C) leaving = false; continue; }
 		return t;
 	}
 	if (inShort) sh = ShortClose(sh, shortIn, maxDist, maxDist, C);

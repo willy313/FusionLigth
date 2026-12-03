@@ -394,8 +394,8 @@ PROPERTIES = [
   "updates run slow; moving lights may trail slightly behind. (0 = never skip)", 3, (0, 10)),
  # added in extension version 2 (EXT_VERSION): placed objects are upgraded by DarkEdif with these defaults
  ("heading", "Global light settings", "Light effects on the whole scene", None, None),
- ("checkbox", "Global illumination (DX11)", "Light bounces off walls into the space around them (Direct3D 11 only). On: strength 80, reach 512 pixels, "
-  "depth into walls 0; the Set global illumination action changes these while the game runs", False, None),
+ ("checkbox", "Global illumination (DX11)", "Light bounces off walls into the space around them (Direct3D 11 only). You can change the strength, reach and "
+  "depth into walls in the event editor", False, None),
  # added in extension version 3
  ("spin", "Light image memory limit (MB)", "Memory for light images (masks and projections). Each animation frame is one image; "
   "by quality one takes about 6 KB (0), 22 KB (1), 87 KB (2), 350 KB (3) or 1.4 MB (4), so 32 MB holds about 370 frames at "
