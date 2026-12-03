@@ -1386,6 +1386,17 @@ static void test_global_illumination() {
 		g = { 0.1f, 0.1f, 0.1f, 0.1f }; gpuGiSample(f, g, 4, 4, o); CHECK(o[3] > 0.04f && o[3] < 0.06f && std::fabs(o[0] - o[3]) < 1e-6f);
 		g = { 1, 1, 1, 1 }; gpuGiSample(f, g, 4, 4, o); CHECK(std::fabs(o[3] - 1) < 1e-6f);
 	}
+	{   // white bounced light read back as almost white (low precision) does not tint: no colour at no coverage (white specks)
+		GpuFrame f; f.width = f.height = 4; f.pixel = 2; f.giW = f.giH = 4; f.giCell = 8; f.giStrength = 1;
+		std::vector<float> g;
+		for (int k = 0; k < 16; ++k) { g.push_back(0.996f); g.push_back(1); g.push_back(0.998f); g.push_back(1); }
+		const std::uint32_t p = gpuReferencePixel(f, 1, 1, nullptr, &g);
+		CHECK(p == 0);   // fully lit: nothing drawn, and no colour
+		f.ambient = 0.5f; g.assign(64, 0);
+		for (int k = 0; k < 16; ++k) { g[k * 4] = 0.2f; g[k * 4 + 1] = 0.25f; g[k * 4 + 2] = 0.25f; g[k * 4 + 3] = 0.25f; }   // a real tint still tints
+		const std::uint32_t q = gpuReferencePixel(f, 1, 1, nullptr, &g);
+		CHECK((q >> 24) > 0 && ((q >> 16) & 0xFF) < ((q >> 8) & 0xFF));
+	}
 	{   // inside a thick wall the bounced light reaches the lights' depth into walls from its open side, not deeper
 		Engine t(400, 400, S(2)), t0(400, 400, S(2));
 		for (Engine* e : { &t, &t0 }) {

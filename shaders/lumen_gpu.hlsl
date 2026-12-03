@@ -406,6 +406,14 @@ float FillAt(float2 p, out float3 rgb)
 	return min(1.0, v1 + v2);
 }
 
+// gpuAddTint: a coloured light adds its colour, weighted by how far from white it is; near white counts as white.
+void AddTint(float v, float3 rgb, inout float tw, inout float3 tc)
+{
+	const float wt = 1 - min(rgb.r, min(rgb.g, rgb.b));
+	if (gTint == 0 || wt < 1.0 / 16) return;
+	tw += v * wt; tc += v * wt * rgb;
+}
+
 float4 PSMain(float4 pos : SV_Position) : SV_Target
 {
 	const float2 w = gOrigin + (floor(pos.xy) + 0.5) * gPixel;
@@ -419,11 +427,7 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 		const float v = LightValue(L, w, rgb);
 		if (v <= 0) continue;
 		lit += v;
-		if (gTint != 0 && (rgb.r < 1 || rgb.g < 1 || rgb.b < 1))
-		{
-			const float wt = 1 - min(rgb.r, min(rgb.g, rgb.b)), vw = v * wt;
-			tw += vw; tc += vw * rgb;
-		}
+		AddTint(v, rgb, tw, tc);
 		const float haze = (float)((L.c.y >> 16) & 0xFF) / 255.0;
 		if (haze > 0) { const float hv = haze * v; hw += hv; hc += hv * rgb; }   // haze: lit parts only
 	}
@@ -451,7 +455,7 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 			const float v = min(1.0, gGiP.y * g.a);
 			const float3 rgb = g.rgb / g.a;
 			lit += v; giHere = true;
-			if (gTint != 0 && (rgb.r < 1 || rgb.g < 1 || rgb.b < 1)) { const float wt = 1 - min(rgb.r, min(rgb.g, rgb.b)), vw = v * wt; tw += vw; tc += vw * rgb; }
+			AddTint(v, rgb, tw, tc);
 		}
 	}
 	if (gArP.w > 0)
@@ -476,7 +480,7 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 		if (v > 0)
 		{
 			lit += v;
-			if (gTint != 0 && (rgb.r < 1 || rgb.g < 1 || rgb.b < 1)) { const float wt = 1 - min(rgb.r, min(rgb.g, rgb.b)), vw = v * wt; tw += vw; tc += vw * rgb; }
+			AddTint(v, rgb, tw, tc);
 		}
 	}
 	if (((uint)gArP.w & 4) != 0)
@@ -501,7 +505,9 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 		if (c2 > 0) col = (col * cov * (1 - h) + hc / hw * h) / c2;
 		cov = c2;
 	}
-	if (giHere) cov = saturate(cov + Dither(floor(pos.xy)) / 255.0);
+	// dither against banding in the soft bounced light, only where something is drawn
+	if (giHere && cov > 2 / 255.0) cov = saturate(cov + Dither(floor(pos.xy)) / 255.0);
+	if (cov < 0.5 / 255) col = float3(0, 0, 0);   // nothing drawn: no colour either
 	if (gPremultiply != 0) col *= cov;
 	return float4(col, cov);
 }

@@ -775,6 +775,17 @@ inline float gpuAreaValue(const GpuFrame& f, const std::vector<float>& g, float 
 	return m * (std::min)(1.0f, s[3] / f.arFade);
 }
 
+// Tint: a coloured light adds its colour, weighted by how far from white it is. A colour within kGpuTintMin of white
+// counts as white: global illumination and the area fill keep their colour at low precision, and white light read back
+// as 0.998 must not turn the tint on (it wrote white at almost no coverage, seen as white specks).
+constexpr float kGpuTintMin = 1.0f / 16;
+inline void gpuAddTint(float v, float r, float g, float b, float& tw, float& tr, float& tg, float& tb) {
+	const float w = 1 - (std::min)(r, (std::min)(g, b));
+	if (w < kGpuTintMin) return;
+	const float vw = v * w;
+	tw += vw; tr += vw * r; tg += vw * g; tb += vw * b;
+}
+
 // The pixel shader, in C++: lightmap pixel (i, j) as ARGB (alpha = coverage). Mirrors Engine::computeLight and the colour
 // composition in Engine::render, in floating point.
 // With tiles (as the shader uses them) only the tile's lights are visited; without, every light.
@@ -791,10 +802,7 @@ inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const Gp
 		if (v <= 0) continue;
 		const float r = rgb[0], g = rgb[1], b = rgb[2];
 		lit += v;
-		if (f.tint && (r < 1 || g < 1 || b < 1)) {
-			const float w = 1 - (std::min)(r, (std::min)(g, b)), vw = v * w;
-			tw += vw; tr += vw * r; tg += vw * g; tb += vw * b;
-		}
+		if (f.tint) gpuAddTint(v, r, g, b, tw, tr, tg, tb);
 		if (L.haze > 0) { const float hv = L.haze * v; hw += hv; hzr += hv * r; hzg += hv * g; hzb += hv * b; }   // haze: lit parts only
 	}
 	bool giHere = false;
@@ -815,7 +823,7 @@ inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const Gp
 		if (s4[3] > 0) {
 			const float v = (std::min)(1.0f, f.giStrength * s4[3]), r = s4[0] / s4[3], g = s4[1] / s4[3], b = s4[2] / s4[3];
 			lit += v; giHere = true;
-			if (f.tint && (r < 1 || g < 1 || b < 1)) { const float w = 1 - (std::min)(r, (std::min)(g, b)), vw = v * w; tw += vw; tr += vw * r; tg += vw * g; tb += vw * b; }
+			if (f.tint) gpuAddTint(v, r, g, b, tw, tr, tg, tb);
 		}
 	}
 	auto fillAt = [&](float px, float py, float c[3]) {   // light spill and area light, the brighter one's colour
@@ -840,10 +848,7 @@ inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const Gp
 		}
 		if (v > 0) {
 			lit += v;
-			if (f.tint && (rgb[0] < 1 || rgb[1] < 1 || rgb[2] < 1)) {
-				const float w = 1 - (std::min)(rgb[0], (std::min)(rgb[1], rgb[2])), vw = v * w;
-				tw += vw; tr += vw * rgb[0]; tg += vw * rgb[1]; tb += vw * rgb[2];
-			}
+			if (f.tint) gpuAddTint(v, rgb[0], rgb[1], rgb[2], tw, tr, tg, tb);
 		}
 	}
 	if (f.arHide) {   // an area light hides the light outside its fill: everything lit is scaled by how far it is inside
@@ -866,7 +871,9 @@ inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const Gp
 		}
 		cov = c2;
 	}
-	if (giHere) cov = (std::min)(1.0f, (std::max)(0.0f, cov + gpuDither(i, j) / 255.0f));
+	// Dither against banding in the soft bounced light, only where something is drawn (none where the scene shows as it is).
+	if (giHere && cov > 2 / 255.0f) cov = (std::min)(1.0f, cov + gpuDither(i, j) / 255.0f);
+	if (cov < 0.5f / 255) cr = cg = cb = 0;   // nothing drawn: no colour either, whatever way it is composed
 	if (f.premultiply) { cr *= cov; cg *= cov; cb *= cov; }
 	auto q = [](float x) { return (std::uint32_t)(std::min)(255.0f, (std::max)(0.0f, x * 255.0f + 0.5f)); };
 	return (q(cov) << 24) | (q(cr) << 16) | (q(cg) << 8) | q(cb);
