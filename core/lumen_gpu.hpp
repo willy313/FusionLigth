@@ -488,9 +488,10 @@ inline RayHit walkRay(const CellFn& cell, float C, float ox, float oy, float dx,
 // fades over soft times end / exit (at most 16 times): the height stretches the cells' steps by that much there.
 // (A shadow of no length leaves all of it: with a fade of 0 or -0 a division made it cover everything past it, a square
 // of shadow from a light on a cell's edge.)
-inline float shortShadowVis(float exit, float end, float dist, float soft) {
+// minEndSoft: the far end fades over at least that (gpuShortVis: the gap between two rays there).
+inline float shortShadowVis(float exit, float end, float dist, float soft, float minEndSoft = 0) {
 	if (exit >= kGpuNoHit || !(end > exit)) return 1;
-	const float endSoft = soft * (std::min)(16.0f, (std::max)(1.0f, end / (std::max)(exit, 1.0f)));
+	const float endSoft = (std::max)(minEndSoft, soft * (std::min)(16.0f, (std::max)(1.0f, end / (std::max)(exit, 1.0f))));
 	const float in = (std::min)(1.0f, (std::max)(0.0f, (dist - exit) / soft)) * (std::min)(1.0f, (std::max)(0.0f, (end - dist) / endSoft));
 	return 1 - in;
 }
@@ -512,12 +513,20 @@ inline float gpuReferenceRay(const GpuFrame& f, const GpuLight& L, int k, float*
 }
 
 // Short shadows (heights) at distance dist, between the two rays around fractional position fpos (2 floats per ray).
-inline float gpuShortVis(const float* sh, int rays, float fpos, float dist, float soft) {
+// The far end of a short shadow lies across the rays: blending the two rays' answers drew an object's slanted far side
+// as a staircase (each ray's own hard end, faded into the next). So where both rays have a shadow of the same object,
+// their start and end are blended into one edge (a straight line from ray to ray); elsewhere (a shadow's sides, two
+// different objects) the answers are. Either way the far end fades over at least the gap between the rays there.
+inline float gpuShortVis(const float* sh, int rays, float fpos, float dist, float soft, float cell) {
 	int k0 = (int)std::floor(fpos);
 	const float fr = fpos - (float)k0;
 	k0 %= rays; if (k0 < 0) k0 += rays;
 	const int k1 = k0 + 1 == rays ? 0 : k0 + 1;
-	const float v0 = shortShadowVis(sh[k0 * 2], sh[k0 * 2 + 1], dist, soft), v1 = shortShadowVis(sh[k1 * 2], sh[k1 * 2 + 1], dist, soft);
+	const float x0 = sh[k0 * 2], y0 = sh[k0 * 2 + 1], x1 = sh[k1 * 2], y1 = sh[k1 * 2 + 1];
+	const float gap = dist * 6.2831853f / (float)rays;
+	if (x0 < kGpuNoHit && y0 > x0 && x1 < kGpuNoHit && y1 > x1 && std::fabs(x1 - x0) <= 4 * (gap + cell))
+		return shortShadowVis(x0 + (x1 - x0) * fr, y0 + (y1 - y0) * fr, dist, soft, gap);
+	const float v0 = shortShadowVis(x0, y0, dist, soft, gap), v1 = shortShadowVis(x1, y1, dist, soft, gap);
 	return v0 + (v1 - v0) * fr;
 }
 // Ray k of a light's table nearest to fractional position fpos (in rays), wrapping round (soft shadows sample between rays).
@@ -580,7 +589,7 @@ inline float gpuLightValue(const GpuFrame& f, const GpuLight& L, float wx, float
 				vis = v0 + (v1 - v0) * fr;
 			}
 		}
-		if (L.shortHits) vis *= gpuShortVis(L.shortHits, L.rays, fpos, dist, f.soft);
+		if (L.shortHits) vis *= gpuShortVis(L.shortHits, L.rays, fpos, dist, f.soft, f.cell);
 	}
 	float prgb[3];
 	const float img = lightImageFactor(L.sp, L.layers, dx, dy, prgb);

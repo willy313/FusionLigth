@@ -92,19 +92,25 @@ int LightRays(LightData L) { return (int)((uint)L.b.z & 0xFFF); }
 float LightHeight(LightData L) { return (float)((uint)L.b.z >> 12); }   // pixels above the floor (0 = none)
 
 // shortShadowVis / gpuShortVis in core/lumen_gpu.hpp: how much the short shadows of the rays around fpos leave at dist
-float ShortVis1(float2 s, float dist)
+float ShortVis1(float2 s, float dist, float minEndSoft)
 {
 	if (s.x >= NOHIT || !(s.y > s.x)) return 1;   // (none, or of no length: shortShadowVis)
-	const float endSoft = gSoft * min(16.0, max(1.0, s.y / max(s.x, 1.0)));
+	const float endSoft = max(minEndSoft, gSoft * min(16.0, max(1.0, s.y / max(s.x, 1.0))));
 	return 1 - saturate((dist - s.x) / gSoft) * saturate((s.y - dist) / endSoft);
 }
+// (both rays with a shadow of the same object: their start and end blended into one edge, else their answers; the far
+// end fading over at least the gap between the rays: gpuShortVis)
 float ShortVis(uint row, int rays, float fpos, float dist)
 {
 	int k0 = (int)floor(fpos);
 	const float fr = fpos - (float)k0;
 	k0 = k0 % rays; if (k0 < 0) k0 += rays;
 	const int k1 = (k0 + 1 == rays) ? 0 : k0 + 1;
-	const float v0 = ShortVis1(gShortHits.Load(int3(k0, row, 0)), dist), v1 = ShortVis1(gShortHits.Load(int3(k1, row, 0)), dist);
+	const float2 s0 = gShortHits.Load(int3(k0, row, 0)), s1 = gShortHits.Load(int3(k1, row, 0));
+	const float gap = dist * 6.2831853 / (float)rays;
+	if (s0.x < NOHIT && s0.y > s0.x && s1.x < NOHIT && s1.y > s1.x && abs(s1.x - s0.x) <= 4 * (gap + gCell))
+		return ShortVis1(s0 + (s1 - s0) * fr, dist, gap);
+	const float v0 = ShortVis1(s0, dist, gap), v1 = ShortVis1(s1, dist, gap);
 	return v0 + (v1 - v0) * fr;
 }
 

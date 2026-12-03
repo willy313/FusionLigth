@@ -1454,7 +1454,7 @@ void Engine::computeLight(const Light& L, Cache& c, const IRect& region, bool pi
 					const float v1 = std::min(1.0f, std::max(0.0f, (h1 + tol - dist) / soft));
 					vis = v0 + (v1 - v0) * fr;
 				}
-				if (shorts && vis > 0) vis *= gpuShortVis(shortHit.data(), N, f, dist, soft);
+				if (shorts && vis > 0) vis *= gpuShortVis(shortHit.data(), N, f, dist, soft, C);
 			}
 			float prgb[3];
 			const float img = images ? lightImageFactor(sp, lay, wx, wy, prgb) : 1.0f;
