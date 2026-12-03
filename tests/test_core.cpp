@@ -1505,6 +1505,14 @@ static void test_light_images() {
 	auto bar = img([](int x, int) { return (x >= 56 && x < 72) ? 0xFF000000u : 0x00FFFFFFu; });   // a black vertical bar, transparent around
 	auto red = img([](int, int) { return 0xFFFF0000u; });
 	auto lit = [&](Engine& e, float x, float y) { return e.darknessAtWorld(x, y) < 200; };
+	{   // a black mask that covers the light blocks it right up to the image's edge, at every level (no line of light)
+		auto black = img([](int, int) { return 0xFF000000u; });
+		for (float lod : { 0.0f, 2.0f, 5.0f }) for (float u : { 0.001f, 0.999f }) {
+			float s[4]; sampleLightImage(*black, u, 0.5f, lod, false, s); CHECK(s[3] > 0.99f);
+			sampleLightImage(*black, 0.5f, u, lod, false, s); CHECK(s[3] > 0.99f);
+		}
+		float s[4]; sampleLightImage(*black, 1.01f, 0.5f, 0, false, s); CHECK(s[3] == 0);   // outside: transparent
+	}
 	{
 		Engine e(400, 400, S(2)); e.setLight(mk(1, 200, 200, 150));
 		CHECK(e.setMask(1, 0, bar)); e.render(W);

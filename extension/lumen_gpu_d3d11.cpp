@@ -162,8 +162,9 @@ public:
 			sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR; sd.MaxLOD = D3D11_FLOAT32_MAX; sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
 			sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
 			if (FAILED(dev_->CreateSamplerState(&sd, &wrapSmp_))) { err = "light image sampler not created"; return false; }
-			sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_BORDER;   // (transparent outside the image)
-			sd.BorderColor[0] = sd.BorderColor[1] = sd.BorderColor[2] = sd.BorderColor[3] = 0;
+			// untiled: the edge pixels carry on (outside the image the shader takes it as transparent; a transparent
+			// border would blend into the edge pixels and let a line of light through a mask that covers the light)
+			sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
 			if (FAILED(dev_->CreateSamplerState(&sd, &clampSmp_))) { err = "light image sampler not created"; return false; }
 		}
 		return ensureHits(16, err) && ensureMask(1, 1, err);

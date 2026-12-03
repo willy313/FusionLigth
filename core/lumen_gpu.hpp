@@ -101,8 +101,8 @@ struct LightImage {
 		}
 	}
 };
-// One level, bilinear at (u, v), channels 0..1: r, g, b, a. wrap: the image repeats (tiled), else outside it is transparent
-// (r, g, b, a 0: no mask, no tint). The graphics card's samplers do the same (linear; wrap, or border 0).
+// One level, bilinear at (u, v), channels 0..1: r, g, b, a. wrap: the image repeats (tiled), else its edge pixels carry on
+// (sampleLightImage makes the outside transparent). The graphics card's samplers do the same (linear; wrap, or clamp).
 inline void sampleLightImageLevel(const LightImage& im, int level, float u, float v, bool wrap, float out[4]) {
 	const int S = (std::max)(1, im.size >> level);
 	const std::vector<std::uint32_t>& P = im.mips[(size_t)level];
@@ -111,7 +111,7 @@ inline void sampleLightImageLevel(const LightImage& im, int level, float u, floa
 	const float ax = fx - ix, ay = fy - iy;
 	auto at = [&](int x, int y) {
 		if (wrap) { x %= S; if (x < 0) x += S; y %= S; if (y < 0) y += S; }
-		else if (x < 0 || y < 0 || x >= S || y >= S) return 0u;      // outside the image: transparent
+		else { x = (std::min)(S - 1, (std::max)(0, x)); y = (std::min)(S - 1, (std::max)(0, y)); }
 		return P[(size_t)y * S + x];
 	};
 	const std::uint32_t p00 = at(ix, iy), p10 = at(ix + 1, iy), p01 = at(ix, iy + 1), p11 = at(ix + 1, iy + 1);
@@ -123,8 +123,11 @@ inline void sampleLightImageLevel(const LightImage& im, int level, float u, floa
 		out[c] = top + (bot - top) * ay;
 	}
 }
-// Trilinear: between the two levels around lod (0 = full size), as the graphics card's SampleLevel.
+// Trilinear: between the two levels around lod (0 = full size), as the graphics card's SampleLevel. An untiled image is
+// transparent outside itself (r, g, b, a 0: no mask, no tint), with a sharp edge: blending its edge pixels with the
+// transparent outside would let a line of light through a mask that covers the whole light.
 inline void sampleLightImage(const LightImage& im, float u, float v, float lod, bool wrap, float out[4]) {
+	if (!wrap && (u < 0 || v < 0 || u > 1 || v > 1)) { out[0] = out[1] = out[2] = out[3] = 0; return; }
 	const int last = (int)im.mips.size() - 1;
 	lod = (std::min)((float)last, (std::max)(0.0f, lod));
 	const int l0 = (int)std::floor(lod), l1 = (std::min)(last, l0 + 1);

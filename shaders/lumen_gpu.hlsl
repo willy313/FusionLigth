@@ -45,7 +45,7 @@ Texture2DArray<float4> gImg2 : register(t12);   // 128 x 128
 Texture2DArray<float4> gImg3 : register(t13);   // 256 x 256
 Texture2DArray<float4> gImg4 : register(t14);   // 512 x 512
 SamplerState gWrapSampler : register(s0);       // linear, between levels, repeating
-SamplerState gClampSampler : register(s1);      // linear, between levels, transparent outside the image (border 0)
+SamplerState gClampSampler : register(s1);      // linear, between levels, edge pixels carry on (see OutsideImage)
 static const float GI_FLOOR = 0.05;           // kGiFloor in core/lumen_gpu.hpp
 Texture2D<float4> gGi : register(t5);     // global illumination grid (PSMain: the result; GIStepPS: the previous step)
 static const uint TILE = 32;              // kGpuTile in core/lumen_gpu.hpp
@@ -131,6 +131,9 @@ float4 SampleLayer(uint q, float3 uvs, float lod, bool wrap)
 	return gImg4.SampleLevel(gClampSampler, uvs, lod);
 }
 
+// An untiled image is transparent outside itself (no mask, no tint).
+bool OutsideImage(float u, float v) { return u < 0 || v < 0 || u > 1 || v > 1; }
+
 // lightImageFactor in core/lumen_gpu.hpp: brightness factor of the masks and projections; rgb = projection colour.
 float LightImages(LightData L, float2 dv, out float3 rgb)
 {
@@ -153,7 +156,8 @@ float LightImages(LightData L, float2 dv, out float3 rgb)
 		if ((fl & 1) == 0) continue;
 		const float dx = (cu - t.x) / sc.x + 0.5 - i.z, dy = (cv - t.y) / sc.y + 0.5 - i.w;   // lightImageUV
 		const float u = i.z + dx * t.z - dy * t.w, v = i.w + dx * t.w + dy * t.z;
-		const float4 s = SampleLayer((fl >> 4) & 7, float3(u, v, (float)((fl >> 8) & 0xFFFF)), i.y, (fl & 2) != 0);
+		const bool wrap = (fl & 2) != 0;
+		const float4 s = !wrap && OutsideImage(u, v) ? float4(0, 0, 0, 0) : SampleLayer((fl >> 4) & 7, float3(u, v, (float)((fl >> 8) & 0xFFFF)), i.y, wrap);
 		if (n < 2)
 		{
 			const float lum = (s.r + s.g + s.b) / 3;
