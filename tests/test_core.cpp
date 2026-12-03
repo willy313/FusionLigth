@@ -418,6 +418,32 @@ static void test_covered_light() {
 	run(0, 50, true, dark, lit); CHECK(lit == n);
 	run(0, 0, false, dark, lit); CHECK(lit == n);      // no heights at all: passes what it starts in, as before
 	run(32, 0, false, dark, lit); CHECK(lit == n);     // the light has no height: the object's height does not matter
+
+	// Every ray the graphics card casts (exactly up, down and sideways too), 2 px cells, the light at whole pixels all over
+	// the diamond: no ray may stop. (A ray leaving the coarse staircase edge, running beside it and touching a corner cell
+	// further on was taken for another object: thin dark lines from the light.)
+	// (the diamond of the report: 544 opaque pixels of 32 x 32)
+	auto m5 = std::make_shared<PixelMask>(); m5->w = 32; m5->h = 32; m5->opaque.assign(1024, 0);
+	for (int y = 0; y < 32; ++y) for (int x = 0; x < 32; ++x) if (std::fabs(x - 15.5f) + std::fabs(y - 15.5f) < 16.5f) m5->opaque[(size_t)y * 32 + x] = 1;
+	for (int mode = 0; mode < 3; ++mode) {   // not attached, no heights; attached, the same height; attached, no heights
+		int blocked = 0, tried = 0;
+		for (int my = 0; my < 32; my += 2) for (int mx = 1; mx < 32; mx += 2) {
+			if (!m5->at(mx, my)) continue;
+			const int l = 500 - mx, t = 300 - my;
+			Engine e(1000, 600, s2);
+			e.addCaster(5, 0);
+			if (mode == 1) e.setObjectHeight(5, 32);
+			e.updateCasters([&](long, CasterInfo& ci) { ci.rect = { l, t, l + 32, t + 32 }; ci.mask = m5; ci.shapeKey = 1; return true; });
+			Light L = mk(1, 500, 300, 700); if (mode == 1) L.height = 32; e.setLight(L);
+			if (mode > 0) { e.attach(1, 5, mx - 16.0f, my - 16.0f, false); e.updateAttachments([&](long, float& x, float& y) { x = l + 16.0f; y = t + 16.0f; return true; }); }
+			e.setGpuMode(true); e.setGpuRays(true); e.render(View{ 0, 0, 1000, 600 });
+			GpuFrame f; e.gpuFrame(f);
+			if (f.lights.size() != 1) { ++blocked; continue; }
+			++tried;
+			for (int k = 0; k < f.lights[0].rays; ++k) if (gpuReferenceRay(f, f.lights[0], k) < 600) { ++blocked; break; }
+		}
+		CHECK(tried > 50 && blocked == 0);
+	}
 }
 
 static void test_attachment() {

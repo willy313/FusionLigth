@@ -419,7 +419,7 @@ void Engine::gpuFrame(GpuFrame& f) {
 		// displaced by however far it had moved, which showed on slow machines with fast lights.
 		GpuLight g;
 		g.id = id; g.x = c.x; g.y = c.y; g.radius = c.radius; g.brightness = c.brightness; g.falloff = c.falloff; g.edge = c.edge;
-		g.ownReach = c.ownReach; g.height = c.height;
+		g.own = c.own; g.height = c.height;
 		g.color = L->color; g.solidMask = gpuSolidBits(c.layer, backdropAffects(c.layer));
 		g.sp = makeShapeParams(c.shape, c.radius, c.sx, c.sy, c.rotation, c.softness, c.falloff);
 		imageLayers(*L, f.pixel, g.layers);               // applied while shading: a new animation frame or a scroll needs no new rays
@@ -1075,13 +1075,13 @@ void Engine::unstamp(Caster& c) {
 		auto it = shortUsers_.find(c.gridLayer);
 		if (it != shortUsers_.end() && --it->second <= 0) { shortUsers_.erase(it); grid_.dropLayer(c.gridLayer); }
 	}
-	c.has = false; c.usesCells = false; c.cells.clear();
+	c.has = false; c.usesCells = false; c.cells.clear(); c.mask.reset();
 }
 
 // Marks the grid cells that the caster covers. With a mask a cell is solid when any of 3x3 sample points inside it
 // (and inside the caster's rectangle) hits an opaque pixel; without one the whole rectangle is solid.
 void Engine::stamp(Caster& c, const CasterInfo& ci, long obj) {
-	c.rect = ci.rect; c.key = ci.shapeKey; c.has = true;
+	c.rect = ci.rect; c.key = ci.shapeKey; c.has = true; c.mask = ci.mask;
 	c.gridLayer = gridLayerFor(c, obj);
 	if (isShortLayer(c.gridLayer)) ++shortUsers_[c.gridLayer];
 	noteMove(c.moves, c.rect);
@@ -1183,7 +1183,7 @@ bool Engine::levelSolidAt(float x, float y, const Light* L, const Caster* ignore
 // ignored caster's own cells left out.
 RayHit Engine::levelRay(const Light& L, float dx, float dy, float maxDist, const Caster* ignore) const {
 	const RayGrids g = rayGrids(L);
-	if (!ignore || !ignore->has) return castRay(g, L, dx, dy, maxDist, ownObjectReach(L));
+	if (!ignore || !ignore->has) return castRay(g, L, dx, dy, maxDist, ownObjectCells(L));
 	// the ignored caster's grid layer, and whether it covers cell (x, y)
 	const ObstacleGrid::Count* own = grid_.layerData(ignore->gridLayer);
 	const int ic = grid_.cell();
@@ -1203,7 +1203,7 @@ RayHit Engine::levelRay(const Light& L, float dx, float dy, float maxDist, const
 		for (auto& s : w.shorts) if (s.first == own) s.first = nullptr;
 		return w.cell(x, y, h);
 	};
-	return walkRay(cell, (float)ic, L.x, L.y, dx, dy, maxDist, ownObjectReach(L), L.height);
+	return walkRay(cell, (float)ic, L.x, L.y, dx, dy, maxDist, ownObjectCells(L), L.height);
 }
 
 float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) const {
@@ -1289,16 +1289,43 @@ float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) con
 	return std::min(1.0f, (onlyLight < 0 ? ambient_ : 0.0f) + lit);
 }
 
-float Engine::ownObjectReach(const Light& L) const {
-	// Placed by events: with no height, whatever it sits inside on its layer is taken as its own. With a height it is a
-	// light in the scene's 3D space: inside an object as tall as it, or taller, it is covered (dark); over a lower one it
-	// shadows a ring around it (walkRay).
-	if (!L.attachedObj) return L.height > 0 ? 0.0f : kGpuNoHit;
-	const auto it = casters_.find(L.attachedObj);
-	if (it == casters_.end() || !it->second.has || it->second.layer != L.layer) return 0;
-	const IRect& r = it->second.rect;
-	const float fx = std::max(std::fabs(r.l - L.x), std::fabs(r.r - L.x)), fy = std::max(std::fabs(r.t - L.y), std::fabs(r.b - L.y));
-	return std::sqrt(fx * fx + fy * fy) + (float)grid_.cell();
+OwnCells Engine::ownObjectCells(const Light& L) const {
+	OwnCells o;
+	const int C = grid_.cell();
+	const int lx = (int)std::floor(L.x / C), ly = (int)std::floor(L.y / C);
+	auto add = [&](const IRect& r) {
+		const int x0 = floorDiv(r.l, C), y0 = floorDiv(r.t, C), x1 = ceilDiv(r.r, C), y1 = ceilDiv(r.b, C);
+		if (!o.any()) { o.x0 = x0; o.y0 = y0; o.x1 = x1; o.y1 = y1; return; }
+		o.x0 = std::min(o.x0, x0); o.y0 = std::min(o.y0, y0); o.x1 = std::max(o.x1, x1); o.y1 = std::max(o.y1, y1);
+	};
+	if (L.attachedObj) {
+		const auto it = casters_.find(L.attachedObj);
+		if (it == casters_.end() || !it->second.has || it->second.layer != L.layer) return o;
+		add(it->second.rect);
+	} else {
+		// Placed by events: with no height, the objects of its layer it sits inside are its own (a lamp placed in a lamp
+		// object). With a height it is a light in the scene's 3D space: inside an object as tall as it, or taller, it is
+		// covered (dark); over a lower one it shadows a ring around it (walkRay).
+		if (L.height > 0) return o;
+		// Inside one: the pixel under it is opaque (its cell may still be open: a cell is solid when half its pixels are).
+		// Looked for only when a cell of its layer around it is solid: a light in open space costs a few looks.
+		if (!heightsUsed()) {
+			const ObstacleGrid::Count* a = grid_.layerData(L.layer);
+			bool near = false;
+			for (int y = ly - 1; y <= ly + 1 && a && !near; ++y)
+				for (int x = lx - 1; x <= lx + 1; ++x)
+					if (x >= 0 && y >= 0 && x < grid_.cellsWide() && y < grid_.cellsHigh() && a[(size_t)y * grid_.cellsWide() + x]) { near = true; break; }
+			if (!near) return o;
+		}
+		for (const auto& kv : casters_)
+			if (kv.second.layer == L.layer && kv.second.covers(L.x, L.y)) add(kv.second.rect);
+		for (const auto& r : rects_)   // obstacles added as rectangles
+			if (r.first == L.layer && L.x >= r.second.l && L.x < r.second.r && L.y >= r.second.t && L.y < r.second.b) add(r.second);
+	}
+	if (!o.any()) return o;
+	o.x0 = std::max(o.x0, lx - 127); o.y0 = std::max(o.y0, ly - 127); o.x1 = std::min(o.x1, lx + 127); o.y1 = std::min(o.y1, ly + 127);
+	if (!o.any()) o = OwnCells{};
+	return o;
 }
 
 Engine::RayGrids Engine::rayGrids(const Light& L) const {
@@ -1327,7 +1354,7 @@ int Engine::RayGrids::cell(int x, int y, float& h) const {
 }
 
 // The layers are read through raw pointers: this loop is the hot path of a light rebuild.
-RayHit Engine::castRay(const RayGrids& g, const Light& L, float dx, float dy, float maxDist, float ownReach) const {
+RayHit Engine::castRay(const RayGrids& g, const Light& L, float dx, float dy, float maxDist, const OwnCells& own) const {
 	if (g.shorts.empty() && g.backdropHeight <= 0) {
 		// No heights: only full cells, walkRay's rules for them in a tight loop of their own (heights must cost nothing
 		// when they are not used).
@@ -1339,23 +1366,21 @@ RayHit Engine::castRay(const RayGrids& g, const Light& L, float dx, float dy, fl
 		const float tdx = dx != 0 ? C / std::fabs(dx) : kInf, tdy = dy != 0 ? C / std::fabs(dy) : kInf;
 		float tmx = dx > 0 ? ((cx + 1) * C - ox) / dx : dx < 0 ? (cx * C - ox) / dx : kInf;
 		float tmy = dy > 0 ? ((cy + 1) * C - oy) / dy : dy < 0 ? (cy * C - oy) / dy : kInf;
-		bool leaving = true;
-		float lastOwn = 0;
 		RayHit r;
 		for (;;) {
 			float t;
 			if (tmx < tmy) { t = tmx; cx += sx; tmx += tdx; } else { t = tmy; cy += sy; tmy += tdy; }
 			if (t > maxDist) return r;
-			if (cx < 0 || cy < 0 || cx >= cw || cy >= ch) { leaving = false; continue; }
+			if (cx < 0 || cy < 0 || cx >= cw || cy >= ch) continue;
 			const size_t i = (size_t)cy * cw + cx;
 			const bool wall = b && b[i];
-			if (!wall && !(a && a[i])) { if (t - lastOwn > 2 * C) leaving = false; continue; }
-			if (leaving && !wall && t < ownReach) { lastOwn = t; continue; }
+			if (!wall && !(a && a[i])) continue;
+			if (!wall && own.in(cx, cy)) continue;      // its own object
 			r.full = t;
 			return r;
 		}
 	}
-	return walkRay([&](int x, int y, float& h) { return g.cell(x, y, h); }, (float)grid_.cell(), L.x, L.y, dx, dy, maxDist, ownReach, L.height);
+	return walkRay([&](int x, int y, float& h) { return g.cell(x, y, h); }, (float)grid_.cell(), L.x, L.y, dx, dy, maxDist, own, L.height);
 }
 
 void Engine::computeLight(const Light& L, Cache& c, const IRect& region, bool pixels, bool castRays) {
@@ -1379,7 +1404,7 @@ void Engine::computeLight(const Light& L, Cache& c, const IRect& region, bool pi
 	std::vector<float> hit, shortHit;
 	const RayGrids grids = rayGrids(L);
 	const ObstacleGrid::Count *la = grids.a, *lb = grids.b;
-	const float own = c.ownReach = ownObjectReach(L);
+	const OwnCells own = c.own = ownObjectCells(L);
 	// short shadows only from a light with a height, over short casters or backdrops (else they are full height for it)
 	const bool shorts = L.height > 0 && (!grids.shorts.empty() || (lb && grids.backdropHeight > 0));
 	c.shortHits.clear();

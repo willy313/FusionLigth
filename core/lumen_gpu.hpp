@@ -208,6 +208,20 @@ inline bool rayInShape(const ShapeParams& p, float rdx, float rdy, int rays) {
 }
 constexpr int kGpuMaxRays = 4096;    // rays per light at most (row width of the hits texture); the setting caps it lower
 
+// The cells of a light's own object (Engine::ownObjectCells): a rectangle, x0..x1 and y0..y1 exclusive, in grid cells,
+// within 127 cells of the light's own cell (the graphics card gets it as four bytes; see LightData.b.w). Empty: none.
+struct OwnCells {
+	int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+	bool any() const { return x1 > x0 && y1 > y0; }
+	bool in(int x, int y) const { return x >= x0 && x < x1 && y >= y0 && y < y1; }
+	bool operator==(const OwnCells& o) const { return x0 == o.x0 && y0 == o.y0 && x1 == o.x1 && y1 == o.y1; }
+	// packed for the graphics card, relative to cell (lx, ly): (x0, y0, x1, y1) - (lx, ly) + 128, a byte each; 0 = none
+	std::uint32_t pack(int lx, int ly) const {
+		if (!any()) return 0;
+		return (std::uint32_t)(x0 - lx + 128) | (std::uint32_t)(y0 - ly + 128) << 8 | (std::uint32_t)(x1 - lx + 128) << 16 | (std::uint32_t)(y1 - ly + 128) << 24;
+	}
+};
+
 struct GpuLight {
 	int id = 0;
 	float x = 0, y = 0, radius = 1, brightness = 1, falloff = 2, edge = 2;
@@ -225,7 +239,7 @@ struct GpuLight {
 	bool areaShadows = true;             // area light: false = only its fill shows, the light itself is not drawn
 	bool areaHide = false;               // area light: all light outside its fill is hidden
 	float spill = 0;                     // light spill (within the radius, by walking), 0..1 in steps of 1/255
-	float ownReach = 0;                  // rays pass through the light's own object up to here (Engine::ownObjectReach)
+	OwnCells own;                        // rays pass object cells here: the light's own object (Engine::ownObjectCells)
 	float height = 0;                    // how high above the floor the light hangs, pixels (0 = no height; see walkRay)
 	const float* shortHits = nullptr;    // with heights: per ray its short shadow (where it starts, where it ends), else null
 };
@@ -427,12 +441,12 @@ struct RayHit { float full = kGpuNoHit, shortExit = kGpuNoHit, shortEnd = kGpuNo
 inline float shortShadowEnd(float exit, float lightHeight, float h) { return exit * lightHeight / (lightHeight - h); }
 // Rules, in order along the ray:
 //  - The cell the light starts in is passed (cells are coarse: a light just outside a wall can start in one of its cells).
-//  - While still in solid cells from the start: cells of the light's own layer up to ownReach (it is inside its own
-//    object, see Engine::ownObjectReach) are passed, short ones too (its own object casts no shadow on it, whatever their
-//    heights); a wall stops it. Open cells within 2 cells of the last of them do not end that (a notch of the object's
-//    staircase edge: a ray leaving there met its own object again and stopped, a dark streak).
-//    A light with a height that is not attached to an object has no own object (ownReach 0): inside an object of its
-//    layer as tall as it, or taller, it is covered: dark.
+//  - Object cells (short ones too) inside `own`, the cells of the light's own object (Engine::ownObjectCells), are passed
+//    wherever the ray meets them: its own object casts no shadow on it, whatever the heights. A wall stops it.
+//    (Telling its own object by the ray's path, solid cells from the start, failed at coarse staircase edges: a ray left
+//    the object, ran beside its edge and touched one of its corner cells further on, a thin dark line from the light.)
+//    A light with a height that is not attached to an object has no own object: inside an object of its layer as tall
+//    as it, or taller, it is covered: dark.
 //  - Short objects cast their shadow even from a light above them (the start cell included): a lamp over a table
 //    still shadows a ring of floor around it, as the table's edge hides the floor just past it. (Passing them there
 //    made the shadow vanish over the object and flicker ray by ray at its edge: streaks.)
@@ -443,7 +457,7 @@ inline float shortShadowEnd(float exit, float lightHeight, float h) { return exi
 //    starts past them. Without that a ray here and there got a shadow far too short: bright streaks through it.
 // cell(cx, cy, h) gives the cell's RayCell and, for the short ones, writes its height.
 template <class CellFn>
-inline RayHit walkRay(const CellFn& cell, float C, float ox, float oy, float dx, float dy, float maxDist, float ownReach, float lightHeight,
+inline RayHit walkRay(const CellFn& cell, float C, float ox, float oy, float dx, float dy, float maxDist, const OwnCells& own, float lightHeight,
                       int maxSteps = 1 << 30) {
 	RayHit r;
 	int cx = (int)std::floor(ox / C), cy = (int)std::floor(oy / C);
@@ -451,8 +465,6 @@ inline RayHit walkRay(const CellFn& cell, float C, float ox, float oy, float dx,
 	const float tdx = dx != 0 ? C / std::fabs(dx) : kGpuNoHit, tdy = dy != 0 ? C / std::fabs(dy) : kGpuNoHit;
 	float tmx = dx > 0 ? ((cx + 1) * C - ox) / dx : dx < 0 ? (cx * C - ox) / dx : kGpuNoHit;
 	float tmy = dy > 0 ? ((cy + 1) * C - oy) / dy : dy < 0 ? (cy * C - oy) / dy : kGpuNoHit;
-	bool leaving = true;        // still in the solid cells the light starts in (the start cell is never looked at)
-	float lastOwn = 0;          // where the ray last went into a cell of its own object
 	bool inShort = false;       // inside short cells that make the shadow
 	float shortH = 0, shortIn = 0;   // the tallest of them, where the ray went in
 	auto close = [&](float t, float end) {   // leaving them at t
@@ -464,7 +476,7 @@ inline RayHit walkRay(const CellFn& cell, float C, float ox, float oy, float dx,
 	{   // the start cell: a light above a short object is in it from the start
 		float h = 0;
 		const int k = cell(cx, cy, h);
-		if ((k == kRayShortObject && ownReach <= 0 || k == kRayShortWall) && lightHeight > h) { inShort = true; shortH = h; shortIn = 0; }
+		if (((k == kRayShortObject && !own.in(cx, cy)) || k == kRayShortWall) && lightHeight > h) { inShort = true; shortH = h; shortIn = 0; }
 	}
 	for (int i = 0; i < maxSteps; ++i) {
 		float t;
@@ -472,7 +484,7 @@ inline RayHit walkRay(const CellFn& cell, float C, float ox, float oy, float dx,
 		if (t > maxDist) break;
 		float h = 0;
 		int k = cell(cx, cy, h);
-		if (leaving && (k == kRayObject || k == kRayShortObject) && t < ownReach) { lastOwn = t; continue; }   // its own object
+		if ((k == kRayObject || k == kRayShortObject) && own.in(cx, cy)) continue;   // its own object
 		if (k == kRayShortObject || k == kRayShortWall) {
 			if (lightHeight > h) {
 				if (!inShort && (r.shortExit >= kGpuNoHit || t <= r.shortEnd)) { inShort = true; shortH = h; shortIn = t; }
@@ -482,7 +494,7 @@ inline RayHit walkRay(const CellFn& cell, float C, float ox, float oy, float dx,
 			k = k == kRayShortObject ? kRayObject : kRayWall;         // as tall as the light, or more: a full hit
 		}
 		if (inShort) close(t, shortShadowEnd(t, lightHeight, shortH));
-		if (k == kRayOpen) { if (t - lastOwn > 2 * C) leaving = false; continue; }
+		if (k == kRayOpen) continue;
 		r.full = t;
 		return r;
 	}
@@ -511,7 +523,7 @@ inline float gpuReferenceRay(const GpuFrame& f, const GpuLight& L, int k, float*
 	if (shortOut) shortOut[0] = shortOut[1] = kGpuNoHit;
 	if (!rayInShape(L.sp, dx, dy, L.rays)) return kGpuNoHit;   // outside a cone: not cast
 	const float maxDist = L.radius + C + L.edge;
-	const RayHit r = walkRay([&](int cx, int cy, float& h) { return gpuCellFor(f, L, cx, cy, h); }, C, L.x, L.y, dx, dy, maxDist, L.ownReach, L.height,
+	const RayHit r = walkRay([&](int cx, int cy, float& h) { return gpuCellFor(f, L, cx, cy, h); }, C, L.x, L.y, dx, dy, maxDist, L.own, L.height,
 	                         (int)(2 * maxDist / C) + 4);
 	if (shortOut) { shortOut[0] = r.shortExit; shortOut[1] = r.shortEnd; }
 	return r.full;

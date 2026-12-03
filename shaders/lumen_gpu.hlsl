@@ -22,8 +22,8 @@ cbuffer Frame : register(b0)
 struct LightData
 {
 	float4 a;   // x, y, radius (reach), brightness
-	float4 b;   // falloff, edge, rays + 4096 x height (LightRays, LightHeight), own reach (rays pass through the light's own
-	            // object up to here; see RayPS)
+	float4 b;   // falloff, edge, rays + 4096 x height (LightRays, LightHeight), own object's cells (asuint: OwnCells::pack in
+	            // core/lumen_gpu.hpp, four bytes relative to the light's cell + 128; 0 = none; see WalkRay)
 	uint4 c;    // colour 0xRRGGBB | soft shadow size in pixels << 24, solid mask (16 bits) | haze 0-255 << 16,
 	            // shape (bits 0-7) | light image record + 1 (8-23, 0 = no images; see gLayers) | area no-shadow (24-31), edge fade (asfloat)
 	float4 d;   // shape: ellipse / rectangle X and Y radius, or cone sin / cos of half its width; then cos / sin of the rotation
@@ -810,15 +810,18 @@ float WalkRay(uint row, int k, out float2 sh)
 	const float tdx = dx != 0 ? C / abs(dx) : NOHIT, tdy = dy != 0 ? C / abs(dy) : NOHIT;
 	float tmx = dx > 0 ? ((cx + 1) * C - L.a.x) / dx : (dx < 0 ? (cx * C - L.a.x) / dx : NOHIT);
 	float tmy = dy > 0 ? ((cy + 1) * C - L.a.y) / dy : (dy < 0 ? (cy * C - L.a.y) / dy : NOHIT);
-	bool leaving = true;   // still in the solid cells the light starts in (the start cell is never looked at)
-	float lastOwn = 0;     // where the ray last went into a cell of its own object (walkRay)
+	// the light's own object's cells, x0 y0 x1 y1 (x1, y1 exclusive; none: an empty rectangle), which never shadow it
+	const uint ownPacked = asuint(L.b.w);
+	const int4 own = ownPacked == 0 ? int4(0, 0, 0, 0)
+		: int4(cx, cy, cx, cy) + int4(ownPacked & 0xFF, (ownPacked >> 8) & 0xFF, (ownPacked >> 16) & 0xFF, ownPacked >> 24) - 128;
 	bool inShort = false;   // inside short cells that make the shadow (walkRay: met again inside it they lengthen it)
 	float shortH = 0, shortIn = 0;
 	const int maxSteps = (int)(2 * maxDist / C) + 4;
 	{   // the start cell: a light above a short object is in it from the start (walkRay)
 		float h0;
 		const int c0 = RayCell(cx, cy, bits, h0);
-		if (((c0 == RAY_SHORT_OBJECT && L.b.w <= 0) || c0 == RAY_SHORT_WALL) && lightHeight > h0) { inShort = true; shortH = h0; shortIn = 0; }
+		const bool inOwn0 = cx >= own.x && cx < own.z && cy >= own.y && cy < own.w;
+		if (((c0 == RAY_SHORT_OBJECT && !inOwn0) || c0 == RAY_SHORT_WALL) && lightHeight > h0) { inShort = true; shortH = h0; shortIn = 0; }
 	}
 	[loop] for (int s = 0; s < maxSteps; ++s)
 	{
@@ -827,7 +830,7 @@ float WalkRay(uint row, int k, out float2 sh)
 		if (t > maxDist) break;
 		float h;
 		int c = RayCell(cx, cy, bits, h);
-		if (leaving && (c == RAY_OBJECT || c == RAY_SHORT_OBJECT) && t < L.b.w) { lastOwn = t; continue; }   // its own object
+		if ((c == RAY_OBJECT || c == RAY_SHORT_OBJECT) && cx >= own.x && cx < own.z && cy >= own.y && cy < own.w) continue;   // its own object
 		if (c == RAY_SHORT_OBJECT || c == RAY_SHORT_WALL)
 		{
 			if (lightHeight > h)
@@ -839,7 +842,7 @@ float WalkRay(uint row, int k, out float2 sh)
 			c = c == RAY_SHORT_OBJECT ? RAY_OBJECT : RAY_WALL;          // as tall as the light, or more: a full hit
 		}
 		if (inShort) { sh = ShortClose(sh, shortIn, t, t * lightHeight / (lightHeight - shortH), C); inShort = false; }
-		if (c == RAY_OPEN) { if (t - lastOwn > 2 * C) leaving = false; continue; }
+		if (c == RAY_OPEN) continue;
 		return t;
 	}
 	if (inShort) sh = ShortClose(sh, shortIn, maxDist, maxDist, C);

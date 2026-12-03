@@ -370,7 +370,7 @@ private:
 		int rays = 0;
 		std::uint64_t hitsVersion = 0;
 		int layer = 0;
-		float ownReach = 0;                      // how far rays pass through the light's own object (see ownObjectReach)
+		OwnCells own;                            // the light's own object's cells (see ownObjectCells)
 		float height = 0;                        // the light's height the rays were cast for
 		std::vector<float> shortHits;            // with heights: per ray its short shadow (where it starts, where it ends); else empty
 	};
@@ -380,6 +380,13 @@ private:
 		std::uint64_t key = 0;                       // shape key of the stamped silhouette
 		bool usesCells = false;                      // stamped as individual cells (silhouette) rather than a rectangle
 		std::vector<std::pair<int, int>> cells;
+		std::shared_ptr<const PixelMask> mask;      // the silhouette it was stamped with (null: the whole rectangle)
+		bool covers(float x, float y) const {        // the point on it (an opaque pixel of its silhouette)
+			if (!has || x < rect.l || x >= rect.r || y < rect.t || y >= rect.b) return false;
+			if (!mask || mask->w <= 0 || mask->h <= 0) return true;
+			const int w = rect.r - rect.l, h = rect.b - rect.t;
+			return mask->at((int)((x - rect.l) * mask->w / w), (int)((y - rect.t) * mask->h / h));
+		}
 		std::vector<IRect> moves;                    // its rectangles stamped or removed since the area fill last looked
 		                                             // (that fill tells its own light's object moving from a door)
 	};
@@ -397,11 +404,11 @@ private:
 		int cell(int x, int y, float& h) const;
 	};
 	RayGrids rayGrids(const Light& L) const;
-	RayHit castRay(const RayGrids& g, const Light& L, float dx, float dy, float maxDist, float ownReach) const;
-	// How far from its center a light's rays pass through shadow casters of its own Lumen layer it starts inside (see
-	// castRay): attached to an object, only that object (to its farthest corner; 0 if it casts no shadow on the light's
-	// layer); not attached, as far as they go.
-	float ownObjectReach(const Light& L) const;
+	RayHit castRay(const RayGrids& g, const Light& L, float dx, float dy, float maxDist, const OwnCells& own) const;
+	// The cells of a light's own object, which never shadows it (walkRay): attached to an object, that object's rectangle
+	// (if it casts shadows on the light's layer); not attached and without a height, the objects of its layer it sits in
+	// (a light placed by events inside a lamp); else none. Clamped to 127 cells around the light (OwnCells).
+	OwnCells ownObjectCells(const Light& L) const;
 	static bool sameShape(const Light& a, const Light& b);
 	// images: also compare the light images (the processor bakes them into the pixels; the GPU applies them while shading,
 	// so a new animation frame there needs no new rays)
@@ -416,7 +423,7 @@ private:
 	bool cacheMatches(const Cache& c, const Light& L, bool images) const {
 		return c.valid && c.x == L.x && c.y == L.y && c.radius == L.radius && c.brightness == L.brightness && c.falloff == L.falloff &&
 			c.edge == L.edge && c.layer == L.layer && c.shape == L.shape && c.sx == L.sx && c.sy == L.sy && c.rotation == L.rotation &&
-			c.softness == L.softness && c.ownReach == ownObjectReach(L) && c.height == L.height && (!images || sameImages(c, L));
+			c.softness == L.softness && c.own == ownObjectCells(L) && c.height == L.height && (!images || sameImages(c, L));
 	}
 
 	Settings s_;
