@@ -220,6 +220,30 @@ static void test_heights() {
 		const int px = (int)((300 - fc.originX) / fc.pixel), py = (int)((200 - fc.originY) / fc.pixel);
 		CHECK(p.darknessAtWorld(300, 200) == 255 && (gpuReferencePixel(fc, px, py) >> 24) >= 250);
 	}
+	{   // a diamond (staircase edges): a ray along an edge leaves it at a notch and enters again; that is the same object, so
+		// no ray's shadow is much shorter than its neighbours' (that showed as bright streaks through the shadow)
+		Engine::Settings s2 = S(2); s2.cell = 2;
+		Engine e(1200, 800, s2);
+		auto m = std::make_shared<PixelMask>(); m->w = 32; m->h = 32; m->opaque.assign(1024, 0);
+		for (int y = 0; y < 32; ++y) for (int x = 0; x < 32; ++x) if (std::fabs(x - 15.5f) + std::fabs(y - 15.5f) < 16) m->opaque[(size_t)y * 32 + x] = 1;
+		e.addCaster(5, 0); e.setObjectHeight(5, 32);
+		e.updateCasters([&](long, CasterInfo& ci) { ci.rect = { 460, 380, 492, 412 }; ci.mask = m; ci.shapeKey = 1; return true; });
+		Light l = mk(1, 540, 400, 500); l.height = 60; e.setLight(l);
+		e.setGpuMode(true); e.render(View{ 0, 0, 1200, 800 });
+		GpuFrame f; e.gpuFrame(f);
+		CHECK(f.lights.size() == 1 && f.lights[0].shortHits);
+		if (f.lights.size() == 1 && f.lights[0].shortHits) {
+			const GpuLight& L = f.lights[0];
+			int streaks = 0, shadowed = 0;
+			for (int k = 0; k < L.rays; ++k) {
+				const float* a = &L.shortHits[((k + L.rays - 1) % L.rays) * 2]; const float* b = &L.shortHits[k * 2]; const float* c = &L.shortHits[((k + 1) % L.rays) * 2];
+				if (b[0] >= 1e29f) continue;
+				++shadowed;
+				if (a[0] < 1e29f && c[0] < 1e29f && b[1] < std::min(a[1], c[1]) - 20) ++streaks;   // far shorter than both neighbours
+			}
+			CHECK(shadowed > 20 && streaks == 0);
+		}
+	}
 	{   // nothing about heights reaches the graphics card when none are used
 		Engine e(1200, 600, S(2)); e.setGpuMode(true); build(e, 100, 0);
 		GpuFrame f; e.gpuFrame(f);

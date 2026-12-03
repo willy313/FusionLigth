@@ -95,7 +95,8 @@ float LightHeight(LightData L) { return (float)((uint)L.b.z >> 12); }   // pixel
 float ShortVis1(float2 s, float dist)
 {
 	if (s.x >= NOHIT) return 1;
-	return 1 - saturate((dist - s.x) / gSoft) * saturate((s.y - dist) / gSoft);
+	const float endSoft = gSoft * min(16.0, s.y / max(s.x, 1.0));
+	return 1 - saturate((dist - s.x) / gSoft) * saturate((s.y - dist) / endSoft);
 }
 float ShortVis(uint row, int rays, float fpos, float dist)
 {
@@ -770,6 +771,13 @@ int RayCell(int x, int y, uint bits, out float h)
 	return RAY_OPEN;
 }
 
+// walkRay's close: the shadow so far (sh), short cells entered at tIn and left at t, their shadow ending at end
+float2 ShortClose(float2 sh, float tIn, float t, float end, float C)
+{
+	if (sh.x >= NOHIT) return float2(t, end);
+	return float2(tIn - sh.x <= 2 * C ? t : sh.x, max(sh.y, end));
+}
+
 // One ray of light `row` (gpuReferenceRay and walkRay in core/lumen_gpu.hpp, line for line): the distance to the first
 // full hit, and in sh the first short object's shadow (where it starts, where it ends; NOHIT: none).
 float WalkRay(uint row, int k, out float2 sh)
@@ -796,8 +804,8 @@ float WalkRay(uint row, int k, out float2 sh)
 	float tmx = dx > 0 ? ((cx + 1) * C - L.a.x) / dx : (dx < 0 ? (cx * C - L.a.x) / dx : NOHIT);
 	float tmy = dy > 0 ? ((cy + 1) * C - L.a.y) / dy : (dy < 0 ? (cy * C - L.a.y) / dy : NOHIT);
 	bool leaving = true;   // still in the solid cells the light starts in (the start cell is never looked at)
-	bool inShort = false;
-	float shortH = 0;
+	bool inShort = false;   // inside short cells that make the shadow (walkRay: met again inside it they lengthen it)
+	float shortH = 0, shortIn = 0;
 	const int maxSteps = (int)(2 * maxDist / C) + 4;
 	[loop] for (int s = 0; s < maxSteps; ++s)
 	{
@@ -811,17 +819,18 @@ float WalkRay(uint row, int k, out float2 sh)
 			if (lightHeight > h)
 			{
 				if (leaving) continue;                                   // the light is above it
-				if (sh.x >= NOHIT) { inShort = true; shortH = max(shortH, h); }
+				if (!inShort && (sh.x >= NOHIT || t <= sh.y)) { inShort = true; shortH = h; shortIn = t; }
+				else if (inShort) shortH = max(shortH, h);
 				continue;
 			}
 			c = c == RAY_SHORT_OBJECT ? RAY_OBJECT : RAY_WALL;          // as tall as the light, or more: a full hit
 		}
-		if (inShort) { sh = float2(t, t * lightHeight / (lightHeight - shortH)); inShort = false; }
+		if (inShort) { sh = ShortClose(sh, shortIn, t, t * lightHeight / (lightHeight - shortH), C); inShort = false; }
 		if (c == RAY_OPEN) { leaving = false; continue; }
 		if (leaving && c == RAY_OBJECT && t < L.b.w) continue;          // its own object
 		return t;
 	}
-	if (inShort) sh = float2(maxDist, maxDist);
+	if (inShort) sh = ShortClose(sh, shortIn, maxDist, maxDist, C);
 	return NOHIT;
 }
 

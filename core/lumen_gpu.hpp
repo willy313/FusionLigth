@@ -430,8 +430,10 @@ inline float shortShadowEnd(float exit, float lightHeight, float h) { return exi
 //  - While still in solid cells from the start: cells of the light's own layer up to ownReach (it is inside its own
 //    object, see Engine::ownObjectReach) and short objects (a ceiling light above a table) are passed; a wall stops it.
 //  - A short object (lower than the light; lightHeight 0 = the light has no height: nothing is short) casts a short
-//    shadow: only the first one is kept, and the ray goes on to the first full hit (a crate before a wall leaves the
-//    wall's shadow as it is).
+//    shadow, and the ray goes on to the first full hit (a crate before a wall leaves the wall's shadow as it is). One
+//    shadow is kept: short cells met again inside it lengthen it; met again within 2 cells of where it starts (a notch of
+//    a shape's staircase edge, which a ray along it leaves and enters again) they are the same object, so the shadow
+//    starts past them. Without that a ray here and there got a shadow far too short: bright streaks through it.
 // cell(cx, cy, h) gives the cell's RayCell and, for the short ones, writes its height.
 template <class CellFn>
 inline RayHit walkRay(const CellFn& cell, float C, float ox, float oy, float dx, float dy, float maxDist, float ownReach, float lightHeight,
@@ -443,8 +445,13 @@ inline RayHit walkRay(const CellFn& cell, float C, float ox, float oy, float dx,
 	float tmx = dx > 0 ? ((cx + 1) * C - ox) / dx : dx < 0 ? (cx * C - ox) / dx : kGpuNoHit;
 	float tmy = dy > 0 ? ((cy + 1) * C - oy) / dy : dy < 0 ? (cy * C - oy) / dy : kGpuNoHit;
 	bool leaving = true;        // still in the solid cells the light starts in (the start cell is never looked at)
-	bool inShort = false;       // inside the first short object
-	float shortH = 0;
+	bool inShort = false;       // inside short cells that make the shadow
+	float shortH = 0, shortIn = 0;   // the tallest of them, where the ray went in
+	auto close = [&](float t, float end) {   // leaving them at t
+		if (r.shortExit >= kGpuNoHit) { r.shortExit = t; r.shortEnd = end; }
+		else { if (shortIn - r.shortExit <= 2 * C) r.shortExit = t; r.shortEnd = (std::max)(r.shortEnd, end); }
+		inShort = false;
+	};
 	for (int i = 0; i < maxSteps; ++i) {
 		float t;
 		if (tmx < tmy) { t = tmx; cx += sx; tmx += tdx; } else { t = tmy; cy += sy; tmy += tdy; }
@@ -454,24 +461,27 @@ inline RayHit walkRay(const CellFn& cell, float C, float ox, float oy, float dx,
 		if (k == kRayShortObject || k == kRayShortWall) {
 			if (lightHeight > h) {
 				if (leaving) continue;                                   // the light is above it
-				if (r.shortExit >= kGpuNoHit) { inShort = true; shortH = (std::max)(shortH, h); }
+				if (!inShort && (r.shortExit >= kGpuNoHit || t <= r.shortEnd)) { inShort = true; shortH = h; shortIn = t; }
+				else if (inShort) shortH = (std::max)(shortH, h);
 				continue;
 			}
 			k = k == kRayShortObject ? kRayObject : kRayWall;         // as tall as the light, or more: a full hit
 		}
-		if (inShort) { r.shortExit = t; r.shortEnd = shortShadowEnd(t, lightHeight, shortH); inShort = false; }
+		if (inShort) close(t, shortShadowEnd(t, lightHeight, shortH));
 		if (k == kRayOpen) { leaving = false; continue; }
 		if (leaving && k == kRayObject && t < ownReach) continue;     // its own object
 		r.full = t;
 		return r;
 	}
-	if (inShort) { r.shortExit = maxDist; r.shortEnd = maxDist; }
+	if (inShort) close(maxDist, maxDist);                         // past the reach: no shadow left to draw
 	return r;
 }
-// How much a short shadow (exit, end) leaves of the light at distance dist from it, with edges `soft` wide.
+// How much a short shadow (exit, end) leaves of the light at distance dist from it, with edges `soft` wide. Its far end
+// fades over soft times end / exit (at most 16 times): the height stretches the cells' steps by that much there.
 inline float shortShadowVis(float exit, float end, float dist, float soft) {
 	if (exit >= kGpuNoHit) return 1;
-	const float in = (std::min)(1.0f, (std::max)(0.0f, (dist - exit) / soft)) * (std::min)(1.0f, (std::max)(0.0f, (end - dist) / soft));
+	const float endSoft = soft * (std::min)(16.0f, end / (std::max)(exit, 1.0f));
+	const float in = (std::min)(1.0f, (std::max)(0.0f, (dist - exit) / soft)) * (std::min)(1.0f, (std::max)(0.0f, (end - dist) / endSoft));
 	return 1 - in;
 }
 
