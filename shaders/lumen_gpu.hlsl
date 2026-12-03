@@ -14,12 +14,16 @@ cbuffer Frame : register(b0)
 	float3 gAmbientColor;  // colour of the darkness, 0..1
 	float gPremultiply;    // 1 = output colour multiplied by coverage
 	int4 gMask;            // obstacle mask: x, y (first cell), width, height (cells)
+	float gBackdropHeight; // heights: backdrop walls' height in pixels (0 = full height)
+	uint gHeights;         // 1 = heights in use: gShortTex and gShortHits hold the short casters and their shadows
+	float2 gFramePad;
 };
 
 struct LightData
 {
 	float4 a;   // x, y, radius (reach), brightness
-	float4 b;   // falloff, edge, rays, own reach (rays pass through the light's own object up to here; see RayPS)
+	float4 b;   // falloff, edge, rays + 4096 x height (LightRays, LightHeight), own reach (rays pass through the light's own
+	            // object up to here; see RayPS)
 	uint4 c;    // colour 0xRRGGBB | soft shadow size in pixels << 24, solid mask (16 bits) | haze 0-255 << 16,
 	            // shape (bits 0-7) | light image record + 1 (8-23, 0 = no images; see gLayers) | area no-shadow (24-31), edge fade (asfloat)
 	float4 d;   // shape: ellipse / rectangle X and Y radius, or cone sin / cos of half its width; then cos / sin of the rotation
@@ -31,6 +35,10 @@ cbuffer Lights : register(b1)
 };
 
 Texture2D<float> gHits : register(t0);    // one row per light: distance to the first blocking cell, per ray
+// Heights (only bound while they are used, gHeights = 1): per cell the short casters (bit k = Lumen layer k, as the mask)
+// and the tallest one's height << 16; per ray (as gHits) the short shadow: where it starts, where it ends (see walkRay).
+Texture2D<uint> gShortTex : register(t15);
+Texture2D<float2> gShortHits : register(t16);
 Texture2D<uint> gMaskTex : register(t1);  // 16 bits per cell: bit k = Lumen layer k (above 14 share 14), bit 15 = backdrops
 Texture2D<uint2> gTiles : register(t2);   // per 32 x 32 pixel tile: first entry in gIndex, number of lights
 Buffer<uint> gIndex : register(t3);       // light numbers (16-bit), tile after tile
@@ -79,6 +87,25 @@ cbuffer Rays : register(b2)
 	uint4 gRayInfo;     // x, y: ray texture width, height
 	uint4 gRows[256];   // row numbers, 4 per entry (1024 at most)
 };
+
+int LightRays(LightData L) { return (int)((uint)L.b.z & 0xFFF); }
+float LightHeight(LightData L) { return (float)((uint)L.b.z >> 12); }   // pixels above the floor (0 = none)
+
+// shortShadowVis / gpuShortVis in core/lumen_gpu.hpp: how much the short shadows of the rays around fpos leave at dist
+float ShortVis1(float2 s, float dist)
+{
+	if (s.x >= NOHIT) return 1;
+	return 1 - saturate((dist - s.x) / gSoft) * saturate((s.y - dist) / gSoft);
+}
+float ShortVis(uint row, int rays, float fpos, float dist)
+{
+	int k0 = (int)floor(fpos);
+	const float fr = fpos - (float)k0;
+	k0 = k0 % rays; if (k0 < 0) k0 += rays;
+	const int k1 = (k0 + 1 == rays) ? 0 : k0 + 1;
+	const float v0 = ShortVis1(gShortHits.Load(int3(k0, row, 0)), dist), v1 = ShortVis1(gShortHits.Load(int3(k1, row, 0)), dist);
+	return v0 + (v1 - v0) * fr;
+}
 
 // lightShapeFactor in core/lumen_gpu.hpp, line for line: the fade from the centre times the fade at the outline.
 float LightShape(LightData L, float2 dv, float dist)
@@ -286,7 +313,7 @@ float LightValue(uint row, float2 w, out float3 rgb)
 	const float shapeV = LightShape(L, dv, dist);
 	if (shapeV <= 0) return 0;
 	float vis = 1;
-	const int rays = (int)L.b.z;
+	const int rays = LightRays(L);
 	if (rays > 0)
 	{
 		const float fpos = (atan2(dv.y, dv.x) + PI) * rays / (2 * PI);
@@ -329,6 +356,7 @@ float LightValue(uint row, float2 w, out float3 rgb)
 				vis = v0 + (v1 - v0) * fr;
 			}
 		}
+		if (gHeights != 0 && LightHeight(L) > 0) vis *= ShortVis(row, rays, fpos, dist);
 	}
 	float3 prgb;
 	const float img = LightImages(L, dv, prgb);
@@ -711,25 +739,44 @@ RayVSOut RayVS(uint id : SV_VertexID, uint inst : SV_InstanceID)
 {
 	const uint row = gRows[inst >> 2][inst & 3];
 	const float2 c = float2((id == 1 || id == 4 || id == 5) ? 1.0 : 0.0, (id == 2 || id == 3 || id == 5) ? 1.0 : 0.0);
-	const float px = c.x * gLights[row].b.z, py = row + c.y;   // only as wide as this light's rays
+	const float px = c.x * LightRays(gLights[row]), py = row + c.y;   // only as wide as this light's rays
 	RayVSOut o;
 	o.pos = float4(-1 + 2 * px / gRayInfo.x, 1 - 2 * py / gRayInfo.y, 0, 1);
 	o.row = row;
 	return o;
 }
 
-uint MaskCell(int x, int y)
+// What cell (x, y) holds for a light of solid mask `bits` (gpuCellFor in core/lumen_gpu.hpp; RayCell: 0 open, 1 object,
+// 2 wall, 3 short object, 4 short wall); h: a short one's height.
+static const int RAY_OPEN = 0, RAY_OBJECT = 1, RAY_WALL = 2, RAY_SHORT_OBJECT = 3, RAY_SHORT_WALL = 4;
+int RayCell(int x, int y, uint bits, out float h)
 {
+	h = 0;
 	const int2 m = int2(x, y) - gMask.xy;
-	if (m.x < 0 || m.y < 0 || m.x >= gMask.z || m.y >= gMask.w) return 0;
-	return gMaskTex.Load(int3(m, 0));
+	if (m.x < 0 || m.y < 0 || m.x >= gMask.z || m.y >= gMask.w) return RAY_OPEN;
+	const uint w = gMaskTex.Load(int3(m, 0)) & bits;
+	const bool obj = (w & 0x7FFF) != 0;
+	if ((w & 0x8000) != 0)
+	{
+		if (gBackdropHeight <= 0) return RAY_WALL;
+		if (!obj) { h = gBackdropHeight; return RAY_SHORT_WALL; }
+	}
+	if (obj) return RAY_OBJECT;
+	if (gHeights != 0)
+	{
+		const uint s = gShortTex.Load(int3(m, 0));
+		if ((s & bits & 0x7FFF) != 0) { h = (float)(s >> 16); return RAY_SHORT_OBJECT; }
+	}
+	return RAY_OPEN;
 }
 
-float RayPS(RayVSOut i) : SV_Target
+// One ray of light `row` (gpuReferenceRay and walkRay in core/lumen_gpu.hpp, line for line): the distance to the first
+// full hit, and in sh the first short object's shadow (where it starts, where it ends; NOHIT: none).
+float WalkRay(uint row, int k, out float2 sh)
 {
-	const LightData L = gLights[i.row];
-	const int rays = (int)L.b.z;
-	const int k = (int)i.pos.x;
+	sh = float2(NOHIT, NOHIT);
+	const LightData L = gLights[row];
+	const int rays = LightRays(L);
 	if (k >= rays) return NOHIT;
 	const float C = gCell;
 	const float a = -PI + (2 * PI) * k / rays;
@@ -741,22 +788,54 @@ float RayPS(RayVSOut i) : SV_Target
 		if (L.d.x * lx - L.d.y * abs(ly) < -margin) return NOHIT;
 	}
 	const float maxDist = L.a.z + C + L.b.y;
+	const float lightHeight = LightHeight(L);
+	const uint bits = L.c.y & 0xFFFF;
 	int cx = (int)floor(L.a.x / C), cy = (int)floor(L.a.y / C);
 	const int sx = dx > 0 ? 1 : -1, sy = dy > 0 ? 1 : -1;
 	const float tdx = dx != 0 ? C / abs(dx) : NOHIT, tdy = dy != 0 ? C / abs(dy) : NOHIT;
 	float tmx = dx > 0 ? ((cx + 1) * C - L.a.x) / dx : (dx < 0 ? (cx * C - L.a.x) / dx : NOHIT);
 	float tmy = dy > 0 ? ((cy + 1) * C - L.a.y) / dy : (dy < 0 ? (cy * C - L.a.y) / dy : NOHIT);
-	bool leaving = true;   // leaving walls at the start (Engine::castRay, passOwnCell): own object up to b.w, never backdrops
+	bool leaving = true;   // still in the solid cells the light starts in (the start cell is never looked at)
+	bool inShort = false;
+	float shortH = 0;
 	const int maxSteps = (int)(2 * maxDist / C) + 4;
 	[loop] for (int s = 0; s < maxSteps; ++s)
 	{
 		float t;
 		if (tmx < tmy) { t = tmx; cx += sx; tmx += tdx; } else { t = tmy; cy += sy; tmy += tdy; }
-		if (t > maxDist) return NOHIT;
-		const uint m = MaskCell(cx, cy) & (L.c.y & 0xFFFF);
-		if (m == 0) { leaving = false; continue; }
-		if (leaving && (m & 0x8000) == 0 && t < L.b.w) continue;
+		if (t > maxDist) break;
+		float h;
+		int c = RayCell(cx, cy, bits, h);
+		if (c == RAY_SHORT_OBJECT || c == RAY_SHORT_WALL)
+		{
+			if (lightHeight > h)
+			{
+				if (leaving) continue;                                   // the light is above it
+				if (sh.x >= NOHIT) { inShort = true; shortH = max(shortH, h); }
+				continue;
+			}
+			c = c == RAY_SHORT_OBJECT ? RAY_OBJECT : RAY_WALL;          // as tall as the light, or more: a full hit
+		}
+		if (inShort) { sh = float2(t, t * lightHeight / (lightHeight - shortH)); inShort = false; }
+		if (c == RAY_OPEN) { leaving = false; continue; }
+		if (leaving && c == RAY_OBJECT && t < L.b.w) continue;          // its own object
 		return t;
 	}
+	if (inShort) sh = float2(maxDist, maxDist);
 	return NOHIT;
+}
+
+float RayPS(RayVSOut i) : SV_Target
+{
+	float2 sh;
+	return WalkRay(i.row, (int)i.pos.x, sh);
+}
+
+// The ray pass with heights: the short shadows too, into a second target (gShortHits)
+struct RayHeightsOut { float hit : SV_Target0; float2 sh : SV_Target1; };
+RayHeightsOut RayHeightsPS(RayVSOut i)
+{
+	RayHeightsOut o;
+	o.hit = WalkRay(i.row, (int)i.pos.x, o.sh);
+	return o;
 }

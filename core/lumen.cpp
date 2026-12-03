@@ -315,7 +315,7 @@ bool Engine::setAreaFill(int id, float fadeSeconds, bool shadows, bool hideOutsi
 	LUMEN_EDIT(id, n.areaFade = std::max(0.0f, std::min(60.0f, fadeSeconds)); n.areaShadows = shadows; n.areaHide = hideOutside)
 }
 bool Engine::setSpill(int id, float amount) { LUMEN_EDIT(id, n.spill = std::max(0.0f, std::min(1.0f, amount))) }
-bool Engine::setLightHeight(int id, float px) { LUMEN_EDIT(id, n.height = std::max(0.0f, std::min((float)kMaxHeight, px))) }
+bool Engine::setLightHeight(int id, float px) { LUMEN_EDIT(id, n.height = std::max(0.0f, std::min((float)kMaxHeight, std::round(px)))) }
 void Engine::advanceTime(double seconds) {
 	time_ += std::max(0.0, seconds);
 	if (time_ < fadeUntil_ + 0.1) dirty_ = true;      // cells fading: draw again (the card blends; nothing is sent)
