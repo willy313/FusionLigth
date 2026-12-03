@@ -636,6 +636,44 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 		for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) sv[(size_t)y * W + x] = cellSolid(src, layer == -2, layer == -2 || backdropAffects(layer), x, y);
 		return sv;
 	};
+	// The wall cells `solid` of a light's layer with the cells only its own object makes solid opened again (the object it
+	// is attached to, when that casts shadows on its layer); `buf` holds the copy when one is needed.
+	auto withoutOwnObject = [&](const std::vector<std::uint8_t>& solid, const Light* L, int layer, std::vector<std::uint8_t>& buf)
+	    -> const std::vector<std::uint8_t>& {
+		if (!L || !L->attachedObj) return solid;
+		const auto it = casters_.find(L->attachedObj);
+		if (it == casters_.end() || !it->second.has || it->second.layer != layer) return solid;
+		const Caster& own = it->second;
+		const int ic = (int)C;
+		auto ownAt = [&](int px, int py) {        // (obstacle cells)
+			if (own.usesCells) { for (const auto& c : own.cells) if (c.first == px && c.second == py) return true; return false; }
+			return px >= floorDiv(own.rect.l, ic) && px < ceilDiv(own.rect.r, ic) && py >= floorDiv(own.rect.t, ic) && py < ceilDiv(own.rect.b, ic);
+		};
+		const auto src = sources(layer);
+		const int x0 = std::max(0, (int)std::floor(own.rect.l / cell) - f.arX - 1), x1 = std::min(W, (int)std::ceil(own.rect.r / cell) - f.arX + 1);
+		const int y0 = std::max(0, (int)std::floor(own.rect.t / cell) - f.arY - 1), y1 = std::min(H, (int)std::ceil(own.rect.b / cell) - f.arY + 1);
+		if (x0 >= x1 || y0 >= y1) return solid;
+		buf = solid;
+		for (int y = y0; y < y1; ++y)
+			for (int x = x0; x < x1; ++x) {
+				std::uint8_t& s = buf[(size_t)y * W + x];
+				if (!s || (backdropAffects(layer) && areaUnread_ && cellSolid({}, false, true, x, y))) continue;
+				bool wall = false;                    // any of the 4 x 4 points in a wall that is not the object
+				for (int sy = 0; sy < 4 && !wall; ++sy) {
+					const int py = (int)std::floor(((f.arY + y) + (sy + 0.5f) / 4) * cell / C);
+					for (int sx = 0; sx < 4 && !wall; ++sx) {
+						const int px = (int)std::floor(((f.arX + x) + (sx + 0.5f) / 4) * cell / C);
+						if (px < 0 || py < 0 || px >= cw || py >= ch) { wall = true; break; }
+						const size_t i = (size_t)py * cw + px;
+						int n = 0;
+						for (const ObstacleGrid::Count* d : src) n += d[i];
+						if (n > (ownAt(px, py) ? 1 : 0)) wall = true;
+					}
+				}
+				s = wall ? 1 : 0;
+			}
+		return buf;
+	};
 	bool changed = false;
 	std::unordered_map<int, AreaRegion> keep;
 	std::string params;
@@ -650,9 +688,12 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 		int sx = (int)std::floor(g.x / cell) - f.arX, sy = (int)std::floor(g.y / cell) - f.arY;
 		const int layer = L ? L->layer : 0;
 		if (R.cur.empty() && !areaWallsReady_) { keep[g.id] = std::move(R); continue; }   // a new fill waits for the walls
+		// The light's own object (the player carrying it) is no wall for its own fill: standing in a narrow passage it
+		// cut its area in two (a closing fade, then an opening one), and the area it left kept its shape as a hole.
+		std::vector<std::uint8_t> ownFree;
+		const std::vector<std::uint8_t>& solid = withoutOwnObject(solidFor(layer), L, layer, ownFree);
 		{   // a light close to a wall can sit in a cell that counts as wall (any wall pixel in it): start from the nearest
 			// open cell up to 2 cells away instead (else there would be no fill at all)
-			const std::vector<std::uint8_t>& solid = solidFor(layer);
 			auto openAt = [&](int x, int y) { return x >= 0 && y >= 0 && x < W && y < H && !solid[(size_t)y * W + x]; };
 			if (!openAt(sx, sy)) {
 				int best = 1 << 30, bx = sx, by = sy;
@@ -665,7 +706,6 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 		const bool sameGrid = R.cell == cell && R.gx0 == f.arX && R.gy0 == f.arY && R.w == W && R.h == H;
 		const bool seedInside = R.isIn(f.arX + sx, f.arY + sy);
 		if (!(sameGrid && R.wallsVer == wallsVersion_ && R.layer == layer && (seedInside || (R.cur.empty() && R.seedX == sx && R.seedY == sy)))) {
-			const std::vector<std::uint8_t>& solid = solidFor(layer);
 			// the open cells connected to (fx, fy) (grid cells); `closed`: walls it had before (frame pixels), as walls
 			auto flood = [&](int fx, int fy, const std::vector<IRect>* closed = nullptr) {
 				std::vector<std::uint8_t> fill((size_t)W * H, 0);

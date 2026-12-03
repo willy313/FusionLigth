@@ -922,6 +922,26 @@ static void test_area_light() {
 		CHECK(e.areaFades().opened == 1 && e.areaFades().shut == 1 && e.areaFades().entered == 1);   // (DebugInfo: by cause)
 		e.advanceTime(0.5); e.removeObstacle(0, { 200, 180, 216, 220 }); e.render(V); { GpuFrame fo; e.gpuFrame(fo); }
 		e.advanceTime(1); e.render(V); { GpuFrame fo; e.gpuFrame(fo); }   // (open again)
+		{   // the light's own object (its shadow caster) walking through a doorway it fills: no wall for its own fill, so
+			// no closing and opening fades, and both rooms stay lit
+			Engine p(400, 400, S(2));
+			rooms(p, true);
+			float ox = 150;
+			auto box = [&](long, IRect& r) { r = { (int)ox - 12, 176, (int)ox + 12, 224 }; return true; };
+			auto at = [&](long, float& x, float& y) { x = ox; y = 200; return true; };
+			p.addCaster(5, 0); p.updateCastersRects(box);
+			Light P = mk(1, 0, 0, 60); P.edge = 0; p.setLight(P); p.attach(1, 5, 0, 0, true); p.updateAttachments(at);
+			p.setArea(1, 0.5f); p.setAreaFill(1, 0.5f, false); p.setGpuMode(true);
+			p.render(V); { GpuFrame g; p.gpuFrame(g); }
+			p.advanceTime(1); p.render(V); { GpuFrame g; p.gpuFrame(g); }
+			bool bothLit = true;
+			for (ox = 150; ox <= 270; ox += 4) {
+				p.updateCastersRects(box); p.updateAttachments(at); p.advanceTime(1.0 / 60); p.render(V);
+				GpuFrame g; p.gpuFrame(g); float cc[3];
+				if (gpuRegionValue(g, 60, 300, cc) < 0.45f || gpuRegionValue(g, 340, 300, cc) < 0.45f) bothLit = false;
+			}
+			CHECK(p.areaFades().shut == 0 && p.areaFades().opened == 0 && bothLit);
+		}
 		// a fade time of 0: at once; and a small change (a caster moving in the room) never fades
 		e.setAreaFill(1, 0, false); e.addObstacle(0, { 200, 180, 216, 220 }); e.render(V);
 		GpuFrame f5; e.gpuFrame(f5);
