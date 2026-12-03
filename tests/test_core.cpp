@@ -942,6 +942,31 @@ static void test_area_light() {
 			}
 			CHECK(p.areaFades().shut == 0 && p.areaFades().opened == 0 && bothLit);
 		}
+		{   // a door opening next to the light's own object, which walks through, then the door closing behind it: the room
+			// it left fades out evenly (its object moving in that frame is no door: it left a dark patch of its shape)
+			Engine p(400, 400, S(2));
+			rooms(p, false);
+			float ox = 100;
+			auto box = [&](long, IRect& r) { r = { (int)ox - 12, 188, (int)ox + 12, 212 }; return true; };
+			auto at = [&](long, float& x, float& y) { x = ox; y = 200; return true; };
+			p.addCaster(5, 0); p.updateCastersRects(box);
+			Light P = mk(1, 0, 0, 400, 0, 0.2f); P.edge = 0; p.setLight(P); p.attach(1, 5, 0, 0, true); p.updateAttachments(at);
+			p.setArea(1, 1); p.setAreaFill(1, 1.0f, false, true); p.setGpuMode(true);
+			p.render(V); { GpuFrame g; p.gpuFrame(g); }
+			p.advanceTime(2); p.render(V); { GpuFrame g; p.gpuFrame(g); }
+			float spread = 0;
+			for (ox = 104; ox <= 300; ox += 4) {
+				if (ox == 176) p.removeObstacle(0, { 200, 180, 216, 220 });
+				if (ox == 252) p.addObstacle(0, { 200, 180, 216, 220 });
+				p.updateCastersRects(box); p.updateAttachments(at); p.advanceTime(1.0 / 60); p.render(V);
+				GpuFrame g; p.gpuFrame(g);
+				if (ox <= 252) continue;
+				float lo = 2, hi = -1;
+				for (int x = 20; x < 196; x += 4) { const float cv = gpuRegionCover(g, (float)x, 200); lo = std::min(lo, cv); hi = std::max(hi, cv); }
+				spread = std::max(spread, hi - lo);
+			}
+			CHECK(p.areaFades().opened == 1 && p.areaFades().shut == 1 && spread < 0.02f);
+		}
 		// a fade time of 0: at once; and a small change (a caster moving in the room) never fades
 		e.setAreaFill(1, 0, false); e.addObstacle(0, { 200, 180, 216, 220 }); e.render(V);
 		GpuFrame f5; e.gpuFrame(f5);

@@ -582,7 +582,18 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 		return false;
 	};
 	// wall changes since the last frame (not first reads): a door opening or closing fades the space it adds or cuts off
-	std::vector<IRect> changes; changes.swap(areaChanged_);
+	std::vector<IRect> allChanges; allChanges.swap(areaChanged_);
+	// the changes as one light sees them: its own object moving is no door (kept as a wall, the area it was in before a
+	// door opened showed that object's shape as a dark patch while it faded)
+	auto changesFor = [&](const Light* L) {
+		if (!L || !L->attachedObj) return allChanges;
+		const auto it = casters_.find(L->attachedObj);
+		if (it == casters_.end() || it->second.moves.empty()) return allChanges;
+		std::vector<IRect> v;
+		for (const IRect& r : allChanges) if (std::find(it->second.moves.begin(), it->second.moves.end(), r) == it->second.moves.end()) v.push_back(r);
+		return v;
+	};
+	std::vector<IRect> changes;                        // (the light being filled: changesFor)
 	auto nearChange = [&](int x, int y) {              // (grid cells; 2 cells round a change: a caster moving, at once)
 		const float px0 = (f.arX + x - 2) * cell, py0 = (f.arY + y - 2) * cell, px1 = (f.arX + x + 3) * cell, py1 = (f.arY + y + 3) * cell;
 		for (const IRect& r : changes) if (r.l < px1 && px0 < r.r && r.t < py1 && py0 < r.b) return true;
@@ -681,6 +692,7 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 		const GpuLight& g = f.lights[li];
 		if (g.area <= 0) continue;
 		const Light* L = find(g.id);
+		changes = changesFor(L);
 		char pk[160];
 		std::snprintf(pk, sizeof pk, "%d:%.4f:%.4f:%06x:%d:%d;", g.id, g.area, g.brightness, (unsigned)g.color, g.areaShadows ? 1 : 0, g.areaHide ? 1 : 0);
 		params += pk;
@@ -823,6 +835,7 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 	}
 	if (keep.size() != regions_.size()) { changed = true; full = true; }
 	regions_.swap(keep);
+	for (auto& kv : casters_) kv.second.moves.clear();   // (seen: the changes they were part of are used up)
 	const bool wallsMoved = bx1 > bx0 && by1 > by0;
 	auto finish = [&]() {
 		f.arRegion = regionCache_; f.arRegionVersion = arRegionVersion_;
@@ -985,8 +998,15 @@ void Engine::clearCasters() {
 	casters_.clear();
 }
 
+// (an area light tells its own object's moves from wall changes such as doors: see fillAreaRegions)
+static void noteMove(std::vector<IRect>& moves, const IRect& r) {
+	if (moves.size() >= 16) moves.erase(moves.begin());
+	moves.push_back(r);
+}
+
 void Engine::unstamp(Caster& c) {
 	if (!c.has) return;
+	noteMove(c.moves, c.rect);
 	if (c.usesCells) grid_.removeCells(c.layer, c.cells, c.rect);
 	else grid_.removeRect(c.layer, c.rect);
 	c.has = false; c.usesCells = false; c.cells.clear();
@@ -996,6 +1016,7 @@ void Engine::unstamp(Caster& c) {
 // (and inside the caster's rectangle) hits an opaque pixel; without one the whole rectangle is solid.
 void Engine::stamp(Caster& c, const CasterInfo& ci) {
 	c.rect = ci.rect; c.key = ci.shapeKey; c.has = true;
+	noteMove(c.moves, c.rect);
 	const int w = ci.rect.r - ci.rect.l, h = ci.rect.b - ci.rect.t;
 	if (!ci.mask || ci.mask->w <= 0 || ci.mask->h <= 0 || w <= 0 || h <= 0) {
 		c.usesCells = false;

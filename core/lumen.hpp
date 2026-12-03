@@ -347,6 +347,8 @@ private:
 		std::uint64_t key = 0;                       // shape key of the stamped silhouette
 		bool usesCells = false;                      // stamped as individual cells (silhouette) rather than a rectangle
 		std::vector<std::pair<int, int>> cells;
+		std::vector<IRect> moves;                    // its rectangles stamped or removed since the area fill last looked
+		                                             // (that fill tells its own light's object moving from a door)
 	};
 	void unstamp(Caster& c);
 	void stamp(Caster& c, const CasterInfo& ci);
