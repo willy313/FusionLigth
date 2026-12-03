@@ -149,7 +149,8 @@ def run(variant):
     need(len(obj) == 1 and obj[0]["Parameters"][1][0] == "Object", "object parameter in JSON")
     props = [x.get("Title") for x in (lang.get("Properties") or lang.get("properties"))]
     need(props == [p[1] for p in GEN.PROPERTIES], "properties %s" % props)
-    for n in ("lumen.hpp", "lumen.cpp", "lumen_mask.hpp", "lumen_direct.hpp", "lumen_gpu.hpp", "lumen_soft.hpp", "lumen_gpu_d3d11.cpp", "lumen_gpu_vs.h", "lumen_gpu_ps.h", "lumen_gpu_ray_vs.h", "lumen_gpu_ray_ps.h", "lumen_gpu_giseed_ps.h", "lumen_gpu_gistep_ps.h", "lumen_gpu_giblur_ps.h", "lumen_gpu_arseed_ps.h", "lumen_gpu_arstep_ps.h", "lumen_gpu_arblur_ps.h", "LumenState.hpp", "LumenGfx.hpp", "LumenExt.cpp", "LumenMembers.inc", "LumenCtor.inc"):
+    for n in ("lumen.hpp", "lumen.cpp", "lumen_mask.hpp", "lumen_direct.hpp", "lumen_gpu.hpp", "lumen_soft.hpp", "lumen_gpu_d3d11.cpp", "lumen_gpu_vs.h", "lumen_gpu_ps.h", "lumen_gpu_ray_vs.h", "lumen_gpu_ray_ps.h", "lumen_gpu_giseed_ps.h", "lumen_gpu_gistep_ps.h", "lumen_gpu_giblur_ps.h", "lumen_gpu_arseed_ps.h", "lumen_gpu_arstep_ps.h", "lumen_gpu_arblur_ps.h", "LumenState.hpp", "LumenGfx.hpp", "LumenExt.cpp", "LumenMembers.inc", "LumenCtor.inc",
+              "LumenExt_Memory.inl", "LumenExt_Output.inl", "LumenExt_Casters.inl", "LumenExt_LightImages.inl", "LumenExt_Backdrops.inl", "LumenExt_CrashLog.inl", "LumenExt_Events.inl"):
         need(os.path.exists(os.path.join(p, n)), "missing " + n)
     need(os.path.exists(os.path.join(out, "template-reference", "Extension.hpp")), "reference snapshot")
     shutil.rmtree(tmp)

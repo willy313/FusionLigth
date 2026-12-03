@@ -10,7 +10,7 @@ Generates, from the SPEC below:
 
 Usage:
   gen_ext_json.py --template <template DarkExt.json> --out <project dir> [--docs <API.md>]
-  gen_ext_json.py --selfcheck        (offline: consistency checks against LumenExt.cpp)
+  gen_ext_json.py --selfcheck        (offline: consistency checks against LumenExt.cpp and its parts)
 """
 import argparse, copy, json, os, re, sys
 
@@ -844,7 +844,9 @@ def selfcheck(root):
         if kind != "heading" and ('"%s"' % title.replace('"', '\\"')) not in ctor:
             errs.append("property %s is never read in LumenCtor.inc" % title)
     # C++ definitions must match the spec's signatures
-    cpp = open(os.path.join(root, "extension", "LumenExt.cpp"), encoding="utf-8").read()
+    ext = os.path.join(root, "extension")      # LumenExt.cpp and its parts (LumenExt_*.inl, included by it)
+    cpp = "".join(open(os.path.join(ext, n), encoding="utf-8").read() for n in sorted(os.listdir(ext))
+                  if n == "LumenExt.cpp" or (n.startswith("LumenExt_") and n.endswith(".inl")))
     defs = {}
     for m in re.finditer(r"^[\w\s\*:]+?\bExtension::(\w+)\s*\(([^)]*)\)\s*\{", cpp, re.M):
         args = [a.strip() for a in m.group(2).split(",") if a.strip() and a.strip() != "void"]

@@ -759,9 +759,6 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 						else if (!solid[(size_t)y * W + x]) { ++lost; lostX = ax; lostY = ay; }
 					}
 				if (!sameGrid || R.cur.empty()) full = true;
-				// the light entered another area (or it is new): the areas fade from how lit they are now (the area it
-				// left fully, or as far as a fade had got) to the one it is in, every time. Anything else (space read,
-				// scrolled in, a caster moving, a door) is part of its area as it is (at its area's place in a fade).
 				// The light entered another area (or it is new), or a wall change (a door) opened space to its area or
 				// cut space off: everything fades from how lit it is now (as far as a fade had got) to the area it is in
 				// now, every time. Anything else (space read, scrolled in, a caster moving) is part of its area as it is.

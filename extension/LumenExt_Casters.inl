@@ -1,0 +1,385 @@
+// Lumen extension, part of LumenExt.cpp: Objects as shadow casters: positions, image silhouettes, other extensions' collision masks.
+// (LumenExt.cpp includes its parts in order, as one source file: each part uses what the parts before it define.)
+
+// ------------------------------------------------------------------ objects (HeaderObject coordinates are frame pixels)
+
+static bool objPos(Extension& e, long fixed, float& x, float& y) {
+	RunObject* ro = e.Runtime.RunObjPtrFromFixed((int)fixed);
+	if (!ro) return false;
+	HeaderObject* h = ro->get_rHo();
+	x = (float)h->get_X();
+	y = (float)h->get_Y();
+	return true;
+}
+
+// The silhouette of an image, read from Fusion's image bank.
+// DarkEdif's Surface::CreateFromImageBankID cannot be used: it copies the image into a surface whose alpha plane it has
+// filled opaque and blits without copying alpha, so the transparency is gone before any mask is made; and its CollisionMask
+// getters are swapped (get_width() returns the height, get_height() the byte size).
+// In Direct3D modes the bank image is a texture, and its own CreateMask gave a near-empty mask (first Fusion run: "mask 1"
+// but no shadow at all). So the locked bank image is first copied into a memory surface Lumen owns, with its alpha copied
+// (BLTF_COPYALPHA) or, for images without alpha, its transparent colour set; then Fusion's CreateMask runs on that copy,
+// the same call DarkEdif makes on its memory surfaces. Sources (DebugShadowSource): 0 = copy + collision mask (default),
+// 1 = copy + alpha plane (LockAlpha), 2 = the bank image's own collision mask.
+// Null result = "use the box" (no image, empty, completely opaque, under 1% opaque, or anything unexpected).
+#ifdef FUSION_INTERNAL_ACCESS
+static bool copyToMemory(cSurface& bank, cSurface& mem, bool alpha) {
+	cSurface* proto = nullptr;
+	if (!GetSurfacePrototype(&proto, 24, (int)SurfaceType::Memory, (int)SurfaceDriver::Bitmap) || !proto) return false;
+	mem.Create(bank.GetWidth(), bank.GetHeight(), proto);
+	if (!mem.IsValid()) return false;
+	if (alpha) mem.CreateAlpha();                         // starts fully transparent; the blit copies the image's alpha in
+	else mem.SetTransparentColor(bank.GetTransparentColor());
+	return bank.Blit(mem, 0, 0, BMODE_OPAQUE, BOP_COPY, 0, alpha ? (ULONG)WinSurf_BlitOptions::CopyAlpha : 0UL) != FALSE;
+}
+
+static std::shared_ptr<const lumen::PixelMask> readCollisionMask(cSurface& surf, LumenState& S, std::string& info) {
+	const ULONG n = surf.CreateMask(nullptr, 0);          // first call: the size in bytes
+	if (n <= sizeof(sMask) || n >= (64u << 20)) { info += " mask size " + std::to_string((unsigned long)n); return nullptr; }
+	std::vector<std::uint32_t> buf(n / 4 + 16, 0);
+	sMask* m = reinterpret_cast<sMask*>(buf.data());
+	if (surf.CreateMask(m, 0) != n) { info += " mask failed"; return nullptr; }
+	const int mw = m->mkWidth, mh = m->mkHeight;
+	int stride = (int)m->mkWidthBytes;
+	if (mw > 0 && stride < (mw + 7) / 8 && stride * 2 >= (mw + 15) / 16 * 2) stride *= 2;   // a count of 16-bit words
+	const std::uint8_t* bits = reinterpret_cast<const std::uint8_t*>(m) + sizeof(sMask);
+	info += " mask " + std::to_string(mw) + "x" + std::to_string(mh) + " stride " + std::to_string(stride);
+	return lumen::maskFromBits(bits, (size_t)n - sizeof(sMask), mw, mh, stride, S.maskLayout, S.maskInvert);
+}
+
+// Measures the bit layout of Fusion's collision masks instead of guessing it: a 32 x 2 memory surface with a transparent
+// colour gets two opaque pixels at known places, and the layout is whichever one decodes its mask to exactly those two.
+// (The first guess, high bit of a little-endian 16-bit word, split shapes into 8 pixel strips in Fusion.)
+static void calibrateMaskLayout(LumenState& S) {
+	S.maskCalibrated = true;
+	const int w = 32, h = 2;
+	const std::vector<std::pair<int, int>> dots = { { 3, 0 }, { 20, 1 } };
+	cSurface* proto = nullptr;
+	cSurface probe;
+	std::string note = "failed";
+	if (GetSurfacePrototype(&proto, 24, (int)SurfaceType::Memory, (int)SurfaceDriver::Bitmap) && proto) {
+		probe.Create(w, h, proto);
+		if (probe.IsValid()) {
+			const COLORREF key = RGB(255, 0, 255);
+			probe.SetTransparentColor(key);
+			probe.Fill(key);
+			for (auto& d : dots) probe.SetPixel(d.first, d.second, RGB(0, 0, 0));
+			const ULONG n = probe.CreateMask(nullptr, 0);
+			if (n > sizeof(sMask) && n < 4096) {
+				std::vector<std::uint32_t> buf(n / 4 + 16, 0);
+				sMask* m = reinterpret_cast<sMask*>(buf.data());
+				if (probe.CreateMask(m, 0) == n && m->mkWidth == w && m->mkHeight == h) {
+					bool inv = false;
+					const int layout = lumen::detectMaskLayout(reinterpret_cast<const std::uint8_t*>(m) + sizeof(sMask), (size_t)n - sizeof(sMask),
+						w, h, (int)m->mkWidthBytes, dots, &inv);
+					if (layout >= 0) { S.maskLayout = layout; S.maskInvert = inv; note = "measured"; }
+					else note = "no layout matched";
+				}
+			}
+		}
+	}
+	static const char* names[] = { "word high bit", "low bit", "byte high bit" };
+	S.maskLayoutNote = std::string(names[S.maskLayout]) + (S.maskInvert ? " inverted" : "") + " (" + note + ")";
+	crumb("shape: mask layout " + S.maskLayoutNote);
+}
+#endif
+
+static std::shared_ptr<const lumen::PixelMask> maskForImage(Extension& e, LumenState& S, int imageId) {
+	auto it = S.maskCache.find(imageId);
+	if (it != S.maskCache.end()) return it->second;
+	static int logged = 0;
+	const bool logIt = logged < 6;
+	if (logIt) { ++logged; crumb("shape: image " + std::to_string(imageId) + ": lock image bank"); }
+	std::shared_ptr<const lumen::PixelMask> result;
+	int source = 0;                                       // 0 box, 1 copy + alpha plane, 2 copy + mask, 3 bank's own mask
+	std::string info = "img " + std::to_string(imageId);
+#ifdef FUSION_INTERNAL_ACCESS
+	if (!S.maskCalibrated && S.maskLayoutSetting == 0) calibrateMaskLayout(S);
+	cSurface bank;
+	if (LockImageSurface(e.rhPtr->rhIdAppli, (ULONG)imageId, bank, (int)LockImageSurfaceMode::ReadBlitOnly)) {
+		const int w = bank.GetWidth(), h = bank.GetHeight(), type = bank.GetType();
+		const bool hasAlpha = bank.HasAlpha() != FALSE;
+		info += " " + std::to_string(w) + "x" + std::to_string(h) + " type " + std::to_string(type) + " alpha " + (hasAlpha ? "1" : "0");
+		bool read = false;
+		if (S.shapeSource != 2 && w > 0 && h > 0 && w <= 8192 && h <= 8192) {
+			cSurface mem;
+			if (copyToMemory(bank, mem, hasAlpha)) {
+				if (S.shapeSource == 1 && hasAlpha) {
+					std::uint8_t* a = mem.LockAlpha();
+					if (a) { result = lumen::maskFromAlpha(a, mem.GetAlphaPitch(), w, h, 1); mem.UnlockAlpha(); read = true; source = 1; info += " via copy alpha"; }
+				}
+				if (!read) { info += " via copy"; result = readCollisionMask(mem, S, info); read = true; source = 2; }
+			} else info += " copy failed";
+		}
+		if (!read) { info += " via bank"; result = readCollisionMask(bank, S, info); source = 3; }
+		UnlockImageSurface(bank);
+	} else info += " LockImageSurface failed";
+#endif
+	if (result) {
+		size_t n = 0; for (std::uint8_t v : result->opaque) n += v;
+		info += " opaque " + std::to_string(n) + "/" + std::to_string(result->opaque.size());
+	} else info += " -> box";
+	if (logIt) crumb("shape: " + info);
+	S.shapeLast = info;
+	++S.shapeFrom[result ? source : 0];
+	S.maskCache[imageId] = result;
+	S.shapeExtracted = true;
+	++S.shapeMasks;
+	return result;
+}
+
+// Whether silhouettes may be used in this run (see shapeDisabledByFile).
+// ------------------------------------------------------------------ other extensions' collision masks
+// An extension object made to cast shadows ("Make X cast shadows", like an Active) gives its collision mask: the one Fusion
+// asks it for in collisions (GetRunObjectCollisionMask, in Fusion's table of extension entry points). Lumen reads it in
+// tiles of 16 x 16 grid cells, so a whole map costs once, and a re-check within a time budget patches tiles that change.
+constexpr int kExtTile = 16;
+constexpr int kKpxBase = 32;                       // extension objects have hoType >= KPX_BASE
+
+#if defined(_WIN32) && defined(FUSION_INTERNAL_ACCESS)
+// Finding another extension's GetRunObjectCollisionMask (the function Fusion calls in collision tests). Every extension has a
+// 4-character identifier ("TIMP" for the Tiled map, "LUMN" for Lumen): each object of it carries it in its common data
+// (hoCommon->Identifier), and the extension's DLL reports it from its exported GetRunObjectInfos. So the DLLs loaded in the
+// process are asked for their identifier, and the one matching the object's gives the mask function. Checked first on
+// Lumen itself: its own DLL must report its own object's identifier. (Fusion's table of extension entry points,
+// rh4KpxJumps, was tried first: in Fusion it did not hold the DLLs' exported functions.)
+using MaskFn = sMask* (FusionAPI*)(HeaderObject*, LPARAM);
+using InfosFn = std::int16_t (FusionAPI*)(mv*, kpxRunInfos*);
+static DWORD identifierOf(HMODULE m) {
+	const InfosFn infos = (InfosFn)GetProcAddress(m, "GetRunObjectInfos");
+	if (!infos) return 0;
+	alignas(8) unsigned char buf[sizeof(kpxRunInfos) + 64] = { 0 };   // the extension fills it in, nothing else
+	kpxRunInfos* ri = reinterpret_cast<kpxRunInfos*>(buf);
+	infos(Edif::SDK->mV, ri);
+	return (DWORD)ri->Identifier;
+}
+static std::string idText(DWORD id) {
+	std::string t;
+	for (int k = 0; k < 4; ++k) { const char c = (char)((id >> (8 * k)) & 0xFF); t += (c >= 32 && c < 127) ? c : '?'; }
+	return t;
+}
+static MaskFn extensionMaskFunction(Extension& e, LumenState& S, HeaderObject* h, std::string& why) {
+	const DWORD want = h->hoCommon ? (DWORD)h->hoCommon->Identifier : 0;
+	auto cached = S.extMaskFns.find((int)want);
+	if (cached != S.extMaskFns.end()) { if (!cached->second) why = S.extMaskWhy[(int)want]; return (MaskFn)cached->second; }
+	auto give = [&](void* fn, const std::string& w) { S.extMaskFns[(int)want] = fn; S.extMaskWhy[(int)want] = w; why = w; crumb("extension masks: " + idText(want) + ": " + w); return (MaskFn)fn; };
+	if (!want) return give(nullptr, "the object has no extension identifier");
+	// Lumen itself first: its DLL must report what its own object carries
+	HeaderObject* me = e.rdPtr->get_rHo();
+	const DWORD mine = me->hoCommon ? (DWORD)me->hoCommon->Identifier : 0, ownDll = identifierOf(::hInstLib);
+	if (!mine || mine != ownDll) {
+		S.kpjNote = "identifier check failed (Lumen object " + idText(mine) + ", Lumen DLL " + idText(ownDll) + ")";
+		return give(nullptr, S.kpjNote);
+	}
+	S.kpjNote = "identifier check ok (" + idText(mine) + ")";
+	HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
+	if (snap == INVALID_HANDLE_VALUE) return give(nullptr, "could not list the loaded extensions");
+	MODULEENTRY32W me32 = {}; me32.dwSize = sizeof me32;
+	HMODULE found = nullptr; int dlls = 0; std::wstring name;
+	for (BOOL ok = Module32FirstW(snap, &me32); ok && !found; ok = Module32NextW(snap, &me32)) {
+		if (me32.hModule == ::hInstLib || !GetProcAddress(me32.hModule, "GetRunObjectInfos")) continue;
+		++dlls;
+		if (identifierOf(me32.hModule) == want) { found = me32.hModule; name = me32.szModule; }
+	}
+	CloseHandle(snap);
+	if (!found) return give(nullptr, "no loaded extension reports " + idText(want) + " (" + std::to_string(dlls) + " extensions looked at)");
+	void* fn = (void*)GetProcAddress(found, "GetRunObjectCollisionMask");
+	if (!fn) return give(nullptr, "the extension " + idText(want) + " has no collision mask");
+	return give(fn, "mask function of " + idText(want) + " (" + std::string(name.begin(), name.end()) + ")");
+}
+#endif
+
+// The object's collision mask, or null and why.
+static const sMask* extensionMask(Extension& e, LumenState& S, RunObject* ro, std::string& why) {
+	if (!ro) { why = "no object"; return nullptr; }
+	if (S.extGuard == 0) {                                  // first use in this run
+		if (guardDisabled("ext")) { S.extGuard = -1; crumb("extension masks: off (an earlier run stopped while reading one)"); }
+		else { S.extGuard = 1; markGuard("ext", "tried"); }
+	}
+	if (S.extGuard < 0) { why = "an earlier run stopped while reading an extension mask"; return nullptr; }
+#if defined(_WIN32) && defined(FUSION_INTERNAL_ACCESS)
+	HeaderObject* h = ro->get_rHo();
+	const MaskFn fn = extensionMaskFunction(e, S, h, why);
+	if (!fn) return nullptr;
+	const sMask* m = fn(h, 0);                              // 0: the obstacle mask, as Fusion asks for it
+	if (!m) why = "the extension returned no mask";
+	return m;
+#else
+	(void)e; (void)S;
+	if (ro->extMaskMissing) { why = "the extension has no collision mask"; return nullptr; }
+	if (ro->extMask.empty()) { why = "the extension returned no mask"; return nullptr; }
+	return reinterpret_cast<const sMask*>(ro->extMask.data());
+#endif
+}
+
+// Solid cells of one tile, from the mask (a cell is solid when at least half of its pixels are).
+static std::array<std::uint64_t, 4> extTileBits(const LumenState& S, const LumenState::ExtCaster& X, const sMask* m, int stride, int tx, int ty) {
+	std::array<std::uint64_t, 4> bits{};
+	const int C = S.engine.grid().cell();
+	const std::uint8_t* rows = reinterpret_cast<const std::uint8_t*>(m) + sizeof(sMask);
+	{   // fast path: a tile whose mask bytes are all 0 (or, with the mask inverted, all 0xFF) has no solid cell
+		const int px0 = (X.gx0 + tx * kExtTile) * C - X.ox, px1 = (X.gx0 + (tx + 1) * kExtTile) * C - X.ox;
+		const int py0 = (X.gy0 + ty * kExtTile) * C - X.oy, py1 = (X.gy0 + (ty + 1) * kExtTile) * C - X.oy;
+		const int x0 = (std::max)(0, px0), x1 = (std::min)(X.w, px1);
+		if (x1 <= 0 || px0 >= X.w || py1 <= 0 || py0 >= X.h) return bits;
+		const int bx0 = x0 / 16 * 2, bytes = (std::min)(stride, (x1 + 15) / 16 * 2) - bx0;   // whole 16-bit words: right for every bit layout
+		const std::uint8_t empty = S.maskInvert ? 0xFF : 0x00;
+		bool any = false;
+		for (int my = (std::max)(0, py0); my < (std::min)(X.h, py1) && !any; ++my) {
+			const std::uint8_t* r = rows + (size_t)my * stride + bx0;
+			for (int k = 0; k < bytes; ++k) if (r[k] != empty) { any = true; break; }
+		}
+		if (!any) return bits;
+	}
+	for (int cy = 0; cy < kExtTile; ++cy)
+		for (int cx = 0; cx < kExtTile; ++cx) {
+			const int gx = X.gx0 + tx * kExtTile + cx, gy = X.gy0 + ty * kExtTile + cy;
+			int solid = 0, total = 0;
+			for (int py = gy * C; py < (gy + 1) * C; ++py) {
+				const int my = py - X.oy;
+				if (my < 0 || my >= X.h) continue;
+				const std::uint8_t* row = rows + (size_t)my * stride;
+				for (int px = gx * C; px < (gx + 1) * C; ++px) {
+					const int mx = px - X.ox;
+					if (mx < 0 || mx >= X.w) continue;
+					++total;
+					if (lumen::maskBit(row, mx, S.maskLayout) != S.maskInvert) ++solid;
+				}
+			}
+			if (total > 0 && solid * 2 >= total) { const int b = cy * kExtTile + cx; bits[(size_t)(b >> 6)] |= 1ull << (b & 63); }
+		}
+	return bits;
+}
+
+static void extTileCells(const LumenState::ExtCaster& X, int tx, int ty, const std::array<std::uint64_t, 4>& bits, std::vector<std::pair<int, int>>& out) {
+	out.clear();
+	for (int b = 0; b < kExtTile * kExtTile; ++b)
+		if (bits[(size_t)(b >> 6)] & (1ull << (b & 63))) out.push_back({ X.gx0 + tx * kExtTile + (b % kExtTile), X.gy0 + ty * kExtTile + (b / kExtTile) });
+}
+
+static lumen::IRect extTileRect(const LumenState& S, const LumenState::ExtCaster& X, int tx, int ty) {
+	const int C = S.engine.grid().cell();
+	const int l = (X.gx0 + tx * kExtTile) * C, t = (X.gy0 + ty * kExtTile) * C;
+	return lumen::IRect{ l, t, l + kExtTile * C, t + kExtTile * C };
+}
+
+// Takes all of the object's cells out of the obstacle grid (removed, moved, or its mask changed size).
+static void extClear(LumenState& S, LumenState::ExtCaster& X) {
+	std::vector<std::pair<int, int>> cells;
+	for (int ty = 0; ty < X.tilesY; ++ty)
+		for (int tx = 0; tx < X.tilesX; ++tx) {
+			auto& bits = X.tiles[(size_t)ty * X.tilesX + tx];
+			if (!(bits[0] | bits[1] | bits[2] | bits[3])) continue;
+			extTileCells(X, tx, ty, bits, cells);
+			S.engine.removeLayerCells(X.layer, cells, extTileRect(S, X, tx, ty));
+			bits = {};
+		}
+	X.tiles.clear(); X.tilesX = X.tilesY = 0; X.read = false; X.solidCells = 0;
+}
+
+// Once per frame: read new or changed masks, and re-check read ones a little at a time.
+static void updateExtCasters(Extension& e, LumenState& S) {
+	if (S.extCasters.empty()) return;
+	// The masks are in Fusion's own bit layout: measure it first (until now only reading an Active's shape did, so a
+	// project without shaped Actives decoded extension masks with the default layout: edges off by up to 7 pixels).
+#ifdef FUSION_INTERNAL_ACCESS
+	if (!S.maskCalibrated && S.maskLayoutSetting == 0) {
+		calibrateMaskLayout(S);
+		for (auto& kv : S.extCasters) kv.second.read = false;   // anything read before is read again
+	}
+#endif
+	const auto t0 = std::chrono::steady_clock::now();
+	const double dt = S.extLastRecheck.time_since_epoch().count() ? (std::min)(0.25, std::chrono::duration<double>(t0 - S.extLastRecheck).count()) : 0;
+	S.extLastRecheck = t0;
+	const int C = S.engine.grid().cell();
+	std::vector<std::pair<int, int>> oldCells, newCells;
+	// Light reach (frame pixels), for the re-check: walls no light reaches cast no shadow anyone sees.
+	// With global illumination on, bounced light travels its reach beyond the light: walls there matter too.
+	const float gr = S.engine.giStrength() > 0 ? S.engine.giReach() : 0.0f;
+	std::vector<lumen::IRect> reach;
+	S.scanner.clearUrgent();
+	S.engine.forEachEnabledLight([&](const lumen::Light& L) {
+		const float R = L.radius + L.edge + gr;   // (its depth into walls too: a new light waits for the walls there)
+		reach.push_back(lumen::IRect{ (int)std::floor(L.x - R), (int)std::floor(L.y - R), (int)std::ceil(L.x + R), (int)std::ceil(L.y + R) });
+	});
+	std::vector<std::uint8_t> nearTile;
+	std::vector<int> nearList;
+	for (auto it = S.extCasters.begin(); it != S.extCasters.end();) {
+		auto& X = it->second;
+		RunObject* ro = e.Runtime.RunObjPtrFromFixed((int)it->first);
+		if (!ro) { extClear(S, X); it = S.extCasters.erase(it); continue; }   // the object is gone
+		std::string why;
+		const sMask* m = extensionMask(e, S, ro, why);
+		if (!m || m->mkWidth <= 0 || m->mkHeight <= 0 || m->mkWidth > 65536 || m->mkHeight > 65536) {
+			if (X.read || !X.tiles.empty()) extClear(S, X);
+			X.note = m ? "mask size not usable" : why;
+			++it; continue;
+		}
+		int stride = (int)m->mkWidthBytes;
+		if (stride < (m->mkWidth + 7) / 8 && stride * 2 >= (m->mkWidth + 15) / 16 * 2) stride *= 2;   // a count of 16-bit words
+		HeaderObject* h = ro->get_rHo();
+		const int ox = h->get_X() - h->get_ImgXSpot(), oy = h->get_Y() - h->get_ImgYSpot();
+		if (!X.read || ox != X.ox || oy != X.oy || m->mkWidth != X.w || m->mkHeight != X.h) {
+			// new, moved, or resized: read everything now
+			extClear(S, X);
+			X.ox = ox; X.oy = oy; X.w = m->mkWidth; X.h = m->mkHeight;
+			X.gx0 = (int)std::floor((double)ox / C); X.gy0 = (int)std::floor((double)oy / C);
+			X.tilesX = (int)std::ceil((double)((ox + X.w) / (double)C - X.gx0) / kExtTile);
+			X.tilesY = (int)std::ceil((double)((oy + X.h) / (double)C - X.gy0) / kExtTile);
+			X.tiles.assign((size_t)X.tilesX * X.tilesY, {});
+			for (int ty = 0; ty < X.tilesY; ++ty)
+				for (int tx = 0; tx < X.tilesX; ++tx) {
+					auto bits = extTileBits(S, X, m, stride, tx, ty);
+					if (!(bits[0] | bits[1] | bits[2] | bits[3])) continue;
+					X.tiles[(size_t)ty * X.tilesX + tx] = bits;
+					extTileCells(X, tx, ty, bits, newCells);
+					S.engine.addLayerCells(X.layer, newCells, extTileRect(S, X, tx, ty));
+					X.solidCells += (long)newCells.size();
+				}
+			X.read = true; X.cursor = 0;
+			X.note = "mask " + std::to_string(X.w) + "x" + std::to_string(X.h) + " from the extension";
+			if (S.extGuard == 1) { S.extGuard = 2; markGuard("ext", "ok"); }
+		} else {
+			// re-check: the tiles within some light's reach, in turn, paced to go round them once per recheckSweepSec, within
+			// the time budget shared by all such objects
+			const int total = X.tilesX * X.tilesY, span = kExtTile * C;
+			// The tiles in reach are listed (sorted), and the re-check walks that list: walking every tile of the map and
+			// skipping the far ones took the whole time budget on a big map (10240 x 6000 is 60,000 tiles), not the reading.
+			nearTile.assign((size_t)total, 0); nearList.clear();
+			for (const lumen::IRect& q : reach) {
+				const int tx0 = (std::max)(0, (int)std::floor((double)(q.l - X.gx0 * C) / span)), tx1 = (std::min)(X.tilesX, (int)std::ceil((double)(q.r - X.gx0 * C) / span));
+				const int ty0 = (std::max)(0, (int)std::floor((double)(q.t - X.gy0 * C) / span)), ty1 = (std::min)(X.tilesY, (int)std::ceil((double)(q.b - X.gy0 * C) / span));
+				for (int ty = ty0; ty < ty1; ++ty)
+					for (int tx = tx0; tx < tx1; ++tx) {
+						const int t = ty * X.tilesX + tx;
+						if (!nearTile[(size_t)t]) { nearTile[(size_t)t] = 1; nearList.push_back(t); }
+					}
+			}
+			std::sort(nearList.begin(), nearList.end());
+			const int nearCount = (int)nearList.size();
+			X.nearTiles = nearCount;
+			if (nearCount > 0) {
+				const double per = S.recheckSweepSec > 0 && dt > 0 ? (std::min)(1.0, dt / S.recheckSweepSec) : 1.0;
+				X.quota = (std::min)((double)nearCount, X.quota + nearCount * per);
+			}
+			std::size_t k = (std::size_t)(std::lower_bound(nearList.begin(), nearList.end(), X.cursor) - nearList.begin());
+			for (int n = 0; n < nearCount && X.quota >= 1; ++n, ++k) {
+				if (n > 0 && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() >= S.extRecheckMs) break;
+				if (k >= nearList.size()) k = 0;
+				const int t = nearList[k]; X.cursor = (t + 1) % total;
+				X.quota -= 1;
+				const int tx = t % X.tilesX, ty = t / X.tilesX;
+				const auto bits = extTileBits(S, X, m, stride, tx, ty);
+				auto& old = X.tiles[(size_t)t];
+				if (bits == old) continue;
+				extTileCells(X, tx, ty, old, oldCells); extTileCells(X, tx, ty, bits, newCells);
+				const lumen::IRect r = extTileRect(S, X, tx, ty);
+				S.engine.removeLayerCells(X.layer, oldCells, r); S.engine.addLayerCells(X.layer, newCells, r);
+				X.solidCells += (long)newCells.size() - (long)oldCells.size();
+				old = bits;
+			}
+		}
+		++it;
+	}
+	S.lastExtMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}

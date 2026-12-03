@@ -268,7 +268,8 @@ public:
 	float ambient() const { return ambient_; }
 
 	// --- obstacles ---
-	void resizeFrame(int frameW, int frameH, int cell = 0);   // cell > 0 also changes the obstacle cell size   // clears obstacles; registered casters are re-applied by updateCasters()
+	// Clears obstacles (registered casters are re-applied by updateCasters()); cell > 0 also changes the obstacle cell size.
+	void resizeFrame(int frameW, int frameH, int cell = 0);
 	void addObstacle(int layer, const IRect& worldRect);
 	bool removeObstacle(int layer, const IRect& worldRect);   // the rectangle added with exactly these values; false if none
 	bool removeObstacleAnyLayer(const IRect& worldRect);      // the first rectangle with exactly this position and size

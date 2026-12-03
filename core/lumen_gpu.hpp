@@ -689,8 +689,8 @@ inline void gpuAreaStep(const GpuFrame& f, const std::vector<float>& in, std::ve
 		}
 }
 constexpr int kAreaBlurPasses = 2;
-constexpr float kAreaRegionMargin = 256.0f;
-constexpr int kAreaBlock = 32;                 // area grids snap to blocks of this many cells (see Engine::gpuFrame)   // mode 1 fills this far beyond the window (scrolling shows no edge)
+constexpr float kAreaRegionMargin = 256.0f;   // area lights fill this far beyond the window (scrolling shows no edge)
+constexpr int kAreaBlock = 32;                 // area grids snap to blocks of this many cells (see Engine::gpuFrame)
 inline void gpuReferenceArea(const GpuFrame& f, std::vector<float>& g) {
 	g.clear();
 	if (f.arW <= 0 || f.arH <= 0) return;

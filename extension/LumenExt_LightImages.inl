@@ -1,0 +1,201 @@
+// Lumen extension, part of LumenExt.cpp: Light masks and projections: Fusion images and animations made into light images, and their cache.
+// (LumenExt.cpp includes its parts in order, as one source file: each part uses what the parts before it define.)
+
+// ------------------------------------------------------------------ light images (mask, projection)
+// A light image is read from Fusion's image bank (an Active's animation frame), shrunk to 128 x 128 and kept per image
+// number. Alpha channel or transparent colour, whichever the image has.
+// Lets go of the images used least recently that no light holds, while the cache is over its limit.
+static void trimImageCache(LumenState& S) {
+	while (S.imageCacheBytes > S.imageCacheLimit) {
+		auto victim = S.imageCache.end();
+		for (auto it = S.imageCache.begin(); it != S.imageCache.end(); ++it)
+			if (it->second.im.use_count() == 1 && (victim == S.imageCache.end() || it->second.used < victim->second.used)) victim = it;
+		if (victim == S.imageCache.end()) return;           // every image is in use: kept (over the limit for now)
+		S.imageCacheBytes -= victim->second.bytes;
+		S.imageCache.erase(victim);
+		++S.imagesLetGo;
+	}
+}
+static std::shared_ptr<const lumen::LightImage> lightImageFor(Extension& e, LumenState& S, int imageId, int quality) {
+	quality = (std::max)(0, (std::min)(lumen::kLightImageQualities - 1, quality));
+	auto it = S.imageCache.find({ imageId, quality });
+	if (it != S.imageCache.end()) { it->second.used = ++S.imageTick; return it->second.im; }
+	std::shared_ptr<lumen::LightImage> out;
+#ifdef FUSION_INTERNAL_ACCESS
+	cSurface bank;
+	if (imageId > 0 && LockImageSurface(e.rhPtr->rhIdAppli, (ULONG)imageId, bank, (int)LockImageSurfaceMode::ReadBlitOnly)) {
+		const int w = bank.GetWidth(), h = bank.GetHeight();
+		const bool hasAlpha = bank.HasAlpha() != FALSE;
+		const COLORREF key = bank.GetTransparentColor();
+		cSurface mem;
+		if (w > 0 && h > 0 && w <= 4096 && h <= 4096 && copyToMemory(bank, mem, hasAlpha)) {
+			std::vector<std::uint32_t> src((size_t)w * h);
+			std::uint8_t* a = hasAlpha ? mem.LockAlpha() : nullptr;
+			const int ap = a ? mem.GetAlphaPitch() : 0;
+			for (int y = 0; y < h; ++y)
+				for (int x = 0; x < w; ++x) {
+					COLORREF c = 0; mem.GetPixel(x, y, c);
+					const std::uint32_t al = a ? a[(size_t)y * ap + x] : (c == key ? 0u : 255u);
+					src[(size_t)y * w + x] = (al << 24) | ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF);   // COLORREF is 0xBBGGRR
+				}
+			if (a) mem.UnlockAlpha();
+			// shrink (or stretch) to the quality's size, or the smallest size that holds the image if that is less (a small
+			// image is not blown up): each target pixel averages the source pixels under it, colour weighted by alpha
+			int T = lumen::kLightImageSizes[quality];
+			while (T > lumen::kLightImageSizes[0] && T / 2 >= (std::max)(w, h)) T /= 2;
+			out = std::make_shared<lumen::LightImage>();
+			out->size = T;
+			out->mips.assign(1, std::vector<std::uint32_t>((size_t)T * T));
+			std::vector<std::uint32_t>& px = out->mips[0];
+			for (int ty = 0; ty < T; ++ty) {
+				const int y0 = ty * h / T, y1 = (std::max)(y0 + 1, (ty + 1) * h / T);
+				for (int tx = 0; tx < T; ++tx) {
+					const int x0 = tx * w / T, x1 = (std::max)(x0 + 1, (tx + 1) * w / T);
+					double sa = 0, sr = 0, sg = 0, sb = 0; int n = 0;
+					for (int y = y0; y < y1 && y < h; ++y)
+						for (int x = x0; x < x1 && x < w; ++x) {
+							const std::uint32_t v = src[(size_t)y * w + x];
+							const double al = (v >> 24) / 255.0;
+							sa += al; sr += al * ((v >> 16) & 0xFF); sg += al * ((v >> 8) & 0xFF); sb += al * (v & 0xFF); ++n;
+						}
+					const std::uint32_t A = n ? (std::uint32_t)(sa / n * 255 + 0.5) : 0;
+					const std::uint32_t R = sa > 0 ? (std::uint32_t)(sr / sa + 0.5) : 0, G = sa > 0 ? (std::uint32_t)(sg / sa + 0.5) : 0, B = sa > 0 ? (std::uint32_t)(sb / sa + 0.5) : 0;
+					px[(size_t)ty * T + tx] = (A << 24) | (R << 16) | (G << 8) | B;
+				}
+			}
+			out->buildMips();
+			out->uid = ++S.imageUid;
+			Img info = {};                                    // the hot spot: placed on the light's center, the image turns round it
+			if (GetImageInfos(e.rhPtr->rhIdAppli, (ULONG)imageId, &info) && info.imgWidth > 0 && info.imgHeight > 0) {
+				out->hotX = (float)info.imgXSpot / info.imgWidth; out->hotY = (float)info.imgYSpot / info.imgHeight;
+			}
+		}
+		UnlockImageSurface(bank);
+	}
+#else
+	(void)e;
+#endif
+	if (out) {
+		LumenState::CachedImage& c = S.imageCache[{ imageId, quality }];
+		c.im = out; c.used = ++S.imageTick; c.bytes = out->bytes();
+		S.imageCacheBytes += c.bytes;
+		trimImageCache(S);
+	}
+	return out;
+}
+
+// The frames of animation `anim`, direction `dir` of an Active (image numbers), from Fusion's animation tables
+// (object common data -> AnimHeader -> Animation -> AnimDirection). A missing direction takes the nearest one, as Fusion
+// does. False and a reason when the tables cannot be read.
+static bool animationFramesRead(RunObject* ro, int anim, int dir, std::vector<int>& ids, std::string& why);
+static bool animationFrames(LumenState& S, RunObject* ro, int anim, int dir, std::vector<int>& ids, std::string& why) {
+	ids.clear();
+	if (!ro) { why = "no object"; return false; }
+	if (S.animGuard == 0) {
+		if (guardDisabled("anim")) S.animGuard = -1; else { S.animGuard = 1; markGuard("anim", "tried"); }
+	}
+	if (S.animGuard < 0) { why = "an earlier run stopped while reading animation tables"; return false; }
+	struct Ok { LumenState& S; bool* r; ~Ok() { if (*r && S.animGuard == 1) { S.animGuard = 2; markGuard("anim", "ok"); } } };
+	bool result = false; Ok okMark{ S, &result };
+	result = animationFramesRead(ro, anim, dir, ids, why);
+	return result;
+}
+static bool animationFramesRead(RunObject* ro, int anim, int dir, std::vector<int>& ids, std::string& why) {
+#if defined(_WIN32) && defined(FUSION_INTERNAL_ACCESS)
+	HeaderObject* h = ro->get_rHo();
+	if (!h || h->hoType != (short)OBJ::ACTIVE) { why = "not an Active object"; return false; }
+	Objects_Common* oc = h->hoCommon;
+	if (!oc || oc->Animations == 0) { why = "the object has no animations"; return false; }
+	const AnimHeader* ah = reinterpret_cast<const AnimHeader*>(reinterpret_cast<const char*>(oc) + oc->Animations);
+	if (ah->AnimMax == 0 || ah->AnimMax > 1024 || ah->size < sizeof(AnimHeader)) { why = "animation table not recognised"; return false; }
+	if (anim < 0 || anim >= (int)ah->AnimMax || ah->OffsetToAnim[anim] < 0) { why = "no animation " + std::to_string(anim); return false; }
+	if ((unsigned)ah->OffsetToAnim[anim] >= ah->size) { why = "animation table not recognised"; return false; }
+	const Animation* an = reinterpret_cast<const Animation*>(reinterpret_cast<const char*>(ah) + ah->OffsetToAnim[anim]);
+	int d = -1;
+	for (int k = 0; k < 32 && d < 0; ++k) {                        // the direction, else the nearest one that exists
+		const int a = ((dir + k) % 32 + 32) % 32, b = ((dir - k) % 32 + 32) % 32;
+		if (an->OffsetToDir[a] >= 0) d = a; else if (an->OffsetToDir[b] >= 0) d = b;
+	}
+	if (d < 0) { why = "animation " + std::to_string(anim) + " has no directions"; return false; }
+	if ((unsigned)(ah->OffsetToAnim[anim] + an->OffsetToDir[d]) >= ah->size) { why = "animation table not recognised"; return false; }
+	const AnimDirection* ad = reinterpret_cast<const AnimDirection*>(reinterpret_cast<const char*>(an) + an->OffsetToDir[d]);
+	const int n = ad->NumberOfFrame;
+	if (n <= 0 || n > 10000) { why = "unexpected frame count " + std::to_string(n); return false; }
+	for (int k = 0; k < n; ++k) {
+		const int img = ad->Frame[k];
+		if (img <= 0 || img > 65535) { why = "unexpected image number"; ids.clear(); return false; }
+		ids.push_back(img);
+	}
+	return true;
+#else
+	auto it = ro->anims.find({ anim, dir });
+	if (it == ro->anims.end()) { for (auto& kv : ro->anims) if (kv.first.first == anim) { it = ro->anims.find(kv.first); break; } }   // nearest direction
+	if (it == ro->anims.end()) { why = "no animation " + std::to_string(anim); return false; }
+	ids = it->second;
+	return !ids.empty();
+#endif
+}
+
+// slotKey = kind x 2 + slot (kind 0 = mask, 1 = projection)
+static void applyLightImage(LumenState& S, int lightId, int slotKey, std::shared_ptr<const lumen::LightImage> im) {
+	if (slotKey / 2 == 0) S.engine.setMask(lightId, slotKey % 2, std::move(im)); else S.engine.setProjection(lightId, slotKey % 2, std::move(im));
+}
+
+// Once per frame: every light image player shows the frame its own clock is at, or the image its object shows now.
+static void updateLightImages(Extension& e, LumenState& S) {
+	if (S.imagePlayers.empty()) return;
+	const auto now = std::chrono::steady_clock::now();
+	for (auto it = S.imagePlayers.begin(); it != S.imagePlayers.end();) {
+		auto& P = it->second;
+		const int id = it->first.first, kind = it->first.second;
+		if (!S.engine.find(id)) { it = S.imagePlayers.erase(it); continue; }   // the light is gone
+		if (P.follow) {
+			RunObject* ro = e.Runtime.RunObjPtrFromFixed((int)P.objFixed);
+			rCom* roc = ro ? ro->get_roc() : nullptr;
+			const int img = roc ? (int)roc->get_image() : 0;
+			if (img > 0 && img != P.lastImg) {
+				P.lastImg = img;
+				applyLightImage(S, id, kind, lightImageFor(e, S, img, P.quality));
+			}
+		} else if (!P.imageIds.empty()) {
+			const int n = (int)P.imageIds.size();
+			long idx = P.startFrame;
+			if (P.fps > 0) idx += (long)std::floor(std::chrono::duration<double>(now - P.start).count() * P.fps);
+			idx = P.loop ? ((idx % n) + n) % n : (std::min)((long)n - 1, (std::max)(0L, idx));
+			if (idx != P.current) { P.current = (int)idx; applyLightImage(S, id, kind, lightImageFor(e, S, P.imageIds[(size_t)idx], P.quality)); }
+		}
+		++it;
+	}
+}
+
+static bool shapeUsable(LumenState& S) {
+	if (S.shapeMode == 0 || S.shapeState == 3) return false;
+	if (S.shapeState == 0) {
+		if (shapeDisabledByFile()) { S.shapeState = 3; crumb("shape: disabled (an earlier run died while using it)"); return false; }
+		markShape("tried");
+		S.shapeState = 1;
+		crumb("shape: first use");
+	}
+	return true;
+}
+
+static bool objCaster(Extension& e, LumenState& S, long fixed, lumen::CasterInfo& ci) {
+	RunObject* ro = e.Runtime.RunObjPtrFromFixed((int)fixed);
+	if (!ro) return false;
+	HeaderObject* h = ro->get_rHo();
+	const int left = h->get_X() - h->get_ImgXSpot(), top = h->get_Y() - h->get_ImgYSpot();
+	ci.rect = { left, top, left + h->get_ImgWidth(), top + h->get_ImgHeight() };
+	ci.mask = nullptr; ci.shapeKey = 0;
+	// Silhouette only for plain Active objects: not rotated, not mirrored, and with a current image.
+	if (h->hoType == (short)OBJ::ACTIVE && shapeUsable(S)) {
+		rCom* roc = ro->get_roc();
+		if (roc && roc->get_scaleX() > 0 && roc->get_scaleY() > 0 && std::fabs(roc->rcAngle) < 0.01f) {
+			const int img = (int)roc->get_image();
+			if (img > 0 && img <= 65535) {
+				ci.mask = maskForImage(e, S, img);
+				if (ci.mask) ci.shapeKey = ((std::uint64_t)img << 16) | (std::uint64_t)(S.shapeVersion & 0xFFFF);
+			}
+		}
+	}
+	return true;
+}
