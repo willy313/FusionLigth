@@ -451,9 +451,10 @@ inline RayHit walkRay(const CellFn& cell, float C, float ox, float oy, float dx,
 	bool inShort = false;       // inside short cells that make the shadow
 	float shortH = 0, shortIn = 0;   // the tallest of them, where the ray went in
 	auto close = [&](float t, float end) {   // leaving them at t
+		inShort = false;
+		if (!(end > t)) return;                // nothing past them (left at once: t can be 0, even -0, at a cell's edge)
 		if (r.shortExit >= kGpuNoHit) { r.shortExit = t; r.shortEnd = end; }
 		else { if (shortIn - r.shortExit <= 2 * C) r.shortExit = t; r.shortEnd = (std::max)(r.shortEnd, end); }
-		inShort = false;
 	};
 	{   // the start cell: a light above a short object is in it from the start
 		float h = 0;
@@ -485,9 +486,11 @@ inline RayHit walkRay(const CellFn& cell, float C, float ox, float oy, float dx,
 }
 // How much a short shadow (exit, end) leaves of the light at distance dist from it, with edges `soft` wide. Its far end
 // fades over soft times end / exit (at most 16 times): the height stretches the cells' steps by that much there.
+// (A shadow of no length leaves all of it: with a fade of 0 or -0 a division made it cover everything past it, a square
+// of shadow from a light on a cell's edge.)
 inline float shortShadowVis(float exit, float end, float dist, float soft) {
-	if (exit >= kGpuNoHit) return 1;
-	const float endSoft = soft * (std::min)(16.0f, end / (std::max)(exit, 1.0f));
+	if (exit >= kGpuNoHit || !(end > exit)) return 1;
+	const float endSoft = soft * (std::min)(16.0f, (std::max)(1.0f, end / (std::max)(exit, 1.0f)));
 	const float in = (std::min)(1.0f, (std::max)(0.0f, (dist - exit) / soft)) * (std::min)(1.0f, (std::max)(0.0f, (end - dist) / endSoft));
 	return 1 - in;
 }
@@ -499,6 +502,7 @@ inline float gpuReferenceRay(const GpuFrame& f, const GpuLight& L, int k, float*
 	const float C = f.cell;
 	const float a = -kPi + (2 * kPi) * k / L.rays;
 	const float dx = std::cos(a), dy = std::sin(a);
+	if (shortOut) shortOut[0] = shortOut[1] = kGpuNoHit;
 	if (!rayInShape(L.sp, dx, dy, L.rays)) return kGpuNoHit;   // outside a cone: not cast
 	const float maxDist = L.radius + C + L.edge;
 	const RayHit r = walkRay([&](int cx, int cy, float& h) { return gpuCellFor(f, L, cx, cy, h); }, C, L.x, L.y, dx, dy, maxDist, L.ownReach, L.height,

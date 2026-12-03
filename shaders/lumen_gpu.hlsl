@@ -94,8 +94,8 @@ float LightHeight(LightData L) { return (float)((uint)L.b.z >> 12); }   // pixel
 // shortShadowVis / gpuShortVis in core/lumen_gpu.hpp: how much the short shadows of the rays around fpos leave at dist
 float ShortVis1(float2 s, float dist)
 {
-	if (s.x >= NOHIT) return 1;
-	const float endSoft = gSoft * min(16.0, s.y / max(s.x, 1.0));
+	if (s.x >= NOHIT || !(s.y > s.x)) return 1;   // (none, or of no length: shortShadowVis)
+	const float endSoft = gSoft * min(16.0, max(1.0, s.y / max(s.x, 1.0)));
 	return 1 - saturate((dist - s.x) / gSoft) * saturate((s.y - dist) / endSoft);
 }
 float ShortVis(uint row, int rays, float fpos, float dist)
@@ -774,6 +774,7 @@ int RayCell(int x, int y, uint bits, out float h)
 // walkRay's close: the shadow so far (sh), short cells entered at tIn and left at t, their shadow ending at end
 float2 ShortClose(float2 sh, float tIn, float t, float end, float C)
 {
+	if (!(end > t)) return sh;                    // nothing past them (left at once: t can be 0, even -0)
 	if (sh.x >= NOHIT) return float2(t, end);
 	return float2(tIn - sh.x <= 2 * C ? t : sh.x, max(sh.y, end));
 }

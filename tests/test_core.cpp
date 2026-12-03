@@ -248,6 +248,46 @@ static void test_heights() {
 			CHECK(shadowed > 20 && streaks == 0);
 		}
 	}
+	{   // a light on a cell's edge inside a short object: rays that leave it at once (at -0) cast no shadow (a fade of -0
+		// made them shadow everything past them: a square of shadow beside the light)
+		Engine::Settings s1 = S(1); s1.cell = 1;
+		auto m = std::make_shared<PixelMask>(); m->w = 32; m->h = 32; m->opaque.assign(1024, 0);
+		for (int y = 0; y < 32; ++y) for (int x = 0; x < 32; ++x) if (std::fabs(x - 15.5f) + std::fabs(y - 15.5f) < 16) m->opaque[(size_t)y * 32 + x] = 1;
+		// (a light just above the object, 33 over 32, stretches its shadow 33 times: a cell's step in its outline moves the
+		// shadow's end by up to 33 px; compared with the geometry at 40, where that is 5 px)
+		int bad = 0, dark = 0;
+		for (float H : { 33.0f, 40.0f })
+		for (int lx = 478; lx < 494; lx += 3)
+			for (int ly = 384; ly < 400; ly += 1) {
+				Engine e(800, 600, s1); e.addCaster(5, 0); e.setObjectHeight(5, 32);
+				e.updateCasters([&](long, CasterInfo& ci) { ci.rect = { 460, 380, 492, 412 }; ci.mask = m; ci.shapeKey = 1; return true; });
+				Light l = mk(1, (float)lx, (float)ly, 160); l.height = H; e.setLight(l);
+				e.setGpuMode(true); e.setGpuRays(true); e.render(View{ 0, 0, 800, 600 });
+				GpuFrame f; e.gpuFrame(f);
+				const GpuLight& L = f.lights[0];
+				for (int k = 0; k < L.rays; ++k) { float sh[2] = { kGpuNoHit, kGpuNoHit }; gpuReferenceRay(f, L, k, sh); if (sh[0] < 1e29f && !(sh[1] > sh[0])) ++bad; }
+				// against the geometry itself: the line from the light down to a floor point passes over the diamond (32 high) or
+				// not; points near a shadow's edge (it differs a little way to either side) are left out
+				auto inDiamond = [](float x, float y) { return std::fabs(x - 476) + std::fabs(y - 396) < 16; };
+				auto litTrue = [&](float px, float py) {
+					const float D = std::hypot(px - lx, py - ly);
+					for (float d = 0; d < D; d += 0.25f) {
+						const float x = lx + (px - lx) * d / D, y = ly + (py - ly) * d / D;
+						if (inDiamond(x, y) && H * (1 - d / D) <= 32) return false;
+					}
+					return true;
+				};
+				for (int a = 0; a < 16 && H == 40; ++a) {
+					const float ang = a * 0.3927f, px = lx + 100 * std::cos(ang), py = ly + 100 * std::sin(ang);
+					const bool want = litTrue(px, py);
+					if (want != litTrue(px + 6, py) || want != litTrue(px, py + 6) || want != litTrue(px - 6, py) || want != litTrue(px, py - 6)) continue;
+					if ((e.lightLevel(px, py, 1, 0) > 0.1f) != want) ++dark;
+				}
+			}
+		CHECK(bad == 0 && dark == 0);
+		if (bad || dark) std::printf("light on a cell edge: %d bad rays, %d dark spots\n", bad, dark);
+		CHECK(shortShadowVis(-0.0f, -0.0f, 50, 2) == 1 && shortShadowVis(0, 0, 50, 2) == 1);
+	}
 	{   // nothing about heights reaches the graphics card when none are used
 		Engine e(1200, 600, S(2)); e.setGpuMode(true); build(e, 100, 0);
 		GpuFrame f; e.gpuFrame(f);
