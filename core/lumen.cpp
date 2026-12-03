@@ -332,6 +332,13 @@ bool Engine::setLayer(int id, int layer) { LUMEN_EDIT(id, n.layer = std::max(0, 
 bool Engine::attach(int id, long obj, float ox, float oy, bool del) {
 	LUMEN_EDIT(id, n.attachedObj = obj; n.offX = ox; n.offY = oy; n.deleteWithObject = del)
 }
+int Engine::findAttached(long obj, float ox, float oy, float radius, int layer) const {
+	for (const auto& kv : lights_) {
+		const Light& L = kv.second;
+		if (L.attachedObj == obj && L.offX == ox && L.offY == oy && L.radius == radius && L.layer == layer) return kv.first;
+	}
+	return -1;
+}
 bool Engine::detach(int id) { LUMEN_EDIT(id, n.attachedObj = 0) }
 
 void Engine::updateAttachments(const PosResolver& resolve) {
@@ -1364,6 +1371,7 @@ bool Engine::render(const View& v) {
 		visible.push_back(&L);
 		Cache& c = caches_[L.id];
 		if (gpuMode_) {                                      // rays only; they do not depend on the view
+			if ((int)visible.size() > kGpuMaxLights) continue;   // not drawn (the card draws the first kGpuMaxLights)
 			if (!cacheMatches(c, L, false)) {
 				computeLight(L, c, IRect{}, false, !gpuRays_);
 				++stats_.lightsRecomputed;

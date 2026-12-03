@@ -183,6 +183,13 @@ static void test_upsert_and_limits() {
 	CHECK(!e.setRadius(99, 10));                             // unknown id
 	e.clearLights();
 	CHECK(e.lightCount() == 0);
+	{   // graphics card: lights on screen past the ones it draws are not prepared either
+		Engine g(400, 400, S()); g.setGpuMode(true);
+		for (int k = 0; k < kGpuMaxLights + 50; ++k) g.setLight(mk(k, 50.0f + k % 300, 50.0f + k / 300 * 20, 20));
+		g.render(V);
+		GpuFrame f; g.gpuFrame(f);
+		CHECK(g.stats().lightsVisible == kGpuMaxLights + 50 && g.stats().lightsRecomputed == kGpuMaxLights && (int)f.lights.size() == kGpuMaxLights);
+	}
 }
 
 static void test_brightness_sum_clamps() {

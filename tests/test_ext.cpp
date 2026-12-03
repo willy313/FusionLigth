@@ -220,6 +220,15 @@ int main() {
 	CHECK(e.LightX(5) == 350.0f);                              // follows the object
 	e.CreateLightOnObject(-1, nullptr, 90, 100, 0, 0, 0);     // null object: ignored, no crash
 	CHECK(e.LightCount() == 1);
+	{   // a new light (-1) like one the object already has is not added again (Fusion's object limit: the action runs for
+		// every instance each time); a different one is
+		e.CreateLightOnObject(-1, &player, 60, 100, 0, 0, 0); CHECK(e.LightCount() == 2);
+		const int first = e.lx->lastLightId;
+		for (int k = 0; k < 5; ++k) e.CreateLightOnObject(-1, &player, 60, 100, 0, 0, 0);
+		CHECK(e.LightCount() == 2 && e.lx->lastLightId == first);
+		e.CreateLightOnObject(-1, &player, 60, 100, 0, 8, 0); CHECK(e.LightCount() == 3);   // another offset: a new light
+		e.DeleteLight(first); e.DeleteLight(e.lx->lastLightId); CHECK(e.LightCount() == 1);
+	}
 
 	RunObject wall = makeObj(0x10002, 420, 200, 20, 100, 10, 50);   // frame rect: x 410..430, y 150..250
 	e.Runtime.objects[wall.fixed] = &wall;

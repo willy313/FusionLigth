@@ -241,6 +241,9 @@ public:
 	double clock() const { return time_; }
 	bool setLayer(int id, int layer);
 	bool attach(int id, long obj, float offX, float offY, bool deleteWithObject);
+	// The light attached to object obj at this offset, with this radius and layer (-1: none). Creating one more like it
+	// would add an identical light in the same place.
+	int findAttached(long obj, float offX, float offY, float radius, int layer) const;
 	bool detach(int id);
 	// resolver(obj, x, y): fill the object's centre and return true, or false if it is gone.
 	using PosResolver = std::function<bool(long obj, float& x, float& y)>;

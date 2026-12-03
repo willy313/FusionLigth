@@ -2110,6 +2110,13 @@ void Extension::CreateLightOnObject(int p0, RunObject* p1, float p2, float p3, i
 	const long fixed = Runtime.FixedFromRunObjPtr(p1);
 	float ox = 0, oy = 0;
 	if (!objPos(*this, fixed, ox, oy)) { lx->lastError = "Create light on object: object not found"; return; }
+	if (p0 < 0) {
+		// A new light (ID -1) the same as one this object already has is not added again. When Fusion cannot create an
+		// object (its object limit reached), the next action runs for every instance of the object instead of the new
+		// one: each time, every instance got one more light (tens of thousands, all drawn on top of each other).
+		const int same = lx->engine.findAttached(fixed, p5, p6, (std::max)(1.0f, p2), lumenLayer(p4));
+		if (same >= 0) { lx->lastLightId = same; return; }
+	}
 	CreateLight(p0, ox + p5, oy + p6, p2, p3, p4);
 	lx->engine.attach(lx->lastLightId, fixed, p5, p6, true);   // follows the object; deleted when the object is destroyed
 }
