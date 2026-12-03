@@ -339,6 +339,10 @@ int Engine::findAttached(long obj, float ox, float oy, float radius, int layer) 
 	}
 	return -1;
 }
+int Engine::lightOn(long obj) const {
+	for (const auto& kv : lights_) if (kv.second.attachedObj == obj) return kv.first;
+	return -1;
+}
 bool Engine::detach(int id) { LUMEN_EDIT(id, n.attachedObj = 0) }
 
 void Engine::updateAttachments(const PosResolver& resolve) {

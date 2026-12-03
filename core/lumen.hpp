@@ -244,6 +244,7 @@ public:
 	// The light attached to object obj at this offset, with this radius and layer (-1: none). Creating one more like it
 	// would add an identical light in the same place.
 	int findAttached(long obj, float offX, float offY, float radius, int layer) const;
+	int lightOn(long obj) const;                 // a light attached to object obj (-1: none)
 	bool detach(int id);
 	// resolver(obj, x, y): fill the object's centre and return true, or false if it is gone.
 	using PosResolver = std::function<bool(long obj, float& x, float& y)>;

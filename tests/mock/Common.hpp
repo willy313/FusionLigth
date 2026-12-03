@@ -53,6 +53,7 @@ struct RunHeader {
 	struct { ColMaskTestRectFn rh4ColMaskTestRect = nullptr; } rh4;
 	void* rhIdAppli = nullptr;
 	Frame* rhFrame = nullptr;
+	short rhNObjects = 0, rhMaxObjects = 500;   // Fusion's object count and its limit
 	int winX = 0, winY = 0;
 	int get_WindowX() { return winX; }
 	int get_WindowY() { return winY; }

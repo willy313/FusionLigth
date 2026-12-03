@@ -228,6 +228,17 @@ int main() {
 		CHECK(e.LightCount() == 2 && e.lx->lastLightId == first);
 		e.CreateLightOnObject(-1, &player, 60, 100, 0, 8, 0); CHECK(e.LightCount() == 3);   // another offset: a new light
 		e.DeleteLight(first); e.DeleteLight(e.lx->lastLightId); CHECK(e.LightCount() == 1);
+		// Fusion at its object limit (the object was not created; the action runs for every instance): an object that
+		// has a light gets no new one, whatever its radius; one without a light still gets one
+		RunObject other = makeObj(0x10003, 100, 100, 16, 16, 8, 8);
+		e.Runtime.objects[other.fixed] = &other;
+		e.rhPtr->rhNObjects = e.rhPtr->rhMaxObjects;
+		for (int k = 0; k < 5; ++k) { e.CreateLightOnObject(-1, &player, 60.0f + k, 100, 0, 0, 0); e.CreateLightOnObject(-1, &other, 60.0f + k, 100, 0, 0, 0); }
+		CHECK(e.LightCount() == 2 && e.lx->engine.lightOn(other.fixed) >= 0);
+		e.rhPtr->rhNObjects = 10;
+		e.CreateLightOnObject(-1, &player, 70, 100, 0, 0, 0); CHECK(e.LightCount() == 3);   // below the limit: added
+		e.DeleteLight(e.lx->lastLightId); e.DeleteLight(e.lx->engine.lightOn(other.fixed)); e.Runtime.objects.erase(other.fixed);
+		CHECK(e.LightCount() == 1);
 	}
 
 	RunObject wall = makeObj(0x10002, 420, 200, 20, 100, 10, 50);   // frame rect: x 410..430, y 150..250
