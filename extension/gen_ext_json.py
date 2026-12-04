@@ -16,7 +16,8 @@ import argparse, copy, json, os, re, sys
 
 IDENT = "LUMN"          # four characters, unique. Never change after release.
 NAME = "Lumen"
-AUTHOR = "Highberg's extension slop"
+# (no plain ' or " in these: the SDK hands them to the compiler as macros, and a plain apostrophe broke the build)
+AUTHOR = "Highberg\u2019s extension slop"
 COMMENT = "Fast 2D lighting with shadows. Coded with Claude"
 COPYRIGHT = ""          # (blank)
 URL = ""                # (blank)
@@ -779,6 +780,9 @@ FAKE_TEMPLATE = {"Identifier": "EXMP", "Dependencies": [""], "UK English": FAKE_
 
 def selfcheck(root):
     errs = []
+    for k, v in (("AUTHOR", AUTHOR), ("COMMENT", COMMENT), ("COPYRIGHT", COPYRIGHT), ("URL", URL), ("NAME", NAME)):
+        if "'" in v or '"' in v or "\\" in v:
+            errs.append("%s holds a plain quote or backslash: the SDK passes it to the compiler as a macro" % k)
     if RELEASED is not None:                      # released IDs never move: every released entry still at its place
         for key, lst in (("actions", ACTIONS), ("conditions", CONDITIONS), ("expressions", EXPRESSIONS)):
             names = [e.fn for e in lst]
