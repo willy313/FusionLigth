@@ -1214,7 +1214,7 @@ float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) con
 	float lit = 0;
 	for (const auto& kv : lights_) {
 		const Light& L = kv.second;
-		if (!L.enabled || (onlyLight >= 0 && kv.first != onlyLight)) continue;
+		if (!L.enabled || (onlyLight >= 0 && kv.first != onlyLight) || lightCovered(L)) continue;
 		if (gpuMode_ && L.area > 0 && !L.areaShadows) continue;   // an area light without shadows: only its fill shows
 		const float dx = x - L.x, dy = y - L.y, dist = std::sqrt(dx * dx + dy * dy);
 		if (dist >= L.radius) continue;
@@ -1290,42 +1290,50 @@ float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) con
 }
 
 OwnCells Engine::ownObjectCells(const Light& L) const {
+	// Only the object it is attached to: a light placed by events inside some object is covered by it (lightCovered).
 	OwnCells o;
+	if (!L.attachedObj) return o;
+	const auto it = casters_.find(L.attachedObj);
+	if (it == casters_.end() || !it->second.has || it->second.layer != L.layer) return o;
 	const int C = grid_.cell();
 	const int lx = (int)std::floor(L.x / C), ly = (int)std::floor(L.y / C);
-	auto add = [&](const IRect& r) {
-		const int x0 = floorDiv(r.l, C), y0 = floorDiv(r.t, C), x1 = ceilDiv(r.r, C), y1 = ceilDiv(r.b, C);
-		if (!o.any()) { o.x0 = x0; o.y0 = y0; o.x1 = x1; o.y1 = y1; return; }
-		o.x0 = std::min(o.x0, x0); o.y0 = std::min(o.y0, y0); o.x1 = std::max(o.x1, x1); o.y1 = std::max(o.y1, y1);
-	};
-	if (L.attachedObj) {
-		const auto it = casters_.find(L.attachedObj);
-		if (it == casters_.end() || !it->second.has || it->second.layer != L.layer) return o;
-		add(it->second.rect);
-	} else {
-		// Placed by events: with no height, the objects of its layer it sits inside are its own (a lamp placed in a lamp
-		// object). With a height it is a light in the scene's 3D space: inside an object as tall as it, or taller, it is
-		// covered (dark); over a lower one it shadows a ring around it (walkRay).
-		if (L.height > 0) return o;
-		// Inside one: the pixel under it is opaque (its cell may still be open: a cell is solid when half its pixels are).
-		// Looked for only when a cell of its layer around it is solid: a light in open space costs a few looks.
-		if (!heightsUsed()) {
-			const ObstacleGrid::Count* a = grid_.layerData(L.layer);
-			bool near = false;
-			for (int y = ly - 1; y <= ly + 1 && a && !near; ++y)
-				for (int x = lx - 1; x <= lx + 1; ++x)
-					if (x >= 0 && y >= 0 && x < grid_.cellsWide() && y < grid_.cellsHigh() && a[(size_t)y * grid_.cellsWide() + x]) { near = true; break; }
-			if (!near) return o;
-		}
-		for (const auto& kv : casters_)
-			if (kv.second.layer == L.layer && kv.second.covers(L.x, L.y)) add(kv.second.rect);
-		for (const auto& r : rects_)   // obstacles added as rectangles
-			if (r.first == L.layer && L.x >= r.second.l && L.x < r.second.r && L.y >= r.second.t && L.y < r.second.b) add(r.second);
-	}
-	if (!o.any()) return o;
-	o.x0 = std::max(o.x0, lx - 127); o.y0 = std::max(o.y0, ly - 127); o.x1 = std::min(o.x1, lx + 127); o.y1 = std::min(o.y1, ly + 127);
+	const IRect& r = it->second.rect;
+	o.x0 = std::max(floorDiv(r.l, C), lx - 127); o.y0 = std::max(floorDiv(r.t, C), ly - 127);
+	o.x1 = std::min(ceilDiv(r.r, C), lx + 127); o.y1 = std::min(ceilDiv(r.b, C), ly + 127);
 	if (!o.any()) o = OwnCells{};
 	return o;
+}
+
+bool Engine::lightCovered(const Light& L) const {
+	const int C = grid_.cell(), cw = grid_.cellsWide(), ch = grid_.cellsHigh();
+	const int lx = (int)std::floor(L.x / C), ly = (int)std::floor(L.y / C);
+	if (lx < 0 || ly < 0 || lx >= cw || ly >= ch) return false;
+	// a wall: its cell and the four next to it (a short backdrop only covers a light no higher than it)
+	if (backdropAffects(L.layer) && (backdropHeight_ <= 0 || L.height <= 0 || L.height <= backdropHeight_)) {
+		if (const ObstacleGrid::Count* b = grid_.layerData(kBackdropLayer)) {
+			auto wall = [&](int x, int y) { return x < 0 || y < 0 || x >= cw || y >= ch || b[(size_t)y * cw + x] != 0; };
+			if (wall(lx, ly) && wall(lx - 1, ly) && wall(lx + 1, ly) && wall(lx, ly - 1) && wall(lx, ly + 1)) return true;
+		}
+	}
+	// an object: looked for only when a cell of its layer around it is solid (a light in open space: a few looks)
+	if (!heightsUsed()) {
+		const ObstacleGrid::Count* a = grid_.layerData(L.layer);
+		if (!a) return false;
+		bool near = false;
+		for (int y = std::max(0, ly - 1); y <= std::min(ch - 1, ly + 1) && !near; ++y)
+			for (int x = std::max(0, lx - 1); x <= std::min(cw - 1, lx + 1); ++x)
+				if (a[(size_t)y * cw + x]) { near = true; break; }
+		if (!near) return false;
+	}
+	for (const auto& kv : casters_) {
+		const Caster& c = kv.second;
+		if (kv.first == L.attachedObj || c.layer != L.layer || !c.covers(L.x, L.y)) continue;
+		const int h = isShortLayer(c.gridLayer) ? shortLayerHeight(c.gridLayer) : 0;   // 0: full height
+		if (h <= 0 || L.height <= 0 || L.height <= h) return true;   // (a lower one: the light shines over it)
+	}
+	for (const auto& r : rects_)   // obstacles added as rectangles
+		if (r.first == L.layer && L.x >= r.second.l && L.x < r.second.r && L.y >= r.second.t && L.y < r.second.b) return true;
+	return false;
 }
 
 Engine::RayGrids Engine::rayGrids(const Light& L) const {
@@ -1554,9 +1562,11 @@ bool Engine::render(const View& v) {
 
 	std::vector<const Light*> visible;
 	lightsWaiting_ = 0;
+	std::unordered_set<int> covered;
 	for (auto& kv : lights_) {
 		const Light& L = kv.second;
 		if (!L.enabled) continue;
+		if (lightCovered(L)) { covered.insert(L.id); continue; }       // inside a wall or an object: no light at all
 		const int gx0 = (int)std::floor((L.x - L.radius) / d), gx1 = (int)std::floor((L.x + L.radius) / d);
 		const int gy0 = (int)std::floor((L.y - L.radius) / d), gy1 = (int)std::floor((L.y + L.radius) / d);
 		if (gx1 < ox_ || gx0 >= ox_ + gw_ || gy1 < oy_ || gy0 >= oy_ + gh_) continue;
@@ -1590,6 +1600,7 @@ bool Engine::render(const View& v) {
 			dirty_ = true;
 		}
 	}
+	if (covered != coveredIds_) { coveredIds_.swap(covered); dirty_ = true; }
 	stats_.lightsVisible = (int)visible.size();
 	visibleIds_.clear();
 	for (const Light* L : visible) visibleIds_.push_back(L->id);

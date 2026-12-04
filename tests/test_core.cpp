@@ -111,10 +111,13 @@ static void test_layers() {
 
 static void test_light_inside_caster() {
 	Engine e(400, 400, S());
-	e.addObstacle(0, { 190, 190, 210, 210 });                // light sits inside its own caster
+	e.addObstacle(0, { 190, 190, 210, 210 });                // light sits inside a shadow caster of its layer
 	e.setLight(mk(1, 200, 200, 100));
 	e.render(V);
-	CHECK(e.darknessAtWorld(260, 200) < 255);                // still lights the world
+	CHECK(e.darknessAtWorld(260, 200) == 255 && e.darknessAtWorld(200, 200) == 255);   // covered: no light at all
+	CHECK(e.stats().lightsVisible == 0 && e.lightLevel(260, 200, -1, 0) == 0);
+	e.setLight(mk(1, 230, 200, 100)); e.render(V);
+	CHECK(e.darknessAtWorld(260, 200) < 255);                // out of it: lit again
 }
 
 // An object walking into a wall must not shine through it (rays leave the light's start cell, and its own object, only).
@@ -129,6 +132,15 @@ static void test_light_against_wall() {
 		CHECK(e.darknessAtWorld(200, 230) < 255);           // lights its side
 		CHECK(e.darknessAtWorld(200, 130) == 255);          // not the other side
 		CHECK(e.lightLevel(200, 130, -1, 0) == 0);
+		// deep inside it: no light at all, not even the glow its depth into walls lit around it
+		Light deep = mk(1, 200, 172, 120); deep.edge = 5; e.setLight(deep);
+		CHECK(e.render(V));
+		CHECK(e.stats().lightsVisible == 0 && e.darknessAtWorld(200, 172) == 255 && e.darknessAtWorld(200, 230) == 255);
+		// with backdrops 40 high: a light higher than them shines over them; one as high is still covered
+		e.setBackdropHeight(40); deep.height = 60; e.setLight(deep); e.render(V);
+		CHECK(e.stats().lightsVisible == 1 && e.darknessAtWorld(200, 230) < 255);
+		deep.height = 40; e.setLight(deep); e.render(V);
+		CHECK(e.stats().lightsVisible == 0);
 	}
 	{   // attached to its own shadow caster, pushed against a wall on the same Lumen layer
 		Engine e(400, 400, S(2));
@@ -379,7 +391,7 @@ static void test_brightness_sum_clamps() {
 }
 
 // A light inside an object of its layer: attached to it, the object never shadows it (no streaks from rays leaving at a
-// notch of its staircase edge and meeting it again); placed there with a height and not attached, it is covered: dark.
+// notch of its staircase edge and meeting it again); not attached, it is covered: dark (unless it is higher than it).
 static void test_covered_light() {
 	Engine::Settings s2 = S(2); s2.cell = 2;
 	auto m = std::make_shared<PixelMask>(); m->w = 32; m->h = 32; m->opaque.assign(1024, 0);
@@ -416,8 +428,19 @@ static void test_covered_light() {
 	run(32, 32, true, dark, lit); CHECK(lit == n);     // attached: its own object never shadows it
 	run(32, 60, true, dark, lit); CHECK(lit == n);     //   not even with a ring when the light is higher
 	run(0, 50, true, dark, lit); CHECK(lit == n);
-	run(0, 0, false, dark, lit); CHECK(lit == n);      // no heights at all: passes what it starts in, as before
-	run(32, 0, false, dark, lit); CHECK(lit == n);     // the light has no height: the object's height does not matter
+	run(0, 0, false, dark, lit); CHECK(dark == n);     // no heights at all: covered too
+	run(32, 0, false, dark, lit); CHECK(dark == n);    // the light has no height: the object's height does not matter
+	run(32, 33, false, dark, lit); CHECK(lit == 0);    // just higher: not covered, but its ring shadow reaches far
+	run(32, 200, false, dark, lit); CHECK(dark == 0);              // well above it: a ring shadow, light beyond
+	{   // an object moving onto a light covers it at once, and moving off lights it again
+		Engine e(1200, 800, s2);
+		e.addCaster(5, 0);
+		auto place = [&](int l) { e.updateCasters([&](long, CasterInfo& ci) { ci.rect = { l, 380, l + 32, 412 }; ci.mask = m; ci.shapeKey = 1; return true; }); };
+		e.setLight(mk(1, 476, 396, 400));
+		place(600); e.render(View{ 0, 0, 1200, 800 }); CHECK(e.stats().lightsVisible == 1);
+		place(460); CHECK(e.render(View{ 0, 0, 1200, 800 })); CHECK(e.stats().lightsVisible == 0 && e.lightLevel(300, 396, -1, 0) == 0);
+		place(600); CHECK(e.render(View{ 0, 0, 1200, 800 })); CHECK(e.stats().lightsVisible == 1 && e.lightLevel(300, 396, -1, 0) > 0);
+	}
 
 	// Every ray the graphics card casts (exactly up, down and sideways too), 2 px cells, the light at whole pixels all over
 	// the diamond: no ray may stop. (A ray leaving the coarse staircase edge, running beside it and touching a corner cell
@@ -425,7 +448,7 @@ static void test_covered_light() {
 	// (the diamond of the report: 544 opaque pixels of 32 x 32)
 	auto m5 = std::make_shared<PixelMask>(); m5->w = 32; m5->h = 32; m5->opaque.assign(1024, 0);
 	for (int y = 0; y < 32; ++y) for (int x = 0; x < 32; ++x) if (std::fabs(x - 15.5f) + std::fabs(y - 15.5f) < 16.5f) m5->opaque[(size_t)y * 32 + x] = 1;
-	for (int mode = 0; mode < 3; ++mode) {   // not attached, no heights; attached, the same height; attached, no heights
+	for (int mode = 1; mode < 3; ++mode) {   // attached, the same height; attached, no heights (not attached: covered)
 		int blocked = 0, tried = 0;
 		for (int my = 0; my < 32; my += 2) for (int mx = 1; mx < 32; mx += 2) {
 			if (!m5->at(mx, my)) continue;
@@ -1265,7 +1288,7 @@ static void test_area_light() {
 			v.camX = camX;
 			sc.request(IRect{ v.camX - 256, -256, v.camX + 800 + 256, 400 + 256 });
 			sc.step(e, hit, 100000);
-			Light L = mk(1, v.camX + 300.0f, 200, 50); L.edge = 0; e.setLight(L);
+			Light L = mk(1, v.camX + 300.0f, 70, 50); L.edge = 0; e.setLight(L);   // (above the walls: never inside one)
 			e.setArea(1, 0.5f); e.setAreaFill(1, 1.0f, true); e.setGpuMode(true);
 			e.advanceTime(1.0 / 60); e.render(v);
 			e.gpuFrame(f);
@@ -1407,8 +1430,8 @@ static void test_area_light() {
 		}
 		CHECK(worst < 0.05f);
 	}
-	{   // a light inside a wall while the grid scrolls keeps its area on that area's own grid (it once read it with the new
-		// grid's width: striped light, and a crash past the end); coming out into another room fades as entering it
+	{   // a light inside a wall while the grid scrolls gives no light (it is covered); coming out into another room fades
+		// as entering it (once it kept its old area while there, read with the new grid's width: striped light, a crash)
 		Engine e(3000, 400, S(2));
 		e.addObstacle(0, { 0, 0, 3000, 40 }); e.addObstacle(0, { 0, 360, 3000, 400 });
 		e.addObstacle(0, { 1000, 0, 1200, 400 });                 // a thick wall: room A (left), room B (right)
@@ -1419,10 +1442,10 @@ static void test_area_light() {
 		at(500); show(0, 0); e.advanceTime(1); CHECK(show(300, 200) > 0.45f);
 		at(1100);                                                   // inside the wall
 		for (int k = 0; k <= 12; ++k) { v.camX = 500 + k * 40; e.advanceTime(1.0 / 60); show(0, 0); }   // the grid moves on
-		CHECK(show(900, 200) > 0.45f && show(1300, 200) == 0);    // room A as it was: no stripes
+		CHECK(show(900, 200) == 0 && show(1300, 200) == 0);       // covered: no light anywhere
 		at(1400); show(0, 0); e.advanceTime(0.25);                 // out into room B
 		const float in = show(1500, 200), out = show(900, 200);
-		CHECK(in > 0.15f && in < 0.35f && out > 0.15f && out < 0.35f);
+		CHECK(in > 0.15f && in < 0.35f && out == 0);
 	}
 	{   // the wall grids move with the area grid as it scrolls (only the cells that came in are made): the same fill as
 		// made afresh there, and the grid keeps one size
@@ -1436,7 +1459,7 @@ static void test_area_light() {
 		View v{ 0, 0, 800, 600 }; GpuFrame f; int sizes = 0, lastW = -1;
 		for (int k = 0; k <= 40; ++k) {
 			v.camX = k * 50; light(e, v.camX + 400.0f); e.render(v); e.gpuFrame(f);
-			if (f.arW != lastW) { ++sizes; lastW = f.arW; }
+			if (f.arW && f.arW != lastW) { ++sizes; lastW = f.arW; }   // (none while the light is inside a wall: covered)
 		}
 		Engine g(3000, 600, S(2)); scene(g); light(g, v.camX + 400.0f); g.render(v); GpuFrame gf; g.gpuFrame(gf);
 		CHECK(f.arX == gf.arX && f.arW == gf.arW && f.arRegion && gf.arRegion && *f.arRegion == *gf.arRegion);

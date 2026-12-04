@@ -409,6 +409,11 @@ private:
 	// (if it casts shadows on the light's layer); not attached and without a height, the objects of its layer it sits in
 	// (a light placed by events inside a lamp); else none. Clamped to 127 cells around the light (OwnCells).
 	OwnCells ownObjectCells(const Light& L) const;
+	// Covered: the light's center is inside something that blocks it, so it gives no light at all (not even the glow
+	// its depth into walls would light around it): an object of its layer (an opaque pixel of it, or a rectangle) that
+	// is not the object it is attached to and is not lower than the light; or a wall deeper than one cell (its cell and
+	// the four next to it are wall: walls are known per cell, and a light at a wall's face still lights its side).
+	bool lightCovered(const Light& L) const;
 	static bool sameShape(const Light& a, const Light& b);
 	// images: also compare the light images (the processor bakes them into the pixels; the GPU applies them while shading,
 	// so a new animation frame there needs no new rays)
@@ -493,6 +498,7 @@ private:
 	AreaFades areaFades_;
 	std::function<bool(const IRect&)> wallsReady_;
 	std::unordered_set<int> shownIds_;               // lights drawn at least once (no longer waiting for their walls)
+	std::unordered_set<int> coveredIds_;             // lights covered last frame (see lightCovered): a change redraws
 	std::unordered_map<int, int> waitedFor_;         // frames a new light has waited (at most kMaxWallWait, then drawn anyway)
 	int lightsWaiting_ = 0;
 	GridCopy giCopy_, spillCopy_;
