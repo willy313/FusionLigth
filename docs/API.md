@@ -9,25 +9,23 @@ In the order of the action menu.
 
 ### Lights
 
-#### Lights > Create or delete lights
-- **Create light at position**: Create light <Light ID> at X=<X position>, Y=<Y position>, radius <Radius in pixels>, brightness <Brightness>, Lumen layer <Lumen layer>
-  - Integer: Light ID (-1 = pick a free one)
+#### Lights > Create or remove lights
+- **Create light at position**: Create light <Light ID> at X=<X position>, Y=<Y position>, radius <Radius in pixels>, brightness <Brightness>
+  - Integer: Light ID (-1 = pick a free one; LastCreatedLightID() gives it). It is on Lumen layer 0: Set light Lumen layer changes that
   - Float: X position
   - Float: Y position
   - Float: Radius in pixels
   - Float: Brightness (0 to 100)
-  - Integer: Lumen layer (lights and objects on the same Lumen layer interact: the objects cast shadows from those lights)
-- **Create and attach light at object**: Create light <Light ID> on <Object to attach the light to>, radius <Radius in pixels>, brightness <Brightness>, Lumen layer <Lumen layer>, offset X=<Offset X from the object's hot spot>, Y=<Offset Y from the object's hot spot>
-  - Integer: Light ID (-1 = pick a free one)
+- **Create and attach light at object**: Create light <Light ID> on <Object to attach the light to>, radius <Radius in pixels>, brightness <Brightness>, offset X=<Offset X from the object's hot spot>, Y=<Offset Y from the object's hot spot>
+  - Integer: Light ID (-1 = pick a free one; LastCreatedLightID() gives it). It is on Lumen layer 0: Set light Lumen layer changes that
   - Object: Object to attach the light to
   - Float: Radius in pixels
   - Float: Brightness (0 to 100)
-  - Integer: Lumen layer (lights and objects on the same Lumen layer interact: the objects cast shadows from those lights)
   - Float: Offset X from the object's hot spot
   - Float: Offset Y from the object's hot spot
-- **Delete light**: Delete light <Light ID>
+- **Remove light**: Remove light <Light ID>
   - Integer: Light ID
-- **Delete all lights**: Delete all lights
+- **Remove all lights**: Remove all lights
 
 #### Lights > Update light
 - *Shape and position*
@@ -56,6 +54,9 @@ In the order of the action menu.
   - Integer: Light ID
   - Float: Rotation in degrees for ellipses, rectangles and cones (0 = right, 90 = up)
 - *Brightness and color*
+- **Enable / disable light**: Set light <Light ID> on: <On>
+  - Integer: Light ID
+  - Integer: On (1) or off (0)
 - **Set light brightness**: Set brightness of light <Light ID> to <Brightness>
   - Integer: Light ID
   - Float: Brightness (0 = off, 100 = full)
@@ -85,27 +86,30 @@ In the order of the action menu.
   - Integer: Start frame (-1 = random)
   - Integer: Light mask slot (0 or 1: each light holds up to 2 masks, for several masks on the same light)
   - Integer: Image quality (0 = 32 x 32 pixels, 1 = 64, 2 = 128, 3 = 256, 4 = 512; higher is sharper and uses more memory)
-- **Set light mask position**: Set position of mask <Light mask slot> of light <Light ID> to X <X position in percent of the light's size>, Y <Y position in percent of the light's size> percent, moving <X speed in percent of the light's size per second>, <Y speed in percent of the light's size per second> percent per second
+- **Remove light mask**: Remove mask <Light mask slot> of light <Light ID>
+  - Integer: Light ID
+  - Integer: Light mask slot (0 or 1; -1 = both)
+- **Set mask position**: Set position of mask <Light mask slot> of light <Light ID> to X <X position in pixels from the light's center>, Y <Y position in pixels from the light's center>
   - Integer: Light ID
   - Integer: Light mask slot (0 or 1: each light holds up to 2 masks, for several masks on the same light)
-  - Float: X position in percent of the light's size (0 = centered on the light, 50 = half the light to the right)
-  - Float: Y position in percent of the light's size (0 = centered on the light, 50 = half the light down)
-  - Float: X speed in percent of the light's size per second (negative = to the left)
-  - Float: Y speed in percent of the light's size per second (negative = up)
-- **Set light mask rotation**: Set rotation of mask <Light mask slot> of light <Light ID> to <Angle in degrees, counter-clockwise, around the image's hot spot> degrees, turning <Rotation speed in degrees per second> degrees per second
+  - Float: X position in pixels from the light's center (0 = centered on the light, positive = to the right)
+  - Float: Y position in pixels from the light's center (0 = centered on the light, positive = down)
+- **Set mask rotation**: Set rotation of mask <Light mask slot> of light <Light ID> to <Angle in degrees, counter-clockwise, around the image's hot spot> degrees
   - Integer: Light ID
   - Integer: Light mask slot (0 or 1: each light holds up to 2 masks, for several masks on the same light)
   - Float: Angle in degrees, counter-clockwise, around the image's hot spot
-  - Float: Rotation speed in degrees per second (negative = clockwise)
-- **Set light mask scale**: Set scale of mask <Light mask slot> of light <Light ID> to X <X scale>, Y <Y scale>, tile <Tile>
+- **Set mask scale**: Set scale of mask <Light mask slot> of light <Light ID> to X <X scale>, Y <Y scale>, tile <Tile>
   - Integer: Light ID
   - Integer: Light mask slot (0 or 1: each light holds up to 2 masks, for several masks on the same light)
   - Float: X scale (1 = the image fills the light, 2 = twice as big, 0.5 = half)
   - Float: Y scale (1 = the image fills the light)
   - Integer: Tile (0 = one image, transparent around it; 1 = the image repeats, so a scale of 0.5 gives 2 x 2 tiles)
-- **Remove light mask**: Remove mask <Light mask slot> of light <Light ID>
+- **Set mask motion**: Set motion of mask <Light mask slot> of light <Light ID> to X <X speed in pixels per second>, Y <Y speed in pixels per second> pixels per second, turning <Turning speed in degrees per second> degrees per second
   - Integer: Light ID
-  - Integer: Light mask slot (0 or 1; -1 = both)
+  - Integer: Light mask slot (0 or 1)
+  - Float: X speed in pixels per second (0 = still, negative = to the left). Not tiled, the image can drift out of the light
+  - Float: Y speed in pixels per second (0 = still, negative = up)
+  - Float: Turning speed in degrees per second (0 = still, positive = counter-clockwise, negative = clockwise)
 
 ##### Lights > Update light > Light projection
 - **Add light projection**: Set projection <Light projection slot> of light <Light ID> to animation <Animation number>, direction <Direction> of <Active object whose animation the light projects>, <Frames per second> fps, loop <Loop>, start frame <Start frame>, quality <Image quality>
@@ -118,27 +122,30 @@ In the order of the action menu.
   - Integer: Start frame (-1 = random)
   - Integer: Light projection slot (0 or 1: each light holds up to 2 projections, for several projections on the same light)
   - Integer: Image quality (0 = 32 x 32 pixels, 1 = 64, 2 = 128, 3 = 256, 4 = 512; higher is sharper and uses more memory)
-- **Set light projection position**: Set position of projection <Light projection slot> of light <Light ID> to X <X position in percent of the light's size>, Y <Y position in percent of the light's size> percent, moving <X speed in percent of the light's size per second>, <Y speed in percent of the light's size per second> percent per second
+- **Remove light projection**: Remove projection <Light projection slot> of light <Light ID>
+  - Integer: Light ID
+  - Integer: Light projection slot (0 or 1; -1 = both)
+- **Set projection position**: Set position of projection <Light projection slot> of light <Light ID> to X <X position in pixels from the light's center>, Y <Y position in pixels from the light's center>
   - Integer: Light ID
   - Integer: Light projection slot (0 or 1: each light holds up to 2 projections, for several projections on the same light)
-  - Float: X position in percent of the light's size (0 = centered on the light, 50 = half the light to the right)
-  - Float: Y position in percent of the light's size (0 = centered on the light, 50 = half the light down)
-  - Float: X speed in percent of the light's size per second (negative = to the left)
-  - Float: Y speed in percent of the light's size per second (negative = up)
-- **Set light projection rotation**: Set rotation of projection <Light projection slot> of light <Light ID> to <Angle in degrees, counter-clockwise, around the image's hot spot> degrees, turning <Rotation speed in degrees per second> degrees per second
+  - Float: X position in pixels from the light's center (0 = centered on the light, positive = to the right)
+  - Float: Y position in pixels from the light's center (0 = centered on the light, positive = down)
+- **Set projection rotation**: Set rotation of projection <Light projection slot> of light <Light ID> to <Angle in degrees, counter-clockwise, around the image's hot spot> degrees
   - Integer: Light ID
   - Integer: Light projection slot (0 or 1: each light holds up to 2 projections, for several projections on the same light)
   - Float: Angle in degrees, counter-clockwise, around the image's hot spot
-  - Float: Rotation speed in degrees per second (negative = clockwise)
-- **Set light projection scale**: Set scale of projection <Light projection slot> of light <Light ID> to X <X scale>, Y <Y scale>, tile <Tile>
+- **Set projection scale**: Set scale of projection <Light projection slot> of light <Light ID> to X <X scale>, Y <Y scale>, tile <Tile>
   - Integer: Light ID
   - Integer: Light projection slot (0 or 1: each light holds up to 2 projections, for several projections on the same light)
   - Float: X scale (1 = the image fills the light, 2 = twice as big, 0.5 = half)
   - Float: Y scale (1 = the image fills the light)
   - Integer: Tile (0 = one image, transparent around it; 1 = the image repeats, so a scale of 0.5 gives 2 x 2 tiles)
-- **Remove light projection**: Remove projection <Light projection slot> of light <Light ID>
+- **Set projection motion**: Set motion of projection <Light projection slot> of light <Light ID> to X <X speed in pixels per second>, Y <Y speed in pixels per second> pixels per second, turning <Turning speed in degrees per second> degrees per second
   - Integer: Light ID
-  - Integer: Light projection slot (0 or 1; -1 = both)
+  - Integer: Light projection slot (0 or 1)
+  - Float: X speed in pixels per second (0 = still, negative = to the left). Not tiled, the image can drift out of the light
+  - Float: Y speed in pixels per second (0 = still, negative = up)
+  - Float: Turning speed in degrees per second (0 = still, positive = counter-clockwise, negative = clockwise)
 
 ##### Lights > Update light > Light effect
 - *Effects on individual lights*
@@ -161,13 +168,6 @@ In the order of the action menu.
 - **Set light depth into walls**: Set depth into walls of light <Light ID> to <Depth into walls in pixels: how deep the light reaches into walls, lighting their side facing it>
   - Integer: Light ID
   - Float: Depth into walls in pixels: how deep the light reaches into walls, lighting their side facing it (0 = none)
-- *Light state*
-- **Set light Lumen layer**: Set Lumen layer of light <Light ID> to <Lumen layer>
-  - Integer: Light ID
-  - Integer: Lumen layer (lights and objects on the same Lumen layer interact: the objects cast shadows from those lights)
-- **Enable / disable light**: Set light <Light ID> on: <On>
-  - Integer: Light ID
-  - Integer: On (1) or off (0)
 
 #### Lights > Global light effects
 - **Set global illumination (DX11)**: Set global illumination to <Strength in percent: brightness of the bounced light compared with the light hitting the walls> percent, reach <Reach in pixels: how far the bounced light travels> px, depth into walls <Depth into walls in pixels: how deep the bounced light goes into walls>
@@ -175,7 +175,7 @@ In the order of the action menu.
   - Float: Reach in pixels: how far the bounced light travels (16 to 2048, 160 = default)
   - Float: Depth into walls in pixels: how deep the bounced light goes into walls (-1 = as deep as the lights)
 
-#### Lights > Light settings
+#### Lights > Attach or detach lights
 - **Attach light to object**: Attach light <Light ID> to <Object to follow>, offset X=<Offset X from the object's hot spot>, Y=<Offset Y from the object's hot spot>
   - Integer: Light ID
   - Object: Object to follow
@@ -187,9 +187,8 @@ In the order of the action menu.
 ### Shadows
 
 #### Shadows > Add shadow casting objects
-- **Add shadow at active object**: Add shadow at <Object that casts shadows>, Lumen layer <Lumen layer>
-  - Object: Object that casts shadows (an Active, or another extension's object such as a tile map: its collision mask is used)
-  - Integer: Lumen layer (lights and objects on the same Lumen layer interact: the objects cast shadows from those lights)
+- **Add shadow at active object**: Add shadow at <Object that casts shadows>
+  - Object: Object that casts shadows (an Active, or another extension's object such as a tile map). Lumen layer 0: Set active object Lumen layer changes that
 - **Add shadow at custom rectangle**: Add shadow at custom rectangle X=<X position>, Y=<Y position>, <Width> x <Height>, Lumen layer <Lumen layer>
   - Integer: X position (left edge)
   - Integer: Y position (top edge)
@@ -205,11 +204,6 @@ In the order of the action menu.
   - Integer: On (1) or off (0): backdrops whose obstacle type is Platform cast shadows too
 - **Set Fusion layer of backdrop shadows**: Set Fusion layer of backdrop shadows to <Fusion layer whose backdrops cast shadows>
   - Integer: Fusion layer whose backdrops cast shadows (0 = every layer that scrolls with the frame; a parallax layer is read only when picked by number)
-
-#### Shadows > Update shadow
-- **Set active object Lumen layer**: Set Lumen layer of <Object> to <Lumen layer>
-  - Object: Object (it casts shadows from now on)
-  - Integer: Lumen layer (lights and objects on the same Lumen layer interact: the objects cast shadows from those lights)
 - **Refresh shadows on backdrops**: Refresh shadows on backdrops
 
 #### Shadows > Remove shadow casting objects
@@ -228,15 +222,23 @@ In the order of the action menu.
 - **Use exact object shapes for shadows**: Use exact object shapes for shadows: <1 = shadows follow each object's image>
   - Integer: 1 = shadows follow each object's image (its transparent parts let light through), 0 = each object's rectangle (slightly faster)
 
-### Height (z-axis)
-- **Set light height**: Set height of light <Light ID> to <Light height in pixels>
-  - Integer: Light ID
-  - Float: Light height in pixels (0 = none). Only objects and backdrops given a lower height cast shorter shadows from it
+### Height and layers
+- *Height / Z-axis*
 - **Set object height**: Set height of <Object that casts shadows> to <Object height in pixels>
   - Object: Object that casts shadows (it can be set before the object is added as a shadow)
   - Float: Object height in pixels (0 = full height). Lights higher than it shine over it: its shadow gets shorter
+- **Set light height**: Set height of light <Light ID> to <Light height in pixels>
+  - Integer: Light ID
+  - Float: Light height in pixels (0 = none). Only objects and backdrops given a lower height cast shorter shadows from it
 - **Set backdrop height**: Set height of all backdrops to <Height in pixels of all backdrops>
   - Float: Height in pixels of all backdrops (0 = full height). Lights higher than that shine over them
+- *Lumen layer*
+- **Set light Lumen layer**: Set Lumen layer of light <Light ID> to <Lumen layer>
+  - Integer: Light ID
+  - Integer: Lumen layer (lights and objects on the same Lumen layer interact: the objects cast shadows from those lights)
+- **Set active object Lumen layer**: Set Lumen layer of <Object> to <Lumen layer>
+  - Object: Object (it casts shadows from now on)
+  - Integer: Lumen layer (lights and objects on the same Lumen layer interact: the objects cast shadows from those lights)
 
 ### Ambient light
 - **Set ambient brightness**: Set ambient brightness to <Ambient brightness>
@@ -285,7 +287,7 @@ In the order of the action menu.
   - Integer: 1 = the graphics card casts them (default), 0 = the processor does
 - **Debug: Standard mode drawing**: Debug: Standard display mode drawing <0 = Fusion blit with a full redraw every frame>
   - Integer: 0 = Fusion blit with a full redraw every frame (default), 1 = experimental: Lumen blends into the frame (faster, shows glitches)
-- **Debug: scene colour check (DX11)**: Debug: scene colour check <On>
+- **Debug: scene color check (DX11)**: Debug: scene color check <On>
   - Integer: On (1) or off (0): once a second DebugInfo shows what Fusion's screen holds when Lumen draws (size, colours at 5 points)
 - **Debug: crash now**: Debug: crash now (tests Create crash report)
 - **Create crash report**: Create crash report at <Report file path>
@@ -342,19 +344,25 @@ In the order of the action menu.
 - **Light level at position (single light)**: `LightLevelFromLight(Light ID, X position, Y position)` returns Float
 - **Light level at object (all lights)**: `LightLevelAtObject(Fixed value of the object, Where to check)` returns Float
 - **Light level at object (single light)**: `LightLevelAtObjectFromLight(Light ID, Fixed value of the object, Where to check)` returns Float
-- **Mask position X (percent of the light's size)**: `LightMaskX(Light ID, Light mask slot)` returns Float
-- **Mask position Y (percent of the light's size)**: `LightMaskY(Light ID, Light mask slot)` returns Float
+- **Mask position X (pixels from the light's center)**: `LightMaskX(Light ID, Light mask slot)` returns Float
+- **Mask position Y (pixels from the light's center)**: `LightMaskY(Light ID, Light mask slot)` returns Float
 - **Mask angle (degrees)**: `LightMaskAngle(Light ID, Light mask slot)` returns Float
 - **Mask scale X**: `LightMaskScaleX(Light ID, Light mask slot)` returns Float
 - **Mask scale Y**: `LightMaskScaleY(Light ID, Light mask slot)` returns Float
-- **Projection position X (percent of the light's size)**: `LightProjectionX(Light ID, Light projection slot)` returns Float
-- **Projection position Y (percent of the light's size)**: `LightProjectionY(Light ID, Light projection slot)` returns Float
+- **Projection position X (pixels from the light's center)**: `LightProjectionX(Light ID, Light projection slot)` returns Float
+- **Projection position Y (pixels from the light's center)**: `LightProjectionY(Light ID, Light projection slot)` returns Float
 - **Projection angle (degrees)**: `LightProjectionAngle(Light ID, Light projection slot)` returns Float
 - **Projection scale X**: `LightProjectionScaleX(Light ID, Light projection slot)` returns Float
 - **Projection scale Y**: `LightProjectionScaleY(Light ID, Light projection slot)` returns Float
 - **Light height**: `LightHeight(Light ID)` returns Float
 - **Object height**: `ObjectHeight(Fixed value of the object)` returns Float
 - **Backdrop height**: `BackdropHeight()` returns Float
+- **Mask speed X (pixels per second)**: `LightMaskSpeedX(Light ID, Light mask slot)` returns Float
+- **Mask speed Y (pixels per second)**: `LightMaskSpeedY(Light ID, Light mask slot)` returns Float
+- **Mask turning speed (degrees per second)**: `LightMaskTurnSpeed(Light ID, Light mask slot)` returns Float
+- **Projection speed X (pixels per second)**: `LightProjectionSpeedX(Light ID, Light projection slot)` returns Float
+- **Projection speed Y (pixels per second)**: `LightProjectionSpeedY(Light ID, Light projection slot)` returns Float
+- **Projection turning speed (degrees per second)**: `LightProjectionTurnSpeed(Light ID, Light projection slot)` returns Float
 
 ## Editor properties
 

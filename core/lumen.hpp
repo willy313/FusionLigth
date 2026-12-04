@@ -21,10 +21,11 @@ struct IRect {
 	bool operator==(const IRect& o) const { return l == o.l && t == o.t && r == o.r && b == o.b; }
 };
 
-// A light image layer: the image and where it is on the light. Position and speed in the light's widths (the box its
-// shape fills: 1 = its whole width), from where it was at t0 on the engine's clock; angle (degrees, counter-clockwise)
-// and turn speed (degrees per second) about the image's hot spot; scale (1 = the image fills the light); tile: the image
-// repeats (else only one, transparent around it).
+// A light image layer: the image and where it is on the light. Position: its middle's offset from the light's center in
+// pixels (in the light's own frame: turning the light turns it along), moving at speedX, speedY pixels per second from
+// where it was at t0 on the engine's clock; angle (degrees, counter-clockwise) and turn speed (degrees per second) about
+// the image's hot spot; scale (1 = the image fills the light); tile: the image repeats (else only one, transparent
+// around it).
 struct LightLayer {
 	std::shared_ptr<const LightImage> img;
 	float posX = 0, posY = 0, speedX = 0, speedY = 0, angle = 0, speedRot = 0, scaleX = 1, scaleY = 1;
@@ -34,7 +35,6 @@ struct LightLayer {
 	void at(double t, float& x, float& y, float& rot) const {   // position (light widths) and angle (0..360) at t
 		const double dt = t - t0;
 		x = (float)(posX + speedX * dt); y = (float)(posY + speedY * dt);
-		if (tile) { x -= std::floor(x); y -= std::floor(y); }   // (repeating: a whole width further is the same)
 		double r = std::fmod(angle + speedRot * dt, 360.0); if (r < 0) r += 360.0; rot = (float)r;
 	}
 	void settle(double t) { float x, y, r; at(t, x, y, r); posX = x; posY = y; angle = r; t0 = t; }   // (start again from now)
@@ -262,8 +262,11 @@ public:
 	bool setProjection(int id, int slot, std::shared_ptr<const LightImage> image);
 	// where a light image is (kind: 0 mask, 1 projection; see LightLayer): position and speed in the light's widths, angle and
 	// turn speed in degrees, scale (1 = fills the light) and tiling
-	bool setImagePosition(int id, int kind, int slot, float x, float y, float speedX, float speedY);
-	bool setImageRotation(int id, int kind, int slot, float angle, float speed);
+	// Light images (kind 0 = mask, 1 = projection): position in pixels from the light's center, angle in degrees; their
+	// motion (pixels and degrees per second) carries on from wherever they are set to.
+	bool setImagePosition(int id, int kind, int slot, float x, float y);
+	bool setImageRotation(int id, int kind, int slot, float angle);
+	bool setImageMotion(int id, int kind, int slot, float speedX, float speedY, float turnSpeed);
 	bool setImageScale(int id, int kind, int slot, float scaleX, float scaleY, bool tile);
 	// a light's image layers as drawn now (see ImageLayerState; pixel = frame pixels per output pixel, for the level)
 	void imageLayers(const Light& L, float pixel, ImageLayerState out[kLightImageSlots]) const;
@@ -272,7 +275,7 @@ public:
 	bool attach(int id, long obj, float offX, float offY, bool deleteWithObject);
 	// The light attached to object obj at this offset, with this radius and layer (-1: none). Creating one more like it
 	// would add an identical light in the same place.
-	int findAttached(long obj, float offX, float offY, float radius, int layer) const;
+	int findAttached(long obj, float offX, float offY, float radius, int layer = -1) const;   // (layer -1: any)
 	int lightOn(long obj) const;                 // a light attached to object obj (-1: none)
 	bool detach(int id);
 	// resolver(obj, x, y): fill the object's centre and return true, or false if it is gone.
@@ -308,6 +311,12 @@ public:
 	size_t obstacleCount() const { return rects_.size(); }
 	// Dynamic casters, keyed by Fusion object id. rectResolver returns the world rect or false if gone.
 	void addCaster(long obj, int layer);
+	// Covered: the light's center is inside something that blocks it, so it gives no light at all (not even the glow
+	// its depth into walls would light around it): an object of its layer (an opaque pixel of it, or a rectangle) that
+	// is not the object it is attached to and is not lower than the light; or a wall deeper than one cell (its cell and
+	// the four next to it are wall: walls are known per cell, and a light at a wall's face still lights its side).
+	bool lightCovered(const Light& L) const;
+	int casterLayer(long obj) const { auto it = casters_.find(obj); return it == casters_.end() ? -1 : it->second.layer; }   // -1: none
 	void removeCaster(long obj);
 	void setCasterLayer(long obj, int layer);   // moves a caster to another layer (adds it if it is not one yet)
 	void clearCasters();
@@ -409,11 +418,6 @@ private:
 	// (if it casts shadows on the light's layer); not attached and without a height, the objects of its layer it sits in
 	// (a light placed by events inside a lamp); else none. Clamped to 127 cells around the light (OwnCells).
 	OwnCells ownObjectCells(const Light& L) const;
-	// Covered: the light's center is inside something that blocks it, so it gives no light at all (not even the glow
-	// its depth into walls would light around it): an object of its layer (an opaque pixel of it, or a rectangle) that
-	// is not the object it is attached to and is not lower than the light; or a wall deeper than one cell (its cell and
-	// the four next to it are wall: walls are known per cell, and a light at a wall's face still lights its side).
-	bool lightCovered(const Light& L) const;
 	static bool sameShape(const Light& a, const Light& b);
 	// images: also compare the light images (the processor bakes them into the pixels; the GPU applies them while shading,
 	// so a new animation frame there needs no new rays)

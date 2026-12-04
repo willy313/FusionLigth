@@ -278,13 +278,17 @@ template <class F> static bool editLayer(Engine& e, int id, int kind, int slot, 
 	change(kind ? n.projs[slot] : n.masks[slot]);
 	return e.setLight(n);
 }
-bool Engine::setImagePosition(int id, int kind, int slot, float x, float y, float speedX, float speedY) {
+bool Engine::setImagePosition(int id, int kind, int slot, float x, float y) {
 	const double t = time_;
-	return editLayer(*this, id, kind, slot, [&](LightLayer& l) { l.settle(t); l.posX = x; l.posY = y; l.speedX = speedX; l.speedY = speedY; });
+	return editLayer(*this, id, kind, slot, [&](LightLayer& l) { l.settle(t); l.posX = x; l.posY = y; });
 }
-bool Engine::setImageRotation(int id, int kind, int slot, float angle, float speed) {
+bool Engine::setImageRotation(int id, int kind, int slot, float angle) {
 	const double t = time_;
-	return editLayer(*this, id, kind, slot, [&](LightLayer& l) { l.settle(t); l.angle = angle; l.speedRot = speed; });
+	return editLayer(*this, id, kind, slot, [&](LightLayer& l) { l.settle(t); l.angle = angle; });
+}
+bool Engine::setImageMotion(int id, int kind, int slot, float speedX, float speedY, float turnSpeed) {
+	const double t = time_;
+	return editLayer(*this, id, kind, slot, [&](LightLayer& l) { l.settle(t); l.speedX = speedX; l.speedY = speedY; l.speedRot = turnSpeed; });
 }
 bool Engine::setImageScale(int id, int kind, int slot, float scaleX, float scaleY, bool tile) {
 	const double t = time_;
@@ -300,6 +304,9 @@ void Engine::imageLayers(const Light& L, float pixel, ImageLayerState out[kLight
 		o = ImageLayerState();
 		if (!l.img) continue;
 		float u, v, r; l.at(time_, u, v, r);
+		// pixels -> the light's widths. (Not wrapped when tiled: one light width further is the same picture only for
+		// some scales and no turn; drifting an hour at 20 pixels per second is some 240 widths, still exact enough.)
+		u /= 2 * std::max(ex, 0.001f); v /= 2 * std::max(ey, 0.001f);
 		const float a = r * 3.14159265358979f / 180.0f;
 		o.img = l.img.get(); o.u0 = u; o.v0 = v; o.cosA = std::cos(a); o.sinA = std::sin(a); o.wrap = l.tile;
 		o.hotX = l.img->hotX; o.hotY = l.img->hotY; o.scaleX = l.scaleX; o.scaleY = l.scaleY;
@@ -336,7 +343,7 @@ bool Engine::attach(int id, long obj, float ox, float oy, bool del) {
 int Engine::findAttached(long obj, float ox, float oy, float radius, int layer) const {
 	for (const auto& kv : lights_) {
 		const Light& L = kv.second;
-		if (L.attachedObj == obj && L.offX == ox && L.offY == oy && L.radius == radius && L.layer == layer) return kv.first;
+		if (L.attachedObj == obj && L.offX == ox && L.offY == oy && L.radius == radius && (layer < 0 || L.layer == layer)) return kv.first;
 	}
 	return -1;
 }

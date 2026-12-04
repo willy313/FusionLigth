@@ -1884,26 +1884,26 @@ static void test_light_images() {
 		CHECK(!lit(e, 200, 140) && lit(e, 140, 200));
 		e.setMask(1, 1, hbar); e.setMask(1, -1, nullptr); e.render(W);            // -1: both removed
 		CHECK(lit(e, 200, 140) && lit(e, 140, 200));
-		CHECK(!e.setMask(9, 0, bar) && !e.setImagePosition(9, 0, 0, 1, 0, 0, 0) && !e.setImageRotation(9, 0, 0, 0, 0) && !e.setImageScale(9, 0, 0, 1, 1, false));
+		CHECK(!e.setMask(9, 0, bar) && !e.setImagePosition(9, 0, 0, 1, 0) && !e.setImageRotation(9, 0, 0, 0) && !e.setImageMotion(9, 0, 0, 1, 0, 0) && !e.setImageScale(9, 0, 0, 1, 1, false));
 	}
-	{   // position, rotation and scale; over time with speeds. One image, transparent around it, unless tiled
+	{   // position (pixels), rotation and scale; over time with motion. One image, transparent around it, unless tiled
 		Engine e(400, 400, S(2)); e.setLight(mk(1, 200, 200, 150));
 		e.setMask(1, 0, bar);
-		e.setImagePosition(1, 0, 0, -0.25f, 0, 0, 0); e.render(W);                // a quarter of the light to the left
+		e.setImagePosition(1, 0, 0, -75, 0); e.render(W);                         // a quarter of the light to the left
 		CHECK(lit(e, 200, 140) && !lit(e, 125, 140));                             // (300 px light: a quarter = 75 px)
-		e.setImagePosition(1, 0, 0, 0, 0, 0.5f, 0); e.render(W);                  // from the middle, half the light per second
+		e.setImagePosition(1, 0, 0, 0, 0); e.setImageMotion(1, 0, 0, 150, 0, 0); e.render(W);   // from the middle, half the light per second
 		CHECK(!lit(e, 200, 140));
 		e.advanceTime(0.5); CHECK(e.render(W));                                   // a moving image keeps being drawn
 		CHECK(lit(e, 200, 140) && !lit(e, 275, 140));                             // moved a quarter to the right
 		float x, y, r; e.find(1)->masks[0].at(e.clock(), x, y, r);
-		CHECK(std::fabs(x - 0.25f) < 1e-3f && y == 0 && r == 0);
-		e.setImageRotation(1, 0, 0, 0, 90);                                       // turning 90 per second: the position stays
-		e.find(1)->masks[0].at(e.clock(), x, y, r); CHECK(std::fabs(x - 0.25f) < 1e-3f);
-		e.setImagePosition(1, 0, 0, 0, 0, 0, 0); e.advanceTime(1.0); e.render(W);   // back in the middle, turned 90: across
+		CHECK(std::fabs(x - 75) < 0.01f && y == 0 && r == 0);
+		e.setImageMotion(1, 0, 0, 150, 0, 90);                                    // turning 90 per second too: the position stays
+		e.find(1)->masks[0].at(e.clock(), x, y, r); CHECK(std::fabs(x - 75) < 0.01f);
+		e.setImagePosition(1, 0, 0, 0, 0); e.setImageMotion(1, 0, 0, 0, 0, 90); e.advanceTime(1.0); e.render(W);   // back in the middle, turned 90: across
 		CHECK(lit(e, 200, 140) && !lit(e, 140, 200));
 		GpuFrame q; e.setGpuMode(true); e.render(W); e.gpuFrame(q);
 		CHECK(!q.lights[0].layers[0].wrap && std::fabs(q.lights[0].layers[0].sinA - 1) < 1e-3f);
-		e.setImageRotation(1, 0, 0, 0, 0); e.setGpuMode(false);
+		e.setImageRotation(1, 0, 0, 0); e.setImageMotion(1, 0, 0, 0, 0, 0); e.setGpuMode(false);
 		e.setImageScale(1, 0, 0, 0.25f, 0.25f, false); e.render(W);               // a quarter the size, one image: one bar
 		CHECK(!lit(e, 200, 170) && lit(e, 150, 170) && lit(e, 250, 170));       // (the image: 162 to 238)
 		e.setImageScale(1, 0, 0, 0.25f, 0.25f, true); e.render(W);                // tiled: a bar every quarter of the light
@@ -1917,7 +1917,7 @@ static void test_light_images() {
 		Engine e(400, 400, S(2)); e.setLight(mk(1, 200, 200, 150));
 		e.setMask(1, 0, off); e.render(W);
 		CHECK(!lit(e, 200, 170) && lit(e, 150, 170));               // placed as always: the bar in the middle
-		e.setImageRotation(1, 0, 0, 180, 0); e.render(W);           // half round the hot spot: the bar 75 px left of it... at 125
+		e.setImageRotation(1, 0, 0, 180); e.render(W);           // half round the hot spot: the bar 75 px left of it... at 125
 		CHECK(lit(e, 200, 170) && !lit(e, 125, 170));
 		CHECK(e.darknessAtWorld(300, 170) < 240);                   // (the image moved left: transparent beyond it, no streaks)
 	}
@@ -1935,9 +1935,9 @@ static void test_light_images() {
 		auto build = [&](Engine& e) {
 			e.addObstacle(0, { 260, 150, 270, 260 });
 			e.setLight(mk(1, 200, 200, 150)); e.setMask(1, 0, bar); e.setMask(1, 1, img([](int, int y) { return (y >= 56 && y < 72) ? 0xFF000000u : 0x00FFFFFFu; }, 64));
-			e.setImagePosition(1, 0, 1, 0.1f, 0, 0.2f, 0.1f); e.setImageRotation(1, 0, 1, 10, 30); e.setImageScale(1, 0, 1, 0.7f, 1.2f, true);
+			e.setImagePosition(1, 0, 1, 30, 0); e.setImageMotion(1, 0, 1, 60, 30, 30); e.setImageRotation(1, 0, 1, 10); e.setImageScale(1, 0, 1, 0.7f, 1.2f, true);
 			e.setLight(mk(2, 120, 300, 100)); e.setProjection(2, 0, red); e.setProjection(2, 1, img([](int x, int) { return x < 64 ? 0xFF00FF00u : 0x00000000u; }, 256));
-			e.setImagePosition(2, 1, 1, 0, 0, 0, 0.3f); e.setImageScale(2, 1, 0, 1.5f, 1.5f, false); e.setImageRotation(2, 1, 0, 25, 0);
+			e.setImageMotion(2, 1, 1, 0, 60, 0); e.setImageScale(2, 1, 0, 1.5f, 1.5f, false); e.setImageRotation(2, 1, 0, 25);
 			e.advanceTime(0.7);
 		};
 		Engine cpu(400, 400, S(2)), gpu(400, 400, S(2));
