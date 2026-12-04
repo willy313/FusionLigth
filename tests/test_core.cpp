@@ -185,6 +185,34 @@ static void test_two_short_shadows() {
 	}
 }
 
+static void test_short_shadow_gaps() {
+	// A low sprite with gaps in it right next to a light (its parts each cast a shadow a quarter of their way long, so on
+	// one ray they made more shadows than are kept): its shadow past it stays (it was left out, and the wizard's shadow
+	// jumped as he walked over a light).
+	for (int gpu = 0; gpu < 2; ++gpu) {
+		Engine::Settings s = S(2); s.cell = 2;
+		Engine e(400, 400, s);
+		auto m = std::make_shared<PixelMask>(); m->w = 36; m->h = 20; m->opaque.assign(36 * 20, 0);
+		for (int y = 0; y < 20; ++y) for (int x = 0; x < 36; ++x) if (x % 10 < 4) m->opaque[y * 36 + x] = 1;   // 4 bands, gaps of 6
+		e.addCaster(5, 0); e.setObjectHeight(5, 1);
+		e.updateCasters([&](long, CasterInfo& ci) { ci.rect = IRect{ 104, 190, 140, 210 }; ci.mask = m; ci.shapeKey = 1; return true; });
+		Light l = mk(1, 100, 200, 300); l.height = 5; l.edge = 0; l.falloff = 0.1f; e.setLight(l);
+		e.setGpuMode(true); e.setGpuRays(gpu != 0); e.render(View{ 0, 0, 400, 400 });
+		GpuFrame f; e.gpuFrame(f);
+		std::vector<float> hits, sh;
+		if (gpu) {
+			GpuLight& L = f.lights[0]; hits.resize(L.rays); sh.resize((size_t)L.rays * kShortFloats);
+			for (int k = 0; k < L.rays; ++k) hits[k] = gpuReferenceRay(f, L, k, &sh[(size_t)k * kShortFloats]);
+			L.hits = hits.data(); L.shortHits = sh.data();
+		}
+		auto cov = [&](float wx) { return (int)(gpuReferencePixel(f, (int)((wx - f.originX) / f.pixel), (int)((200 - f.originY) / f.pixel)) >> 24); };
+		// the last band leaves at 38 from the light: its shadow to 47.5 (x 147.5)
+		const int open = cov(90), past = cov(144), beyond = cov(160);
+		CHECK(past > open + 20);                                   // the shadow seen past the sprite (was lit)
+		CHECK(std::abs(beyond - open) < 15);                       // and lit past its end
+	}
+}
+
 static void test_heights() {
 	const IRect crate{ 200, 180, 240, 220 };              // ends 140 px from the light; 50 high under a light 100 high:
 	auto build = [&](Engine& e, float lightH, float crateH) {   // its shadow ends 140 * 100 / (100 - 50) = 280 px away (x 380)
@@ -2306,7 +2334,7 @@ static void test_mask_decoders() {
 int main() {
 	test_grid_counting(); test_grid_count_saturates(); test_open_light(); test_ambient(); test_shadow(); test_layers();
 	test_light_inside_caster();
-	test_light_against_wall(); test_heights(); test_two_short_shadows(); test_covered_light(); test_culling_and_cache(); test_selective_invalidation();
+	test_light_against_wall(); test_heights(); test_two_short_shadows(); test_short_shadow_gaps(); test_covered_light(); test_culling_and_cache(); test_selective_invalidation();
 	test_upsert_and_limits(); test_brightness_sum_clamps(); test_attachment(); test_dynamic_caster();
 	test_clear_obstacles_and_resize(); test_divisors(); test_set_divisor(); test_huge_radius(); test_shaped_casters(); test_resize_changes_cell();
 	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_backdrop_recheck(); test_align(); test_mask_decoders(); test_direct_writers(); test_gpu_matches_cpu(); test_uniform_scroll(); test_soft_compositor(); test_gpu_tiles_edges(); test_gpu_rays(); test_light_shapes(); test_light_images(); test_light_effects(); test_dust_and_streaks(); test_global_illumination(); test_area_light();

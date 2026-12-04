@@ -474,19 +474,31 @@ inline RayHit walkRay(const CellFn& cell, float C, float ox, float oy, float dx,
 	float tmy = dy > 0 ? ((cy + 1) * C - oy) / dy : dy < 0 ? (cy * C - oy) / dy : kGpuNoHit;
 	bool inShort = false;       // inside short cells that make the shadow
 	float shortH = 0, shortIn = 0;   // the tallest of them, where the ray went in
-	int n = 0, cur = 0;         // shadows kept; the one these cells make (cur == n: a new one)
+	// shadows kept (one more while a new one is made: then the two closest together become one); cur: the one these
+	// cells make (cur == n: a new one)
+	float ex[kShortShadows + 1], en[kShortShadows + 1];
+	int n = 0, cur = 0;
 	auto enter = [&](float t, float h) {   // short cells from t
-		if (n > 0 && t <= r.shortEnd[n - 1]) cur = n - 1;   // inside the last shadow: it goes on
-		else if (n < kShortShadows) cur = n;                  // past it: a new one
-		else return;                                          // past the last one there is room for: left out
+		cur = n > 0 && t <= en[n - 1] ? n - 1 : n;           // inside the last shadow: it goes on; past it: a new one
 		inShort = true; shortH = h; shortIn = t;
 	};
 	auto close = [&](float t, float end) {   // leaving them at t
 		inShort = false;
 		if (!(end > t)) return;                // nothing past them (left at once: t can be 0, even -0, at a cell's edge)
-		if (cur == n) { r.shortExit[cur] = t; r.shortEnd[cur] = end; n = cur + 1; }
-		else { if (shortIn - r.shortExit[cur] <= 2 * C) r.shortExit[cur] = t; r.shortEnd[cur] = (std::max)(r.shortEnd[cur], end); }
+		if (cur == n) { ex[cur] = t; en[cur] = end; n = cur + 1; }
+		else { if (shortIn - ex[cur] <= 2 * C) ex[cur] = t; en[cur] = (std::max)(en[cur], end); }
+		if (n > kShortShadows) {               // one too many: the two with the smallest gap between them become one.
+			// (Near the light a short shadow is short (a quarter of the way to it for an object a fifth as high), so the
+			// parts of one sprite with gaps in it (a hat, a staff) each made their own: the outermost, the one seen past
+			// the sprite, was left out, and the shadow jumped as the object walked over the light.)
+			int j = 0; float best = kGpuNoHit;
+			for (int q = 0; q + 1 < n; ++q) if (ex[q + 1] - en[q] < best) { best = ex[q + 1] - en[q]; j = q; }
+			en[j] = (std::max)(en[j], en[j + 1]);
+			for (int q = j + 1; q + 1 < n; ++q) { ex[q] = ex[q + 1]; en[q] = en[q + 1]; }
+			n = kShortShadows;
+		}
 	};
+	auto done = [&]() { for (int q = 0; q < n; ++q) { r.shortExit[q] = ex[q]; r.shortEnd[q] = en[q]; } return r; };
 	{   // the start cell: a light above a short object is in it from the start
 		float h = 0;
 		const int k = cell(cx, cy, h);
@@ -510,10 +522,10 @@ inline RayHit walkRay(const CellFn& cell, float C, float ox, float oy, float dx,
 		if (inShort) close(t, shortShadowEnd(t, lightHeight, shortH));
 		if (k == kRayOpen) continue;
 		r.full = t;
-		return r;
+		return done();
 	}
 	if (inShort) close(maxDist, maxDist);                         // past the reach: no shadow left to draw
-	return r;
+	return done();
 }
 // How much a short shadow (exit, end) leaves of the light at distance dist from it, with edges `soft` wide. Its far end
 // fades over soft times end / exit (at most 16 times): the height stretches the cells' steps by that much there.

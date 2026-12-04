@@ -873,25 +873,34 @@ int RayCell(int x, int y, uint bits, out float h)
 
 // walkRay's enter: short cells from t go on the last shadow (inside it), start a new one (past it), or are left out
 // (past the second). sh: exit, end of the first and the second; n: shadows kept; cur: the one these cells make.
-bool ShortEnter(float4 sh, int n, float t, out int cur)
+// walkRay's enter: short cells from t (sh, s2: the shadows kept, n of them)
+int ShortEnter(float4 sh, float2 s2, int n, float t)
 {
-	cur = n;
-	if (n > 0 && t <= (n == 1 ? sh.y : sh.w)) { cur = n - 1; return true; }
-	return n < 2;
+	const float last = n == 1 ? sh.y : (n == 2 ? sh.w : s2.y);
+	return n > 0 && t <= last ? n - 1 : n;        // inside the last shadow: it goes on; past it: a new one
 }
-// walkRay's close: short cells entered at tIn and left at t, their shadow ending at end
-void ShortClose(inout float4 sh, inout int n, int cur, float tIn, float t, float end, float C)
+// walkRay's close: short cells entered at tIn and left at t, their shadow ending at end; a third one: the two with the
+// smallest gap between them become one (walkRay)
+void ShortClose(inout float4 sh, inout float2 s2, inout int n, int cur, float tIn, float t, float end, float C)
 {
 	if (!(end > t)) return;                       // nothing past them (left at once: t can be 0, even -0)
 	if (cur == n)
 	{
-		if (cur == 0) sh.xy = float2(t, end); else sh.zw = float2(t, end);
+		if (cur == 0) sh.xy = float2(t, end); else if (cur == 1) sh.zw = float2(t, end); else s2 = float2(t, end);
 		n = cur + 1;
-		return;
 	}
-	float2 o = cur == 0 ? sh.xy : sh.zw;
-	o = float2(tIn - o.x <= 2 * C ? t : o.x, max(o.y, end));
-	if (cur == 0) sh.xy = o; else sh.zw = o;
+	else
+	{
+		float2 o = cur == 0 ? sh.xy : (cur == 1 ? sh.zw : s2);
+		o = float2(tIn - o.x <= 2 * C ? t : o.x, max(o.y, end));
+		if (cur == 0) sh.xy = o; else if (cur == 1) sh.zw = o; else s2 = o;
+	}
+	if (n > 2)
+	{
+		if (sh.z - sh.y <= s2.x - sh.w) sh = float4(sh.x, max(sh.y, sh.w), s2);   // (the first gap the smallest, or as small)
+		else sh.w = max(sh.w, s2.y);
+		n = 2;
+	}
 }
 
 // One ray of light `row` (gpuReferenceRay and walkRay in core/lumen_gpu.hpp, line for line): the distance to the first
@@ -926,12 +935,13 @@ float WalkRay(uint row, int k, out float4 sh)
 	bool inShort = false;   // inside short cells that make the shadow (walkRay: met again inside it they lengthen it)
 	float shortH = 0, shortIn = 0;
 	int n = 0, cur = 0;
+	float2 s2 = float2(NOHIT, NOHIT);   // (a third shadow while it is made)
 	const int maxSteps = (int)(2 * maxDist / C) + 4;
 	{   // the start cell: a light above a short object is in it from the start (walkRay)
 		float h0;
 		const int c0 = RayCell(cx, cy, bits, h0);
 		const bool inOwn0 = cx >= own.x && cx < own.z && cy >= own.y && cy < own.w;
-		if (((c0 == RAY_SHORT_OBJECT && !inOwn0) || c0 == RAY_SHORT_WALL) && lightHeight > h0 && ShortEnter(sh, n, 0, cur)) { inShort = true; shortH = h0; shortIn = 0; }
+		if (((c0 == RAY_SHORT_OBJECT && !inOwn0) || c0 == RAY_SHORT_WALL) && lightHeight > h0) { cur = ShortEnter(sh, s2, n, 0); inShort = true; shortH = h0; shortIn = 0; }
 	}
 	[loop] for (int s = 0; s < maxSteps; ++s)
 	{
@@ -945,17 +955,17 @@ float WalkRay(uint row, int k, out float4 sh)
 		{
 			if (lightHeight > h)
 			{
-				if (!inShort) { if (ShortEnter(sh, n, t, cur)) { inShort = true; shortH = h; shortIn = t; } }
+				if (!inShort) { cur = ShortEnter(sh, s2, n, t); inShort = true; shortH = h; shortIn = t; }
 				else shortH = max(shortH, h);
 				continue;
 			}
 			c = c == RAY_SHORT_OBJECT ? RAY_OBJECT : RAY_WALL;          // as tall as the light, or more: a full hit
 		}
-		if (inShort) { ShortClose(sh, n, cur, shortIn, t, t * lightHeight / (lightHeight - shortH), C); inShort = false; }
+		if (inShort) { ShortClose(sh, s2, n, cur, shortIn, t, t * lightHeight / (lightHeight - shortH), C); inShort = false; }
 		if (c == RAY_OPEN) continue;
 		return t;
 	}
-	if (inShort) ShortClose(sh, n, cur, shortIn, maxDist, maxDist, C);
+	if (inShort) ShortClose(sh, s2, n, cur, shortIn, maxDist, maxDist, C);
 	return NOHIT;
 }
 
