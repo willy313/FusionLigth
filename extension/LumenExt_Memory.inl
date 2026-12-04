@@ -38,7 +38,7 @@ static void setFileTag(const std::wstring& name) {
 	g_fileTag = t.empty() ? std::string() : "-" + t;
 }
 #endif
-// Everything Lumen writes to disk is counted here (DebugInfo "disk", and a warning when it is more than it should be).
+// Everything Lumen writes to disk is counted here (DebugInformation "disk", and a warning when it is more than it should be).
 static std::uint64_t g_diskBytes = 0, g_diskWrites = 0;
 static void diskWrote(std::uint64_t bytes) { g_diskBytes += bytes; ++g_diskWrites; }
 #ifdef LUMEN_MOCK_DIRECT
@@ -132,7 +132,7 @@ static void markMethod(const char* what, int m) {
 // Shadow-shape extraction reads Fusion's image bank and mask generator: unverified code, so it is guarded the same way as
 // the drawing methods: "shape tried" is written before the first use and "shape ok" after the first complete draw. A tried
 // but unconfirmed shape feature means the app died while using it, and shapes stay off (boxes are used instead).
-// A method that reported its failure (no crash): the reason, for DebugInfo of later runs, and "clean", so the next start
+// A method that reported its failure (no crash): the reason, for DebugInformation of later runs, and "clean", so the next start
 // tries it again (it may work in another display mode).
 static void markFailed(const char* name, int m, const std::string& why) {
 	if (!g_crashMemory) return;
@@ -174,7 +174,7 @@ static void markShape(const char* what) {
 	if (f) { const std::string l = std::string("shape ") + what + "\n"; f << l; f.flush(); diskWrote(l.size()); }
 }
 // A method is "bad" when it was tried but never confirmed (the app died while using it).
-static std::string g_directHistory, g_gpuHistory;              // what earlier runs of this build said about the direct method (DebugInfo)
+static std::string g_directHistory, g_gpuHistory;              // what earlier runs of this build said about the direct method (DebugInformation)
 // excluded: bit N set = method N failed earlier in this run and must not be chosen again, even if a file says it worked
 // (the GPU method is confirmed in Direct3D 11 but fails in other display modes).
 static int chooseMethod(unsigned excluded = 0) {

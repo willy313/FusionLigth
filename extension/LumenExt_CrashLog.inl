@@ -53,11 +53,11 @@ static std::string ascii(const TCHAR* t) { std::string o; if (t) for (; *t; ++t)
 // Lumen's state as text (each part copied before the next: the expressions share one text buffer).
 static std::string stateText(Extension& e, const char* nl) {
 	const std::string method = ascii(e.RenderMethod());
-	const std::string info = ascii(e.DebugInfo());
+	const std::string info = ascii(e.DebugInformation());
 	const std::string mem = ascii(e.MemoryReport());
-	const std::string err = ascii(e.LastError());
+	const std::string err = ascii(e.LastErrorMessage());
 	std::string steps; for (const auto& l : g_recent) steps += std::string("  ") + l + nl;
-	return std::string("Lumen build ") + kBuildId + nl + "Render method: " + method + nl + nl + "DebugInfo:" + nl + info + nl + nl + mem + nl + nl +
+	return std::string("Lumen build ") + kBuildId + nl + "Render method: " + method + nl + nl + "DebugInformation:" + nl + info + nl + nl + mem + nl + nl +
 		"Recent steps:" + nl + steps + nl + "Last error: " + err + nl;
 }
 // The report text kept ready for a crash: Lumen's state now, and its recent steps.

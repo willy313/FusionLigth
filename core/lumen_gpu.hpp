@@ -330,9 +330,6 @@ struct GpuFrame {
 
 class GpuRenderer {
 public:
-	// Debug: what is in the render target bound when Lumen starts drawing (size, format, colours at five points of the
-	// window), to check whether Fusion's scene can be read there (colour bleeding of global illumination).
-	virtual std::string probeScene(int winW, int winH) { (void)winW; (void)winH; return "not available"; }
 	virtual ~GpuRenderer() = default;
 	// Draws the frame into the render target currently bound on the device context (Fusion's BeginRendering).
 	virtual bool render(const GpuFrame& f, std::string& error) = 0;
@@ -340,11 +337,11 @@ public:
 	// How long the graphics card took for Lumen's pass, in ms, averaged over recent frames (measured with timestamp queries,
 	// read a few frames later so nothing waits for the card). Negative until a measurement arrived.
 	virtual double gpuMs() const { return -1; }
-	virtual std::string stats() const { return std::string(); }   // upload counts (DebugInfo)
+	virtual std::string stats() const { return std::string(); }   // upload counts (DebugInformation)
 	virtual std::uint64_t lastPassBytes() const { return 0; }      // bytes sent to the graphics card by the last render()
 	virtual std::uint64_t memoryBytes() const { return 0; }        // graphics card memory held by the renderer
 	virtual bool canCastRays() const { return false; }             // the ray pass is available (GpuFrame::raysOnGpu)
-	// Light levels (Engine::lightLevel) need the bounced light and light spill grids: refreshGridCopies (each frame one was
+	// Light amounts (Engine::lightLevel) need the bounced light and light spill grids: refreshGridCopies (each frame one was
 	// asked for) copies the last pass's grids back, and takeGridCopies hands them over once they have arrived (a frame or
 	// so later, never waiting for the card): true when new ones are here (an empty grid: none in that pass).
 	virtual void refreshGridCopies() {}
@@ -432,7 +429,7 @@ inline int gpuCellFor(const GpuFrame& f, const GpuLight& L, int cx, int cy, floa
 }
 
 // ---- Walking a ray through the wall grid, cell by cell (Amanatides-Woo). One walker for the processor's rays
-// (Engine::castRay), the light level (Engine::levelRay) and the graphics card's (gpuReferenceRay; the shader's RayPS
+// (Engine::castRay), the light amount (Engine::levelRay) and the graphics card's (gpuReferenceRay; the shader's RayPS
 // mirrors it line for line).
 //
 // The first full hit along the ray (kGpuNoHit: none within reach) and the first short object's shadow before it: from

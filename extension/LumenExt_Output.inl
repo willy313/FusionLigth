@@ -27,7 +27,7 @@ LumenState::~LumenState() {
 // and backdrops). The graphics card's obstacle map (2 bytes per cell) is filled from these grids as it is sent and lives
 // only on the card, so it is not counted here.
 // LIMITATION: the budget is fixed (no property, by choice); 1 px on a very large frame (10,240 x 6,000 needs about 117 MB)
-// is refused and the next size that fits is used, which DebugInfo and LastError report. The layer count is taken when the
+// is refused and the next size that fits is used, which DebugInformation and LastErrorMessage report. The layer count is taken when the
 // size is chosen (start, frame resize, Set shadow precision); layers that get walls later are not counted, so a scene
 // with many walled Lumen layers can go somewhat over the budget.
 constexpr double kWallMemoryBudget = 64.0 * 1024 * 1024;
@@ -443,10 +443,6 @@ static bool writeGpu(Extension& e, LumenState& S) {
 	if (!gpuTarget(S, D.surf, f.width, f.height)) return false;
 	static int logged = 0;
 	const bool logIt = logged < 3;
-	if (S.sceneCheck && std::chrono::duration<double>(clk::now() - S.sceneCheckAt).count() >= 1.0) {   // Debug: scene colour check
-		S.sceneCheckAt = clk::now();
-		S.sceneCheckText = G.gpu->probeScene(S.winW, S.winH) + " (camera " + std::to_string(S.lastCamX) + "," + std::to_string(S.lastCamY) + ")";
-	}
 	const auto t0 = clk::now();
 	const int begin = G.gpuRT->BeginRendering(TRUE, 0);
 	const auto tb = clk::now();

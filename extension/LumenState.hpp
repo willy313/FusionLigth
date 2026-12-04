@@ -43,7 +43,6 @@ struct LumenState {
 	int lastCamX = -999999, lastCamY = -999999;
 	// Blit options set by the debug action: -1 = the method's own default, 0 = off, 1 = on
 	int optTransparent = -1, optCopyAlpha = -1, optSmooth = -1;
-	bool testPattern = false;        // draw the blend test pattern instead of the lighting
 	bool invertBlend = false;        // rectangles strategy: flips the Blend coefficient direction
 	int strategy = -1;               // how darkness reaches the screen; -1 = not chosen yet (see LumenExt.cpp)
 	int forcedStrategy = -1;         // set by the debug action; -1 = automatic
@@ -62,7 +61,7 @@ struct LumenState {
 	int shapeMasks = 0;                // number of distinct image masks built
 	int shapeSource = 0;               // 0 = memory copy + collision mask, 1 = memory copy + alpha plane, 2 = bank image's own mask
 	int shapeFrom[4] = { 0, 0, 0, 0 }; // images by source: [0] box, [1] copy alpha, [2] copy mask, [3] bank mask
-	std::string shapeLast = "none";    // what the last image read looked like (DebugInfo)
+	std::string shapeLast = "none";    // what the last image read looked like (DebugInformation)
 	std::map<int, std::shared_ptr<const lumen::PixelMask>> maskCache;   // by image bank ID; null = use the box
 	int levels = 16;                 // rectangles method: number of darkness steps (fewer = fewer blits)
 	int runCount = 0;                // rectangles strategy: number of blits per draw
@@ -72,9 +71,6 @@ struct LumenState {
 	// sets other starting values (the hidden "Set default ..." actions still change these).
 	long logFilesWritten = 0;                // Create log file
 	std::chrono::steady_clock::time_point clockAt{};   // last Handle, for the engine's clock
-	bool sceneCheck = false;                 // Debug: scene colour check (what Fusion's target holds when Lumen draws)
-	std::string sceneCheckText = "off";
-	std::chrono::steady_clock::time_point sceneCheckAt{};
 	std::uint32_t defaultColor = 0xFFFFFF;   // 0xRRGGBB
 	float defaultFalloff = 1, defaultEdge = 16;
 	std::string lastError;
@@ -95,7 +91,7 @@ struct LumenState {
 	long uploads = 0, uploadsSkipped = 0, uploadsDeferred = 0, uploadedPixels = 0;
 	int lastUploads = 0;
 	int alphaPitch = 0;
-	long handles = 0, draws = 0;     // Handle() and Display() calls that drew (DebugInfo)
+	long handles = 0, draws = 0;     // Handle() and Display() calls that drew (DebugInformation)
 	int frameSurfaceChanges = 0;
 	bool softwareDisplay = false;    // Standard display mode (no Direct3D): Fusion keeps the old picture, so Lumen asks for full redraws
 	long redisplays = 0;
@@ -107,16 +103,16 @@ struct LumenState {
 	int softZones = 0; long softZonePixels = 0;   // screen zones added by the last soft draw
 	bool softFullZone = false;       // zones span the whole width
 	bool askedPrev = false;          // the frame before asked for a full redraw
-	std::string frameTrace;          // Standard mode, first frames: A = full redraw asked, digit = draws (DebugInfo)
+	std::string frameTrace;          // Standard mode, first frames: A = full redraw asked, digit = draws (DebugInformation)
 	double drawMs = 0;               // the last Display() call
 	long zoneDraws = 0;              // Standard mode: draws Fusion clipped to a redrawn zone
-	std::string clipFull = "-", clipZone = "-";   // clip rectangles seen (DebugInfo)
-	long uniformMoves = 0;           // scrolls handled by moving the ambient-only picture (DebugInfo)
+	std::string clipFull = "-", clipZone = "-";   // clip rectangles seen (DebugInformation)
+	long uniformMoves = 0;           // scrolls handled by moving the ambient-only picture (DebugInformation)
 	long drawsAtHandle = 0;          // draws counted at the previous Handle(), for draws per frame
 	int drawsLastFrame = 0;
 	bool gpuPremultiply = false;     // GPU method: output premultiplied colour (Debug: GPU premultiplied alpha)
 	bool gpuRaysAllowed = true;      // GPU method: the graphics card may cast the rays (Debug: GPU ray casting)
-	// What Lumen costs the machine, measured per second (DebugInfo "hardware", and warnings when something is too much)
+	// What Lumen costs the machine, measured per second (DebugInformation "hardware", and warnings when something is too much)
 	struct Hardware {
 		std::chrono::steady_clock::time_point windowStart{};
 		int windows = 0;                         // completed one-second windows (warnings wait for the start-up to pass)
@@ -159,7 +155,7 @@ struct LumenState {
 	std::map<int, void*> extMaskFns;             // per object type: the extension's GetRunObjectCollisionMask (null: not found)
 	std::map<int, std::string> extMaskWhy;
 	std::string kpjNote = "extension table not checked";
-	std::string extLastNote = "none";        // what the last \"Make X cast shadows\" on an object found (DebugInfo)
+	std::string extLastNote = "none";        // what the last \"Make X cast shadows\" on an object found (DebugInformation)
 	double extRecheckMs = 0.25, lastExtMs = 0;
 	int precisionRequested = 2;              // Shadow precision (px) asked for
 	std::string precisionNote = "shadow precision 2 px";         // (light id, 0 = mask / 1 = projection)
@@ -178,6 +174,6 @@ struct LumenState {
 	~LumenState();
 };
 
-// Light levels: copies the bounced light and light spill back from the graphics card when asked (see LumenExt.cpp).
+// Light amounts: copies the bounced light and light spill back from the graphics card when asked (see LumenExt.cpp).
 void lumenSyncGpuGrids(LumenState& S);
 

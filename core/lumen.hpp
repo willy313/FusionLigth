@@ -237,7 +237,7 @@ public:
 	void setBackdropHeight(float px);           // all backdrop walls (0 = full height)
 	float backdropHeight() const { return backdropHeight_; }
 	void advanceTime(double seconds);           // the game's clock, for fades (the extension calls it every frame)
-	// Light level (0..1) at frame point (x, y), as the darkness overlay shows it: ambient light, every enabled light (shape,
+	// Light amount (0..1) at frame point (x, y), as the darkness overlay shows it: ambient light, every enabled light (shape,
 	// shadows, soft shadows, light images, in its position now) and, with the Direct3D 11 GPU method, the area lights' fill,
 	// light spill and global illumination (those two read back from the graphics card, a frame late; see GridCopy).
 	// onlyLight >= 0: that light's own light alone (no ambient, fill or bounced light). ignoreCaster: an object (its key in
@@ -255,7 +255,7 @@ public:
 	// Area lights: where backdrop walls have not been read yet (frame pixels; null = everywhere read). Such space counts
 	// as closed for the fill, so it never leaks round a room through walls not read yet; areaTileRead says a part has
 	// been read (the fill then grows into it).
-	// area light fades started so far, by cause (DebugInfo)
+	// area light fades started so far, by cause (DebugInformation)
 	struct AreaFades { long entered = 0, opened = 0, shut = 0; };
 	const AreaFades& areaFades() const { return areaFades_; }
 	// Walls known in a box (frame pixels)? A new light is drawn only once the walls in its reach are (backdrops are read

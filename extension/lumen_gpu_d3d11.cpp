@@ -188,7 +188,7 @@ public:
 			", obstacle map sent whole " + std::to_string(maskFullUploads_) + " times, in pieces " + std::to_string(maskPartial_) +
 			", area lights " + (!arOk_ ? std::string("not available") : arSteps_ ? std::to_string(arW_) + "x" + std::to_string(arH_) + " grid, " + std::to_string(arSteps_) + " steps" : std::string("none")) + (regUploads_ ? ", enclosed space fill sent " + std::to_string(regUploads_) + " times (" + std::to_string(regPartial_) + " in pieces, " + std::to_string(fadeFrames_) + " frames fading)" : std::string()) +
 			", global illumination " + (!giOk_ ? std::string("not available") : giSteps_ ? std::to_string(giW_) + "x" + std::to_string(giH_) + " grid, " + std::to_string(giSteps_) + " steps" : std::string("off")) +
-			(gridCopies_ ? ", grids read back for light levels " + std::to_string(gridCopies_) + " times" : std::string());
+			(gridCopies_ ? ", grids read back for light amounts " + std::to_string(gridCopies_) + " times" : std::string());
 	}
 
 	std::string describe() const override {
@@ -196,57 +196,12 @@ public:
 		return std::string("Direct3D 11, graphics level ") + lv;
 	}
 
-	// Debug: reads five pixels of the render target bound right now (before Lumen binds its own), through a small staging
-	// texture. Waits for the graphics card, so it runs only while "Debug: scene colour check" is on, once a second.
-	std::string probeScene(int winW, int winH) override {
-		ID3D11RenderTargetView* rtv = nullptr; ID3D11DepthStencilView* dsv = nullptr;
-		ctx_->OMGetRenderTargets(1, &rtv, &dsv);
-		release(dsv);
-		if (!rtv) return "no render target bound";
-		ID3D11Resource* res = nullptr; rtv->GetResource(&res); release(rtv);
-		ID3D11Texture2D* tex = nullptr;
-		if (!res || FAILED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&tex)) || !tex) { release(res); return "bound target is not a 2D texture"; }
-		release(res);
-		D3D11_TEXTURE2D_DESC d = {}; tex->GetDesc(&d);
-		char head[200];
-		std::snprintf(head, sizeof head, "bound target %ux%u, format %d, samples %u, window %dx%d", d.Width, d.Height, (int)d.Format, d.SampleDesc.Count, winW, winH);
-		std::string out = head;
-		const bool rgba8 = d.Format == DXGI_FORMAT_R8G8B8A8_UNORM || d.Format == DXGI_FORMAT_B8G8R8A8_UNORM || d.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || d.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ||
-		                   d.Format == DXGI_FORMAT_B8G8R8X8_UNORM;
-		if (d.SampleDesc.Count != 1 || !rgba8) { release(tex); return out + " (colours not read: not a plain 8-bit colour target)"; }
-		D3D11_TEXTURE2D_DESC sd = {};
-		sd.Width = 5; sd.Height = 1; sd.MipLevels = 1; sd.ArraySize = 1; sd.Format = d.Format; sd.SampleDesc.Count = 1;
-		sd.Usage = D3D11_USAGE_STAGING; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-		ID3D11Texture2D* st = nullptr;
-		if (FAILED(dev_->CreateTexture2D(&sd, nullptr, &st))) { release(tex); return out + " (staging texture not created)"; }
-		const int px[5][2] = { { 1, 1 }, { 3, 1 }, { 2, 2 }, { 1, 3 }, { 3, 3 } };   // quarters of the target
-		for (int i = 0; i < 5; ++i) {
-			const UINT x = d.Width * px[i][0] / 4, y = d.Height * px[i][1] / 4;
-			D3D11_BOX b = { x, y, 0, x + 1, y + 1, 1 };
-			ctx_->CopySubresourceRegion(st, 0, (UINT)i, 0, 0, tex, 0, &b);
-		}
-		D3D11_MAPPED_SUBRESOURCE ms = {};
-		if (SUCCEEDED(ctx_->Map(st, 0, D3D11_MAP_READ, 0, &ms))) {
-			const unsigned char* p = (const unsigned char*)ms.pData;
-			const bool bgr = d.Format == DXGI_FORMAT_B8G8R8A8_UNORM || d.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB || d.Format == DXGI_FORMAT_B8G8R8X8_UNORM;
-			for (int i = 0; i < 5; ++i) {
-				const unsigned char* q = p + i * 4;
-				const int r = bgr ? q[2] : q[0], g = q[1], b = bgr ? q[0] : q[2];
-				char t[96];
-				std::snprintf(t, sizeof t, "; at %u,%u: R%d G%d B%d", d.Width * px[i][0] / 4, d.Height * px[i][1] / 4, r, g, b);
-				out += t;
-			}
-			ctx_->Unmap(st, 0);
-		} else out += " (could not read the colours)";
-		release(st); release(tex);
-		return out;
-	}
 
 	bool render(const GpuFrame& f, std::string& err) override {
 		if (f.width <= 0 || f.height <= 0) { err = "empty frame"; return false; }
 		const int n = (int)(std::min)((size_t)kGpuMaxLights, f.lights.size());
 		passBytes_ = 0;
-		if (collect(giBack_, giOut_)) outFresh_ = true;           // grids copied back last frame for light levels, if they are here
+		if (collect(giBack_, giOut_)) outFresh_ = true;           // grids copied back last frame for light amounts, if they are here
 		if (collect(spillBack_, spillOut_)) outFresh_ = true;
 		if (!ensureHits(n, err)) return false;
 		// hits: one row per light. Rows of lights that moved (or whose obstacles changed) are recast by the ray pass when
@@ -583,7 +538,7 @@ public:
 			ctx_->OMSetRenderTargets(1, &noRt, nullptr);
 			arResult = arSrv_[cur]; arSteps_ = f.arSteps; arResultTex = arTex_[cur];
 		}
-		{   // this pass's bounced light and light spill: copied back for light levels when asked (refreshGridCopies)
+		{   // this pass's bounced light and light spill: copied back for light amounts when asked (refreshGridCopies)
 			giLast_.tex = giResultTex && f.giW > 0 && f.giH > 0 ? giResultTex : nullptr;
 			giLast_.meta = GpuGridCopy(); GpuGridCopy& gm = giLast_.meta;
 			gm.x = f.giX; gm.y = f.giY; gm.w = f.giW; gm.h = f.giH; gm.cell = f.giCell; gm.strength = f.giStrength; gm.depth = f.giDepth;
@@ -866,7 +821,7 @@ private:
 	bool arOk_ = false; int arW_ = 0, arH_ = 0, arTexW_ = 0, arTexH_ = 0, arSteps_ = 0;
 	ID3D11Texture2D* regTex_ = nullptr; ID3D11ShaderResourceView* regSrv_ = nullptr; int regW_ = 0, regH_ = 0;   // mode 1 fill
 	std::uint64_t regVersion_ = ~0ull; std::vector<std::uint32_t> regBytes_; long regUploads_ = 0, regPartial_ = 0;
-	// ---- grids copied back for light levels (Engine::lightLevel): copied in the frame after one was asked for, collected
+	// ---- grids copied back for light amounts (Engine::lightLevel): copied in the frame after one was asked for, collected
 	// in a later frame with DO_NOT_WAIT, so nothing waits for the graphics card
 	struct Back { ID3D11Texture2D* stage = nullptr; int texW = 0, texH = 0; bool pending = false; GpuGridCopy meta; };
 	Back giBack_, spillBack_;
@@ -911,7 +866,7 @@ private:
 		return true;
 	}
 public:
-	// Called in every frame a light level was asked for, drawn or not (a still scene is not drawn again): copies of the
+	// Called in every frame a light amount was asked for, drawn or not (a still scene is not drawn again): copies of the
 	// last pass's grids are made if there are none yet, and the ones on their way collected when they have arrived.
 	void refreshGridCopies() override {
 		if (collect(giBack_, giOut_)) outFresh_ = true;

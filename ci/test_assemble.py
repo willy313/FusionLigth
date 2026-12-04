@@ -99,15 +99,15 @@ def run(variant):
     def need(c, m):
         if not c: errs.append("[%s] %s" % (variant, m))
     hpp, cpp = rd("Extension.hpp"), rd("Extension.cpp")
-    need('#include "LumenState.hpp"' in hpp and "void SetAmbient(float p0);" in hpp and "LumenMembers.inc" not in hpp, "hpp members inlined")
+    need('#include "LumenState.hpp"' in hpp and "void SetAmbientBrightness(float p0);" in hpp and "LumenMembers.inc" not in hpp, "hpp members inlined")
     need("static const int Version = %d;" % GEN.EXT_VERSION in hpp, "extension version set from EXT_VERSION")
     need("OEFLAGS::MANUAL_DISPLAY_EXT" in hpp and "OEPREFS::BACK_SAVE" in hpp and "VALUE_CAN_BE_PROTECTED" not in hpp and "OEFLAGS::NONE" not in hpp, "oeflags")
     need("LumenCtor.inc" not in cpp and "LinkAction(0, ActionExample)" not in cpp and "LinkExpression(1, HelloWorld)" not in cpp, "ctor include inlined")
     # the SDK's DarkEdifPreBuildTool scans Extension.cpp for literal Link* calls: emulate that scan
     links = re.findall(r"Link(Action|Condition|Expression)\s*\(\s*(\d+)\s*,\s*(\w+)\s*\)", cpp)
     need(len(links) == len(GEN.ACTIONS) + len(GEN.CONDITIONS) + len(GEN.EXPRESSIONS), "pre-build tool would find %d Link calls" % len(links))
-    need(("Action", "0", "SetAmbient") in links and ("Expression", str(len(GEN.EXPRESSIONS) - 1), GEN.EXPRESSIONS[-1].fn) in links, "Link calls content")
-    need("void CreateLightOnObject(int p0, RunObject* p1," in rd("Extension.hpp") or "void CreateLightOnObject(int p0, RunObject* p1" in rd("Extension.hpp"), "object parameters declared")
+    need(("Action", "0", GEN.ACTIONS[0].fn) in links and ("Expression", str(len(GEN.EXPRESSIONS) - 1), GEN.EXPRESSIONS[-1].fn) in links, "Link calls content")
+    need("void CreateLightAtObject(int p0, RunObject* p1," in rd("Extension.hpp") or "void CreateLightAtObject(int p0, RunObject* p1" in rd("Extension.hpp"), "object parameters declared")
     need("LumenHandle()" in cpp and "if (x)" not in cpp and "ONE_SHOT" not in cpp, "handle body")
     if variant == "A":
         # every property name read in the assembled constructor must exist in the generated DarkExt.json

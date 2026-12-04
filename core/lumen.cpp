@@ -1203,7 +1203,7 @@ void Engine::updateCastersRects(const RectResolver& resolve) {
 	updateCasters([&](long obj, CasterInfo& ci) { return resolve(obj, ci.rect); });
 }
 
-// ---- light level at a point (Engine::lightLevel)
+// ---- light amount at a point (Engine::lightLevel)
 // A wall at (x, y) for light L (its Lumen layer, and backdrops when they block it) or, without L, of any layer; the ignored
 // caster's own cells left out (its share of a cell's count).
 bool Engine::levelSolidAt(float x, float y, const Light* L, const Caster* ignore) const {
@@ -1656,7 +1656,7 @@ bool Engine::render(const View& v) {
 	if (!dirty_) return false;
 	uniform_ = visible.empty();
 	if (gpuMode_) {
-		// the shader draws the colour; noted here too, for DebugInfo ("color on")
+		// the shader draws the colour; noted here too, for DebugInformation ("color on")
 		bool tint = false;
 		if (tintEnabled_) for (const Light* L : visible) if ((L->color & 0xFFFFFF) != 0xFFFFFF || L->hasProjection()) { tint = true; break; }
 		colorUsed_ = tint || ambientColor_ != 0;

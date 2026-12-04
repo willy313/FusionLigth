@@ -114,7 +114,7 @@ In the order of the action menu.
 ##### Lights > Update light > Light projection
 - **Add light projection**: Set projection <Light projection slot> of light <Light ID> to animation <Animation number>, direction <Direction> of <Active object whose animation the light projects>, <Frames per second> fps, loop <Loop>, start frame <Start frame>, quality <Image quality>
   - Integer: Light ID
-  - Object: Active object whose animation the light projects (its colours tint the light)
+  - Object: Active object whose animation the light projects (its colors tint the light)
   - Integer: Animation number (0 = Stopped, 1 = Walking, ...)
   - Integer: Direction (0 to 31)
   - Float: Frames per second
@@ -152,9 +152,9 @@ In the order of the action menu.
 - **Soft shadow (DX11)**: Set soft shadow of light <Light ID> to <Soft shadow: the light's size in pixels>
   - Integer: Light ID
   - Float: Soft shadow: the light's size in pixels (0 = hard, up to 255); softer further from the wall. Direct3D 11 only
-- **Haze (DX11)**: Set haze of light <Light ID> to <Haze>, streaks <Streaks in percent> percent
+- **Haze (DX11)**: Set haze of light <Light ID> to <Haze in percent>, streaks <Streaks in percent> percent
   - Integer: Light ID
-  - Float: Haze (0 to 100): a veil of the light's colour over what it lights, like light in dusty or foggy air; shadows stay clear. Direct3D 11 only
+  - Float: Haze in percent (0 = none): a veil of the light's color over what it lights, like light in dusty or foggy air; shadows stay clear. Direct3D 11 only
   - Float: Streaks in percent (0 = an even veil): rays of thicker and thinner haze round the light, slowly drifting
 - **Dust particles (DX11)**: Set dust of light <Light ID> to <Density: particles per 100 x 100 pixels> per 100x100 px, size <Smallest size in pixels> to <Largest size in pixels> px, speed <Slowest speed in pixels per second> to <Fastest speed in pixels per second> px/s, direction <Drift direction in degrees>, brightness <Brightness in percent of the light> percent
   - Integer: Light ID
@@ -275,31 +275,7 @@ In the order of the action menu.
   - Float: Memory for light images (masks and projections) in MB. The images used least recently are let go above it (images in use are kept)
 
 ### Light debug
-- **Debug: render options**: Debug: method <Method>, shade levels <Shade levels>, invert blend <Invert blend direction>, transparent <Transparent flag of the blit>, copy-alpha <Copy-alpha blit flag>, smooth <Anti-alias>
-  - Integer: Method (-1 = automatic, 0 = alpha lock, 1 = alpha surface, 2 = rectangles, 4 = direct, 5 = GPU)
-  - Integer: Shade levels (4 to 64; rectangles method)
-  - Integer: Invert blend direction (1/0, rectangles method)
-  - Integer: Transparent flag of the blit (-1 = method default, 0, 1)
-  - Integer: Copy-alpha blit flag (-1 = method default, 0, 1)
-  - Integer: Anti-alias (smooth) blit flag (-1 = method default, 0, 1)
-- **Debug: show blend test pattern**: Debug: show blend test pattern <On>
-  - Integer: On (1) or off (0)
-- **Debug: shadow mask bit layout**: Debug: shadow mask bit layout <Layout>, invert <Invert>
-  - Integer: Layout (0 = measure, 1 = low bit first, 2 = high bit of 16-bit word, 3 = high bit of byte)
-  - Integer: Invert (1/0, ignored when measuring)
-- **Debug: shadow shape source**: Debug: read shadow shapes from <Source>
-  - Integer: Source (0 = copy + collision mask, 1 = copy + alpha plane, 2 = image bank's own mask)
-- **Debug: backdrop test meaning**: Debug: Fusion's backdrop test answers TRUE for <Meaning>
-  - Integer: Meaning (0 = detect, 1 = obstacle, 2 = free space)
-- **Debug: GPU premultiplied alpha (DX11)**: Debug: GPU method writes premultiplied colour <Premultiplied>
-  - Integer: Premultiplied (1) or not (0)
-- **Debug: GPU ray casting (DX11)**: Debug: graphics card casts the shadow rays <1 = the graphics card casts them>
-  - Integer: 1 = the graphics card casts them (default), 0 = the processor does
-- **Debug: Standard mode drawing**: Debug: Standard display mode drawing <0 = Fusion blit with a full redraw every frame>
-  - Integer: 0 = Fusion blit with a full redraw every frame (default), 1 = experimental: Lumen blends into the frame (faster, shows glitches)
-- **Debug: scene color check (DX11)**: Debug: scene color check <On>
-  - Integer: On (1) or off (0): once a second DebugInfo shows what Fusion's screen holds when Lumen draws (size, colours at 5 points)
-- **Debug: crash now**: Debug: crash now (tests Create crash report)
+- *Troubleshooting*
 - **Create crash report**: Create crash report at <Report file path>
   - Text: Report file path (e.g. Appdir$ + "lumen-crash.txt"). Written only at a crash, with a .dmp of the same name
 - **Create log file**: Create log file at <File path of the log>
@@ -310,80 +286,80 @@ In the order of the action menu.
 - **On light created** (trigger): %o : On light created
 - **Light exists**: %o : Light <Light ID> exists
 - **Light is inside an obstacle**: %o : Light <Light ID> is inside an obstacle
-- **Active object is lit (all lights)**: %o : <Object> is lit at least <Light level at least, 0 to 100 percent> (where: <Where to check>)
-- **Active object is lit (single light)**: %o : <Object> is lit at least <Light level at least, 0 to 100 percent, from this light alone> by light <Light ID> (where: <Where to check>)
-- **Point is lit (all lights)**: %o : Point (<X position>, <Y position>) is lit at least <Light level at least, 0 to 100 percent>
-- **Point is lit (single light)**: %o : Point (<X position>, <Y position>) is lit at least <Light level at least, 0 to 100 percent, from this light alone> by light <Light ID>
+- **Active object is lit (all lights)**: %o : <Object> is lit at least <Light amount at least, 0 to 100 percent> (where: <Where to check>)
+- **Active object is lit (single light)**: %o : <Object> is lit at least <Light amount at least, 0 to 100 percent, from this light alone> by light <Light ID> (where: <Where to check>)
+- **Point is lit (all lights)**: %o : Point (<X position>, <Y position>) is lit at least <Light amount at least, 0 to 100 percent>
+- **Point is lit (single light)**: %o : Point (<X position>, <Y position>) is lit at least <Light amount at least, 0 to 100 percent, from this light alone> by light <Light ID>
 
 ## Expressions
 
-- **Number of lights**: `NumberOfLights()` returns Integer
-- **ID of the last created light**: `LastCreatedLightID()` returns Integer
-- **X position**: `LightX(Light ID)` returns Float
-- **Y position**: `LightY(Light ID)` returns Float
-- **Reach (radius of circles, reach of cones)**: `LightReach(Light ID)` returns Float
-- **Brightness**: `LightBrightness(Light ID)` returns Float
-- **Ambient brightness**: `AmbientLevel()` returns Float
-- **Debug information**: `DebugInfo$()` returns Text
-- **Last error message**: `LastError$()` returns Text
+- **Ambient brightness**: `AmbientBrightness()` returns Float
 - **Ambient color**: `AmbientColor()` returns Integer
-- **Color**: `LightColor(Light ID)` returns Integer
-- **Render method**: `RenderMethod$()` returns Text
+- **ID of the last created light**: `LastCreatedLightID()` returns Integer
+- **Number of lights**: `NumberOfLights()` returns Integer
 - **Number of lights on screen**: `NumberOfLightsOnScreen()` returns Integer
-- **Shape**: `LightShape$(Light ID)` returns Text
-- **Rotation**: `LightRotation(Light ID)` returns Float
-- **X radius**: `LightRadiusX(Light ID)` returns Float
-- **Y radius**: `LightRadiusY(Light ID)` returns Float
-- **Cone width**: `LightConeWidth(Light ID)` returns Float
-- **Edge fade**: `LightEdgeFade(Light ID)` returns Float
-- **Mask frame**: `LightMaskFrame(Light ID, Light mask slot)` returns Integer
-- **Projection frame**: `LightProjectionFrame(Light ID, Light projection slot)` returns Integer
-- **Center fade**: `LightCenterFade(Light ID)` returns Float
-- **Enabled**: `LightEnabled(Light ID)` returns Integer
-- **Depth into walls**: `LightDepthIntoWalls(Light ID)` returns Float
-- **Lumen layer**: `LightLumenLayer(Light ID)` returns Integer
-- **Total memory use (MB)**: `MemoryUse()` returns Float
-- **Soft shadow**: `LightSoftShadow(Light ID)` returns Float
-- **Haze**: `LightHaze(Light ID)` returns Float
 - **Global illumination**: `GlobalIllumination()` returns Float
 - **Global illumination reach**: `GlobalIlluminationReach()` returns Float
 - **Global illumination depth into walls**: `GlobalIlluminationDepth()` returns Float
-- **Area light**: `LightArea(Light ID)` returns Float
-- **Light spill**: `LightSpill(Light ID)` returns Float
-- **Light level at position (all lights)**: `LightLevelAt(X position, Y position)` returns Float
-- **Light level at position (single light)**: `LightLevelFromLight(Light ID, X position, Y position)` returns Float
-- **Light level at object (all lights)**: `LightLevelAtObject(Fixed value of the object, Where to check)` returns Float
-- **Light level at object (single light)**: `LightLevelAtObjectFromLight(Light ID, Fixed value of the object, Where to check)` returns Float
+- **Shape**: `LightShape$(Light ID)` returns Text
+- **X position**: `LightX(Light ID)` returns Float
+- **Y position**: `LightY(Light ID)` returns Float
+- **Reach (radius of circles, reach of cones)**: `LightReach(Light ID)` returns Float
+- **X radius**: `LightRadiusX(Light ID)` returns Float
+- **Y radius**: `LightRadiusY(Light ID)` returns Float
+- **Cone width**: `LightConeWidth(Light ID)` returns Float
+- **Rotation**: `LightRotation(Light ID)` returns Float
+- **Enabled**: `LightEnabled(Light ID)` returns Integer
+- **Brightness**: `LightBrightness(Light ID)` returns Float
+- **Color**: `LightColor(Light ID)` returns Integer
+- **Center fade**: `LightCenterFade(Light ID)` returns Float
+- **Edge fade**: `LightEdgeFade(Light ID)` returns Float
+- **Mask frame**: `LightMaskFrame(Light ID, Light mask slot)` returns Integer
 - **Mask position X (pixels from the light's center)**: `LightMaskX(Light ID, Light mask slot)` returns Float
 - **Mask position Y (pixels from the light's center)**: `LightMaskY(Light ID, Light mask slot)` returns Float
 - **Mask angle (degrees)**: `LightMaskAngle(Light ID, Light mask slot)` returns Float
 - **Mask scale X**: `LightMaskScaleX(Light ID, Light mask slot)` returns Float
 - **Mask scale Y**: `LightMaskScaleY(Light ID, Light mask slot)` returns Float
+- **Mask speed X (pixels per second)**: `LightMaskSpeedX(Light ID, Light mask slot)` returns Float
+- **Mask speed Y (pixels per second)**: `LightMaskSpeedY(Light ID, Light mask slot)` returns Float
+- **Mask turning speed (degrees per second)**: `LightMaskTurnSpeed(Light ID, Light mask slot)` returns Float
+- **Projection frame**: `LightProjectionFrame(Light ID, Light projection slot)` returns Integer
 - **Projection position X (pixels from the light's center)**: `LightProjectionX(Light ID, Light projection slot)` returns Float
 - **Projection position Y (pixels from the light's center)**: `LightProjectionY(Light ID, Light projection slot)` returns Float
 - **Projection angle (degrees)**: `LightProjectionAngle(Light ID, Light projection slot)` returns Float
 - **Projection scale X**: `LightProjectionScaleX(Light ID, Light projection slot)` returns Float
 - **Projection scale Y**: `LightProjectionScaleY(Light ID, Light projection slot)` returns Float
-- **Light height**: `LightHeight(Light ID)` returns Float
-- **Object height**: `ObjectHeight(Fixed value of the object)` returns Float
-- **Backdrop height**: `BackdropHeight()` returns Float
-- **Mask speed X (pixels per second)**: `LightMaskSpeedX(Light ID, Light mask slot)` returns Float
-- **Mask speed Y (pixels per second)**: `LightMaskSpeedY(Light ID, Light mask slot)` returns Float
-- **Mask turning speed (degrees per second)**: `LightMaskTurnSpeed(Light ID, Light mask slot)` returns Float
 - **Projection speed X (pixels per second)**: `LightProjectionSpeedX(Light ID, Light projection slot)` returns Float
 - **Projection speed Y (pixels per second)**: `LightProjectionSpeedY(Light ID, Light projection slot)` returns Float
 - **Projection turning speed (degrees per second)**: `LightProjectionTurnSpeed(Light ID, Light projection slot)` returns Float
-- **Object Lumen layer**: `ObjectLumenLayer(Fixed value of the object)` returns Integer
-- **Light mask and projection memory use (MB)**: `MemoryUseLightImages()` returns Float
-- **Lumen processing time per frame (ms)**: `ProcessingTime()` returns Float
+- **Soft shadow**: `LightSoftShadow(Light ID)` returns Float
+- **Haze**: `LightHaze(Light ID)` returns Float
 - **Haze streaks**: `LightHazeStreaks(Light ID)` returns Float
 - **Dust density**: `LightDustDensity(Light ID)` returns Float
+- **Area light**: `LightArea(Light ID)` returns Float
+- **Light spill**: `LightSpill(Light ID)` returns Float
+- **Depth into walls**: `LightDepthIntoWalls(Light ID)` returns Float
+- **Light height**: `LightHeight(Light ID)` returns Float
+- **Object height**: `ObjectHeight(Fixed value of the object)` returns Float
+- **Backdrop height**: `BackdropHeight()` returns Float
+- **Lumen layer**: `LightLumenLayer(Light ID)` returns Integer
+- **Object Lumen layer**: `ObjectLumenLayer(Fixed value of the object)` returns Integer
+- **Light amount at object (all lights)**: `LightAmountAtObject(Fixed value of the object, Where to check)` returns Float
+- **Light amount at object (single light)**: `LightAmountAtObjectFromLight(Light ID, Fixed value of the object, Where to check)` returns Float
+- **Light amount at position (all lights)**: `LightAmountAtPosition(X position, Y position)` returns Float
+- **Light amount at position (single light)**: `LightAmountAtPositionFromLight(Light ID, X position, Y position)` returns Float
+- **Render method**: `RenderMethod$()` returns Text
+- **Total memory use (MB)**: `TotalMemoryUse()` returns Float
+- **Light mask and projection memory use (MB)**: `LightImageMemoryUse()` returns Float
+- **Lumen processing time per frame (ms)**: `ProcessingTimePerFrame()` returns Float
+- **Last error message**: `LastErrorMessage$()` returns Text
+- **Debug information**: `DebugInformation$()` returns Text
 
 ## Editor properties
 
 - **Ambient light** (heading): Light everywhere in the frame, before any light is added
   - **Ambient brightness (%)** (slider 0 to 100): Base brightness of the scene without light sources (0 = pitch black, 100 = fully lit) (default: 10)
-  - **Ambient color** (colour): Tints the shadows and dark areas of the scene with a color (default: 0)
+  - **Ambient color** (color): Tints the shadows and dark areas of the scene with a color (default: 0)
 - **Shadows** (heading): What casts shadows
   - **Backdrops cast shadows** (checkbox): Enables shadows for backdrop obstacles and platforms (default: True)
   - **Use exact object shapes for shadows** (checkbox): Casts shadows from each object's visible shape. Off: its bounding box casts the shadow (slightly faster) (default: True)
@@ -395,4 +371,4 @@ In the order of the action menu.
   - **Light calculation frame skipping** (number 0 to 10): Speeds up lighting updates by skipping up to this many frames between recalculations. Only triggers when updates run slow; moving lights may trail slightly behind. (0 = never skip) (default: 3)
 - **Global light settings** (heading): Light effects on the whole scene
   - **Global illumination (DX11)** (checkbox): Light bounces off walls into the space around them (Direct3D 11 only). You can change the strength, reach and depth into walls in the event editor (default: False)
-  - **Light image memory limit (MB)** (number 1 to 1024): Memory for light images (masks and projections). Each animation frame is one image; by quality one takes about 6 KB (0), 22 KB (1), 87 KB (2), 350 KB (3) or 1.4 MB (4), so 32 MB holds about 370 frames at quality 2, 90 at quality 3 or 22 at quality 4. Above it the images used least recently are let go and read again when needed; images in use are always kept (default: 32)
+  - **Light image memory limit (MB)** (number 1 to 1024): Memory limit for light images (masks and projections). When full, least-recently-used frames are unloaded and reloaded when needed. For example, a 32 MB limit: about 370 frames (mask quality 2), 90 (quality 3) or 22 (quality 4). (default: 32)

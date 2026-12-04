@@ -6,7 +6,7 @@
 // (the routine behind "test position against backdrop"): it answers whether a frame rectangle touches an obstacle on a
 // layer (-1 = all layers) in the obstacle (0) or platform (1) plane. BackdropScanner turns those answers into grid cells.
 // Unless the frame has "Total collision mask" set, Fusion keeps the mask only around the window, so only tiles completely
-// inside the window are read; scrolling reveals and reads more. Backdrops that appear later need RescanBackdrops.
+// inside the window are read; scrolling reveals and reads more. Backdrops that appear later need RefreshBackdropShadows.
 #ifdef FUSION_INTERNAL_ACCESS
 // The Fusion layers whose backdrops cast shadows. "All layers" leaves out layers that do not scroll with the frame (a
 // scroll coefficient other than 1, as parallax backgrounds have): their backdrops are not where the frame's walls are,

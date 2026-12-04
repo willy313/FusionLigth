@@ -104,7 +104,7 @@ void Extension::LumenInit(float ambientPercent, int ambientColor,
 }
 
 // Once per frame: what the previous frame cost, and every second the rates and the warnings. A warning appears at the
-// front of DebugInfo and in LastError: Lumen doing more to the machine than it should (disk writes above all: Lumen
+// front of DebugInformation and in LastErrorMessage: Lumen doing more to the machine than it should (disk writes above all: Lumen
 // writes a few kilobytes per run, never per frame).
 static void hardwareFrame(LumenState& S) {
 	auto& H = S.hw;
@@ -244,27 +244,6 @@ REFLAG Extension::LumenHandle() {
 	return redraw ? REFLAG::DISPLAY : (REFLAG)0;
 }
 
-// Blend test: 4 rows x 9 columns of stretched 1x1 blits over the window, columns with Blend coefficient 0, 16 ... 128.
-// By the SDK header coefficient 0 is solid black and 128 is invisible. Each row uses another flag combination, so one
-// screenshot shows which combination really blends:
-//   row 1: transparent=false, flags None        (the rectangles method's default)
-//   row 2: transparent=true,  flags None
-//   row 3: transparent=true,  flags CopyAlpha   (the SDK's default flags)
-//   row 4: transparent=false, flags CopyAlpha
-static void drawBlendTest(Extension& e, LumenState& S, Surface& D) {
-	ensureDot(e, S);
-	Surface& dot = *S.gfx->dot;
-	const Rect one(0, 0, 1, 1);
-	for (int row = 0; row < 4; ++row) {
-		const bool transparent = (row == 1 || row == 2);
-		const BlitOptions flags = (row >= 2) ? BlitOptions::CopyAlpha : BlitOptions::None;
-		for (int col = 0; col <= 8; ++col) {
-			const int x = 20 + col * 70, y = 20 + row * 60;
-			dot.CopySection(one, D, Rect(x, y, x + 60, y + 50), transparent, flags, BlitOperation::Blend, (std::uint8_t)(col * 16));
-		}
-	}
-}
-
 // Fusion's frame surface. DarkEdif's CreateFromMainWindow wraps it once per run, in a static, and returns that wrapper from
 // then on; after "Restart the current frame" nothing was drawn (the scene showed fully lit), which fits a window surface
 // that Fusion rebuilt while the static still pointed at the old one. So the current surface is fetched on every draw
@@ -387,7 +366,7 @@ static bool drawSoft(Extension&, LumenState&, Surface&) { return false; }
 REFLAG Extension::LumenDisplay() {
 	if (!lx) return (REFLAG)0;
 	LumenState& S = *lx;
-	struct DrawTimer {   // how long Lumen's draw takes (DebugInfo "draw")
+	struct DrawTimer {   // how long Lumen's draw takes (DebugInformation "draw")
 		LumenState& S; std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
 		~DrawTimer() { S.drawMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); }
 	} drawTimer{ S };
@@ -465,7 +444,6 @@ REFLAG Extension::LumenDisplay() {
 	// Camera read at draw time (no one-tick lag); the lightmap itself was built in Handle().
 	const int d = S.engine.settings().divisor;
 	const int ox = S.engine.originPxX() - rhPtr->get_WindowX(), oy = S.engine.originPxY() - rhPtr->get_WindowY();
-	if (S.testPattern) { drawBlendTest(*this, S, D); return (REFLAG)0; }
 	BlitOptions flags = BlitOptions::None;
 	if (optCopyAlpha(S)) flags = flags | BlitOptions::CopyAlpha;
 	if (optSmooth(S)) flags = flags | BlitOptions::AntiAliasing;

@@ -1163,7 +1163,7 @@ static void test_area_light() {
 		GpuFrame f4b; e.gpuFrame(f4b);
 		const float closing = gpuRegionValue(f4b, 300, 200, c);
 		CHECK(closing > 0.15f && closing < 0.35f && gpuRegionValue(f4b, 180, 380, c) > 0.45f);
-		CHECK(e.areaFades().opened == 1 && e.areaFades().shut == 1 && e.areaFades().entered == 1);   // (DebugInfo: by cause)
+		CHECK(e.areaFades().opened == 1 && e.areaFades().shut == 1 && e.areaFades().entered == 1);   // (DebugInformation: by cause)
 		e.advanceTime(0.5); e.removeObstacle(0, { 200, 180, 216, 220 }); e.render(V); { GpuFrame fo; e.gpuFrame(fo); }
 		e.advanceTime(1); e.render(V); { GpuFrame fo; e.gpuFrame(fo); }   // (open again)
 		{   // the light's own object (its shadow caster) walking through a doorway it fills: no wall for its own fill, so
@@ -1493,7 +1493,7 @@ static void test_area_light() {
 		while (e.lightsWaiting() > 0 || frames == 0) { e.render(V); if (++frames > 100) break; }
 		CHECK(frames >= Engine::kMaxWallWait && frames <= Engine::kMaxWallWait + 2 && e.darknessAtWorld(60, 60) < 255);
 	}
-	{   // light level at a point (Engine::lightLevel): the brightness the overlay shows there (0..1)
+	{   // light amount at a point (Engine::lightLevel): the brightness the overlay shows there (0..1)
 		Engine e(400, 400, S(2));
 		e.setAmbient(0.1f);
 		e.addObstacle(0, { 200, 0, 216, 400 });                   // a wall: the light's side | behind it
@@ -1527,7 +1527,7 @@ static void test_area_light() {
 	// 16-bit floats read back from the card
 	CHECK(gpuHalfToFloat(0x3C00) == 1.0f && gpuHalfToFloat(0x0000) == 0.0f && gpuHalfToFloat(0xC000) == -2.0f && gpuHalfToFloat(0x3555) > 0.333f && gpuHalfToFloat(0x3555) < 0.3334f);
 	CHECK(gpuHalfToFloat(0x0001) > 5.9e-8f && gpuHalfToFloat(0x0001) < 6.0e-8f && gpuHalfToFloat(0x7BFF) == 65504.0f);
-	{   // light level with the area fill, light spill and bounced light (read back from the card) as the screen shows it
+	{   // light amount with the area fill, light spill and bounced light (read back from the card) as the screen shows it
 		Engine e(400, 400, S(2));
 		e.addObstacle(0, { 200, 0, 216, 400 }); e.addObstacle(0, { 100, 100, 140, 140 });
 		Light L = mk(1, 60, 200, 60); L.edge = 0; e.setLight(L);
@@ -2025,7 +2025,7 @@ static void test_light_images() {
 			for (int i = 0; i < f.width; ++i)
 				worstA = std::max(worstA, std::abs((int)(cpu.pixels()[(size_t)j * f.width + i] >> 24) - (int)(gpuReferencePixel(f, i, j) >> 24)));
 		CHECK(worstA <= 4);
-		// light levels count them too
+		// light amounts count them too
 		const float shown = 1 - (gpuReferencePixel(f, (int)((200 - f.originX) / f.pixel), (int)((150 - f.originY) / f.pixel)) >> 24) / 255.0f;
 		CHECK(std::fabs(gpu.lightLevel(200, 150) - shown) < 0.04f);
 	}

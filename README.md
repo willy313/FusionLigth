@@ -66,7 +66,7 @@ Not verified:
 2. Whether `DarkExt.json` accepts the parameter type spelled `"Object"` (the SDK's pre-build tool will say).
 3. Backdrop shadows use the run header's `rh4ColMaskTestRect` (Fusion's background collision mask test). The first
    Fusion run showed it answers TRUE for FREE space; Lumen detects the meaning from the monotonic answers (a window
-   versus points inside it) and can be forced with `Debug: backdrop test meaning`. Layer -1 = all and plane
+   versus points inside it) (the tests can force it with DebugBackdropMeaning, no longer an action). Layer -1 = all and plane
    0 = obstacle / 1 = platform are from the Fusion SDK documentation. Without "Total collision mask" only what has been
    in the window is read.
 4. Shadow shapes lock the bank image with `LockImageSurface`, copy it into a memory surface (alpha copied with
@@ -96,7 +96,7 @@ once. The older %TEMP% files (method memory for crash fallback, breadcrumb log) 
 
 1. **Done:** overlay, ambient, lights, obstacle rectangles, object-attached lights, object shadow casters.
 2. **Now:** shapes from the image bank, backdrop shadows, GPU drawing in Direct3D 11 and performance work.
-3. Tune from real numbers (`DebugInfo$(`). Coloured and spot lights if wanted.
+3. Tune from real numbers (`DebugInformation$(`). Colored and spot lights if wanted.
 
 Editor properties (three always-visible headings: Ambient light, Shadows, Performance; see
 `docs/API.md`; headings are Fusion "Group" rows, the blue section titles; "Folder" makes collapsible sections) were redone in one release; objects placed with an older build may need inserting again. DarkEdif hashes property titles and types, so
