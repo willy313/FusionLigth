@@ -17,7 +17,7 @@ cbuffer Frame : register(b0)
 	float gBackdropHeight; // heights: backdrop walls' height in pixels (0 = full height)
 	uint gHeights;         // 1 = heights in use: gShortTex and gShortHits hold the short casters and their shadows
 	float gFxOn;           // 1 = gFx holds the lights' haze streaks and dust (some light has them)
-	float gFramePad;
+	float gShortMax;       // heights: the tallest short caster or short backdrop (ShortTopVis)
 };
 
 struct LightData
@@ -332,6 +332,63 @@ float RegionCover(float2 w)
 	return tw > 0.0001 ? saturate(o / tw) : 0;
 }
 
+// What cell (x, y) holds for a light of solid mask `bits` (gpuCellFor in core/lumen_gpu.hpp; RayCell: 0 open, 1 object,
+// 2 wall, 3 short object, 4 short wall); h: a short one's height.
+static const int RAY_OPEN = 0, RAY_OBJECT = 1, RAY_WALL = 2, RAY_SHORT_OBJECT = 3, RAY_SHORT_WALL = 4;
+int RayCell(int x, int y, uint bits, out float h)
+{
+	h = 0;
+	const int2 m = int2(x, y) - gMask.xy;
+	if (m.x < 0 || m.y < 0 || m.x >= gMask.z || m.y >= gMask.w) return RAY_OPEN;
+	const uint w = gMaskTex.Load(int3(m, 0)) & bits;
+	const bool obj = (w & 0x7FFF) != 0;
+	if ((w & 0x8000) != 0)
+	{
+		if (gBackdropHeight <= 0) return RAY_WALL;
+		if (!obj) { h = gBackdropHeight; return RAY_SHORT_WALL; }
+	}
+	if (obj) return RAY_OBJECT;
+	if (gHeights != 0)
+	{
+		const uint s = gShortTex.Load(int3(m, 0));
+		if ((s & bits & 0x7FFF) != 0) { h = (float)(s >> 16); return RAY_SHORT_OBJECT; }
+	}
+	return RAY_OPEN;
+}
+
+// A point on top of a short object, hp high: what the short shadows leave there (shortTopVis in core/lumen_gpu.hpp: only
+// a taller short caster close by towards the light shades it, so the cells that far are walked)
+float ShortTopVis(LightData L, float2 w, float hp, float lightHeight)
+{
+	if (!(gShortMax > hp) || !(lightHeight > hp)) return 1;
+	const float2 dv = L.a.xy - w;
+	const float d = length(dv);
+	if (!(d > 0)) return 1;
+	const float2 u = dv / d;
+	const float reach = min(d, d * (gShortMax - hp) / (lightHeight - hp));
+	const float step = gCell * 0.5;
+	const uint bits = L.c.y & 0xFFFF;
+	const int lcx = (int)floor(L.a.x / gCell), lcy = (int)floor(L.a.y / gCell);
+	const uint ownPacked = asuint(L.b.w);
+	const int4 own = ownPacked == 0 ? int4(0, 0, 0, 0)
+		: int4(lcx, lcy, lcx, lcy) + int4(ownPacked & 0xFF, (ownPacked >> 8) & 0xFF, (ownPacked >> 16) & 0xFF, ownPacked >> 24) - 128;
+	float vis = 1;
+	[loop] for (int i = 0; i < 64; ++i)
+	{
+		const float s = (i + 0.5) * step;
+		if (s >= reach) break;
+		const float2 q = w + u * s;
+		const int cx = (int)floor(q.x / gCell), cy = (int)floor(q.y / gCell);
+		if (cx >= own.x && cx < own.z && cy >= own.y && cy < own.w) continue;
+		float h;
+		const int k = RayCell(cx, cy, bits, h);
+		if ((k != RAY_SHORT_OBJECT && k != RAY_SHORT_WALL) || !(h > hp) || !(lightHeight > h)) continue;
+		const float lim = d * (h - hp) / (lightHeight - hp);
+		vis = min(vis, 1 - saturate((lim - s) / gSoft));
+	}
+	return vis;
+}
+
 // gpuLightValue in core/lumen_gpu.hpp: one light's brightness at frame pixel w (shape, shadow, soft shadow, light images)
 // and its colour (projection included). row: the light's index (gLights, and its row of rays in gHits).
 float LightValue(uint row, float2 w, out float3 rgb)
@@ -388,7 +445,13 @@ float LightValue(uint row, float2 w, out float3 rgb)
 				vis = v0 + (v1 - v0) * fr;
 			}
 		}
-		if (gHeights != 0 && LightHeight(L) > 0) vis *= ShortVis(row, rays, fpos, dist);
+		if (gHeights != 0 && LightHeight(L) > 0)
+		{   // on top of a short object: ShortTopVis; else the rays' short shadows
+			float ph;
+			const int kind = RayCell((int)floor(w.x / gCell), (int)floor(w.y / gCell), L.c.y & 0xFFFF, ph);
+			if ((kind == RAY_SHORT_OBJECT || kind == RAY_SHORT_WALL) && LightHeight(L) > ph) vis *= ShortTopVis(L, w, ph, LightHeight(L));
+			else vis *= ShortVis(row, rays, fpos, dist);
+		}
 	}
 	float3 prgb;
 	const float img = LightImages(L, dv, prgb);
@@ -847,32 +910,6 @@ RayVSOut RayVS(uint id : SV_VertexID, uint inst : SV_InstanceID)
 	return o;
 }
 
-// What cell (x, y) holds for a light of solid mask `bits` (gpuCellFor in core/lumen_gpu.hpp; RayCell: 0 open, 1 object,
-// 2 wall, 3 short object, 4 short wall); h: a short one's height.
-static const int RAY_OPEN = 0, RAY_OBJECT = 1, RAY_WALL = 2, RAY_SHORT_OBJECT = 3, RAY_SHORT_WALL = 4;
-int RayCell(int x, int y, uint bits, out float h)
-{
-	h = 0;
-	const int2 m = int2(x, y) - gMask.xy;
-	if (m.x < 0 || m.y < 0 || m.x >= gMask.z || m.y >= gMask.w) return RAY_OPEN;
-	const uint w = gMaskTex.Load(int3(m, 0)) & bits;
-	const bool obj = (w & 0x7FFF) != 0;
-	if ((w & 0x8000) != 0)
-	{
-		if (gBackdropHeight <= 0) return RAY_WALL;
-		if (!obj) { h = gBackdropHeight; return RAY_SHORT_WALL; }
-	}
-	if (obj) return RAY_OBJECT;
-	if (gHeights != 0)
-	{
-		const uint s = gShortTex.Load(int3(m, 0));
-		if ((s & bits & 0x7FFF) != 0) { h = (float)(s >> 16); return RAY_SHORT_OBJECT; }
-	}
-	return RAY_OPEN;
-}
-
-// walkRay's enter: short cells from t go on the last shadow (inside it), start a new one (past it), or are left out
-// (past the second). sh: exit, end of the first and the second; n: shadows kept; cur: the one these cells make.
 // walkRay's enter: short cells from t (sh, s2: the shadows kept, n of them)
 int ShortEnter(float4 sh, float2 s2, int n, float t)
 {

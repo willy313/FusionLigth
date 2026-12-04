@@ -535,7 +535,7 @@ void Engine::gpuFrame(GpuFrame& f) {
 	// heights: the short casters' map goes with the wall mask (same cells, same updates); turning it on or off sends both
 	const bool heights = heightsUsed();
 	if (heights != gpuHeights_) { gpuHeights_ = heights; gpuMaskStale_ = true; }
-	f.heights = heights; f.backdropHeight = backdropHeight_;
+	f.heights = heights; f.backdropHeight = backdropHeight_; f.shortMax = heights ? shortMax() : 0;
 	if (!anyRays) {
 		if (!gpuDirty_.empty()) { gpuMaskStale_ = true; gpuDirty_.clear(); }   // nobody reads it now: rebuilt when needed
 	} else if (gpuMaskStale_ || !inside) {
@@ -1039,6 +1039,13 @@ void Engine::setBackdropHeight(float px) {
 	for (auto& kv : caches_) kv.second.valid = false;
 	dirty_ = true;
 }
+float Engine::shortMax() const {   // the tallest short caster or short backdrop (0: none)
+	float m = backdropHeight_ > 0 ? (float)backdropHeight_ : 0.0f;
+	if (grid_.hasLayerFrom(kShortLayerBase))
+		for (int id : grid_.layerIds()) if (isShortLayer(id)) m = std::max(m, (float)shortLayerHeight(id));
+	return m;
+}
+
 bool Engine::heightsUsed() const {
 	if (backdropHeight_ > 0) return true;
 	return grid_.hasLayerFrom(kShortLayerBase);
@@ -1291,8 +1298,15 @@ float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) con
 			}
 		} else vis = std::min(1.0f, std::max(0.0f, (ray(ang) + tol - dist) / soft));
 		if (vis > 0 && L.height > 0) {                // a short shadow (heights)
-			const RayHit r = levelRay(L, dx / std::max(dist, 1e-6f), dy / std::max(dist, 1e-6f), maxDist, ignore);
-			for (int q = 0; q < kShortShadows; ++q) vis *= shortShadowVis(r.shortExit[q], r.shortEnd[q], dist, soft);
+			float ph = 0;                             // on top of a short object (the one measured): shortTopVis
+			const RayGrids g = rayGrids(L);
+			const int kind = g.cell((int)std::floor(x / C), (int)std::floor(y / C), ph);
+			if ((kind == kRayShortObject || kind == kRayShortWall) && L.height > ph)
+				vis *= shortTopVis([&](int cx, int cy, float& h) { return g.cell(cx, cy, h); }, C, x, y, L.x, L.y, L.height, ph, shortMax(), soft, ownObjectCells(L));
+			else {
+				const RayHit r = levelRay(L, dx / std::max(dist, 1e-6f), dy / std::max(dist, 1e-6f), maxDist, ignore);
+				for (int q = 0; q < kShortShadows; ++q) vis *= shortShadowVis(r.shortExit[q], r.shortEnd[q], dist, soft);
+			}
 		}
 		if (vis <= 0) continue;
 		float prgb[3];
@@ -1499,6 +1513,7 @@ void Engine::computeLight(const Light& L, Cache& c, const IRect& region, bool pi
 		return (la && la[k]) || (lb && lb[k]);
 	};
 	const float scale = N / (2 * kPi);
+	const float tallest = shorts ? shortMax() : 0;
 	const ImageLayerState* lay = c.layers;
 	bool images = false;
 	for (int k = 0; k < kLightImageSlots; ++k) if (lay[k].img) images = true;
@@ -1537,7 +1552,13 @@ void Engine::computeLight(const Light& L, Cache& c, const IRect& region, bool pi
 					const float v1 = std::min(1.0f, std::max(0.0f, (h1 + tol - dist) / soft));
 					vis = v0 + (v1 - v0) * fr;
 				}
-				if (shorts && vis > 0) vis *= gpuShortVis(shortHit.data(), N, f, dist, soft, C);
+				if (shorts && vis > 0) {
+					float ph = 0;                                       // on top of a short object: shortTopVis
+					const int kind = grids.cell((int)std::floor((L.x + wx) / C), (int)std::floor((L.y + wy) / C), ph);
+					if ((kind == kRayShortObject || kind == kRayShortWall) && L.height > ph)
+						vis *= shortTopVis([&](int cx, int cy, float& h) { return grids.cell(cx, cy, h); }, C, L.x + wx, L.y + wy, L.x, L.y, L.height, ph, tallest, soft, own);
+					else vis *= gpuShortVis(shortHit.data(), N, f, dist, soft, C);
+				}
 			}
 			float prgb[3];
 			const float img = images ? lightImageFactor(sp, lay, wx, wy, prgb) : 1.0f;

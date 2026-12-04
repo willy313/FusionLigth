@@ -213,6 +213,45 @@ static void test_short_shadow_gaps() {
 	}
 }
 
+static void test_short_shadow_on_top() {
+	// A point on top of a short object: its other parts (as high) cast no shadow on it (a staff's shadow lay across a
+	// wizard's body as a streak); a taller short object close by towards the light does.
+	for (int gpu = 0; gpu < 2; ++gpu) {
+		for (int scene = 0; scene < 2; ++scene) {
+			Engine::Settings s = S(2); s.cell = 2;
+			Engine e(400, 400, s);
+			auto m = std::make_shared<PixelMask>(); m->w = 40; m->h = 20; m->opaque.assign(40 * 20, 0);
+			for (int y = 0; y < 20; ++y) for (int x = 0; x < 40; ++x) if (x < 4 || x >= 10) m->opaque[y * 40 + x] = 1;   // a staff, a gap, a body
+			if (scene == 0) { e.addCaster(5, 0); e.setObjectHeight(5, 1); }
+			else { e.addCaster(6, 0); e.setObjectHeight(6, 2); e.addCaster(7, 0); e.setObjectHeight(7, 1); }
+			e.updateCasters([&](long o, CasterInfo& ci) {
+				if (o == 5) { ci.rect = IRect{ 120, 190, 160, 210 }; ci.mask = m; }
+				else if (o == 6) { ci.rect = IRect{ 200, 190, 208, 210 }; ci.mask = nullptr; }   // a crate 2 high
+				else { ci.rect = IRect{ 210, 190, 236, 210 }; ci.mask = nullptr; }            // a box 1 high beyond it
+				ci.shapeKey = (std::uint64_t)o; return true; });
+			Light l = mk(1, 100, 200, 300); l.height = scene == 0 ? 5.0f : 10.0f; l.edge = 0; l.falloff = 0.1f; e.setLight(l);
+			e.setGpuMode(true); e.setGpuRays(gpu != 0); e.render(View{ 0, 0, 400, 400 });
+			GpuFrame f; e.gpuFrame(f);
+			std::vector<float> hits, sh;
+			if (gpu) {
+				GpuLight& L = f.lights[0]; hits.resize(L.rays); sh.resize((size_t)L.rays * kShortFloats);
+				for (int k = 0; k < L.rays; ++k) hits[k] = gpuReferenceRay(f, L, k, &sh[(size_t)k * kShortFloats]);
+				L.hits = hits.data(); L.shortHits = sh.data();
+			}
+			auto cov = [&](float wx) { return (int)(gpuReferencePixel(f, (int)((wx - f.originX) / f.pixel), (int)((200 - f.originY) / f.pixel)) >> 24); };
+			const int open = cov(110);
+			if (scene == 0) {
+				CHECK(cov(127) > open + 20);                       // the floor in the gap: the staff's shadow (24 to 30 from the light)
+				CHECK(std::abs(cov(140) - open) < 15);             // the body's top: lit (the staff's shadow lay over it)
+			} else {
+				// the crate leaves at 108: on the box (1 high) its shadow reaches 108 * (10 - 1) / (10 - 2) = 121.5 from the light
+				CHECK(cov(215) > open + 20);
+				CHECK(std::abs(cov(229) - open) < 15);
+			}
+		}
+	}
+}
+
 static void test_heights() {
 	const IRect crate{ 200, 180, 240, 220 };              // ends 140 px from the light; 50 high under a light 100 high:
 	auto build = [&](Engine& e, float lightH, float crateH) {   // its shadow ends 140 * 100 / (100 - 50) = 280 px away (x 380)
@@ -2334,7 +2373,7 @@ static void test_mask_decoders() {
 int main() {
 	test_grid_counting(); test_grid_count_saturates(); test_open_light(); test_ambient(); test_shadow(); test_layers();
 	test_light_inside_caster();
-	test_light_against_wall(); test_heights(); test_two_short_shadows(); test_short_shadow_gaps(); test_covered_light(); test_culling_and_cache(); test_selective_invalidation();
+	test_light_against_wall(); test_heights(); test_two_short_shadows(); test_short_shadow_gaps(); test_short_shadow_on_top(); test_covered_light(); test_culling_and_cache(); test_selective_invalidation();
 	test_upsert_and_limits(); test_brightness_sum_clamps(); test_attachment(); test_dynamic_caster();
 	test_clear_obstacles_and_resize(); test_divisors(); test_set_divisor(); test_huge_radius(); test_shaped_casters(); test_resize_changes_cell();
 	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_backdrop_recheck(); test_align(); test_mask_decoders(); test_direct_writers(); test_gpu_matches_cpu(); test_uniform_scroll(); test_soft_compositor(); test_gpu_tiles_edges(); test_gpu_rays(); test_light_shapes(); test_light_images(); test_light_effects(); test_dust_and_streaks(); test_global_illumination(); test_area_light();

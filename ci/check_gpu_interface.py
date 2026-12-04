@@ -40,7 +40,7 @@ need("gpuAreaNoShadow(L) * 255.0f" in d3d and "(L.c.z >> 24) & 0xFF" in hlsl, "a
 need("PSGetConstantBuffers(0, 6, psCB)" in d3d and "PSSetConstantBuffers(0, 6, psCB)" in d3d, "the 6 constant buffers used are saved and restored")
 need("cbuffer LightFx : register(b5)" in hlsl and "float4 gFx[%d];" % (int(re.search(r"constexpr int kGpuMaxLights = (\d+);", hpp).group(1)) * 4) in hlsl and
      "float fx[16] = {};" in hpp and "sizeof(float) * 16 * kGpuMaxLights" in d3d and "f.lights[i].fx, sizeof(float) * 16" in d3d and
-     "fxOn_ ? cbFx_ : nullptr" in d3d and "float gFxOn;" in hlsl and "float fxOn, pad1;" in d3d,
+     "fxOn_ ? cbFx_ : nullptr" in d3d and "float gFxOn;" in hlsl and "float fxOn, shortMax;" in d3d and "float gShortMax;" in hlsl,
      "haze streaks and dust: 16 floats per light at b5, flag in the frame constants, on both sides")
 for fn in ("73856093u", "0x7feb352du", "0x846ca68bu", "0x2c1b3c6du", "0x297a2d39u", "0.15 + 0.7 * r0", "0.75 * pixel" , "(2 * p - 1) * 1.5"):
     need(fn in re.sub(r"(\d)f\b", r"\1", hpp) and fn.replace("pixel", "gPixel") in hlsl, "haze streaks and dust: the shader and gpuDust / gpuStreaks agree (%s)" % fn)

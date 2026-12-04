@@ -320,6 +320,7 @@ struct GpuFrame {
 	// light has a height and something is short (else the map is not used, nor made).
 	bool heights = false;
 	float backdropHeight = 0;            // backdrop walls' height in pixels (0 = full height)
+	float shortMax = 0;                  // the tallest short caster or short backdrop (shortTopVis)
 	std::function<void(int x, int y, int w, int h, std::uint32_t* out)> fillShort;
 	std::uint32_t shortAt(int x, int y) const {
 		if (!heights || !fillShort || x < 0 || y < 0 || x >= maskW || y >= maskH) return 0;
@@ -539,6 +540,36 @@ inline float shortShadowVis(float exit, float end, float dist, float soft, float
 	return 1 - in;
 }
 
+// A point on top of a short object, hp high (a short shadow on the rays covers the floor only): what the short shadows
+// leave of the light there. Only a taller short caster can shade it, close by towards the light: one hc high, s pixels
+// from it along the line to the light (at distance d), shades it while s < d * (hc - hp) / (lightHeight - hp). So it
+// is walked that far (at most shortMax high: none when nothing is taller, as with every object one height) instead of
+// using the rays' shadows: on a ray one part of a sprite passed inside another's shadow made one shadow over both, and
+// it lay across the sprite as a streak. cell: walkRay's cell kinds; own: the light's own object (no shadow on itself).
+template <class CellFn>
+inline float shortTopVis(const CellFn& cell, float C, float px, float py, float lx, float ly, float lightHeight, float hp, float shortMax,
+                         float soft, const OwnCells& own) {
+	if (!(shortMax > hp) || !(lightHeight > hp)) return 1;
+	const float dx = lx - px, dy = ly - py, d = std::sqrt(dx * dx + dy * dy);
+	if (!(d > 0)) return 1;
+	const float ux = dx / d, uy = dy / d;
+	const float reach = (std::min)(d, d * (shortMax - hp) / (lightHeight - hp));
+	const float step = C * 0.5f;
+	float vis = 1;
+	for (int i = 0; i < 64; ++i) {
+		const float s = (i + 0.5f) * step;
+		if (s >= reach) break;
+		const int cx = (int)std::floor((px + ux * s) / C), cy = (int)std::floor((py + uy * s) / C);
+		if (own.in(cx, cy)) continue;
+		float h = 0;
+		const int k = cell(cx, cy, h);
+		if ((k != kRayShortObject && k != kRayShortWall) || !(h > hp) || !(lightHeight > h)) continue;
+		const float lim = d * (h - hp) / (lightHeight - hp);
+		vis = (std::min)(vis, 1 - (std::min)(1.0f, (std::max)(0.0f, (lim - s) / soft)));
+	}
+	return vis;
+}
+
 // The ray pass, in C++ (shaders/lumen_gpu.hlsl RayPS mirrors it): distance from light L to the first blocking cell along
 // ray k of L.rays, walking the mask cell by cell (walkRay); with heights, the short shadows too (kShortFloats, or null).
 inline float gpuReferenceRay(const GpuFrame& f, const GpuLight& L, int k, float* shortOut = nullptr) {
@@ -641,7 +672,13 @@ inline float gpuLightValue(const GpuFrame& f, const GpuLight& L, float wx, float
 				vis = v0 + (v1 - v0) * fr;
 			}
 		}
-		if (L.shortHits) vis *= gpuShortVis(L.shortHits, L.rays, fpos, dist, f.soft, f.cell);
+		if (L.shortHits) {
+			float ph = 0;                               // on top of a short object: shortTopVis; else the rays' short shadows
+			const int kind = gpuCellFor(f, L, (int)std::floor(wx / f.cell), (int)std::floor(wy / f.cell), ph);
+			if ((kind == kRayShortObject || kind == kRayShortWall) && L.height > ph)
+				vis *= shortTopVis([&](int cx, int cy, float& h) { return gpuCellFor(f, L, cx, cy, h); }, f.cell, wx, wy, L.x, L.y, L.height, ph, f.shortMax, f.soft, L.own);
+			else vis *= gpuShortVis(L.shortHits, L.rays, fpos, dist, f.soft, f.cell);
+		}
 	}
 	float prgb[3];
 	const float img = lightImageFactor(L.sp, L.layers, dx, dy, prgb);

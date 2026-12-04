@@ -464,6 +464,7 @@ private:
 	                                                  // a height that changes every frame must not keep a grid per height)
 	int gridLayerFor(const Caster& c, long obj) const;
 	bool heightsUsed() const;                         // short casters or short backdrops anywhere
+	float shortMax() const;                           // the tallest of them (0: none)
 	bool gpuHeights_ = false;                         // the last gpuFrame had heights (a change sends the maps again)
 	bool dirty_ = true;
 	// Area lights in mode 1 (the whole enclosed space): per light, the cells its fill covers now and, while fading, before.
