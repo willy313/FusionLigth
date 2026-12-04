@@ -101,8 +101,8 @@ In the order of the action menu.
 - **Set mask scale**: Set scale of mask <Light mask slot> of light <Light ID> to X <X scale>, Y <Y scale>, tile <Tile>
   - Integer: Light ID
   - Integer: Light mask slot (0 or 1: each light holds up to 2 masks, for several masks on the same light)
-  - Float: X scale (1 = the image fills the light, 2 = twice as big, 0.5 = half)
-  - Float: Y scale (1 = the image fills the light)
+  - Float: X scale (1 = the image fills the light, 2 = twice as big, 0.5 = half; smallest 0.01)
+  - Float: Y scale (1 = the image fills the light; smallest 0.01)
   - Integer: Tile (0 = one image, transparent around it; 1 = the image repeats, so a scale of 0.5 gives 2 x 2 tiles)
 - **Set mask motion**: Set motion of mask <Light mask slot> of light <Light ID> to X <X speed in pixels per second>, Y <Y speed in pixels per second> pixels per second, turning <Turning speed in degrees per second> degrees per second
   - Integer: Light ID
@@ -137,8 +137,8 @@ In the order of the action menu.
 - **Set projection scale**: Set scale of projection <Light projection slot> of light <Light ID> to X <X scale>, Y <Y scale>, tile <Tile>
   - Integer: Light ID
   - Integer: Light projection slot (0 or 1: each light holds up to 2 projections, for several projections on the same light)
-  - Float: X scale (1 = the image fills the light, 2 = twice as big, 0.5 = half)
-  - Float: Y scale (1 = the image fills the light)
+  - Float: X scale (1 = the image fills the light, 2 = twice as big, 0.5 = half; smallest 0.01)
+  - Float: Y scale (1 = the image fills the light; smallest 0.01)
   - Integer: Tile (0 = one image, transparent around it; 1 = the image repeats, so a scale of 0.5 gives 2 x 2 tiles)
 - **Set projection motion**: Set motion of projection <Light projection slot> of light <Light ID> to X <X speed in pixels per second>, Y <Y speed in pixels per second> pixels per second, turning <Turning speed in degrees per second> degrees per second
   - Integer: Light ID

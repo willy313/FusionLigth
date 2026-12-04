@@ -292,7 +292,9 @@ bool Engine::setImageMotion(int id, int kind, int slot, float speedX, float spee
 }
 bool Engine::setImageScale(int id, int kind, int slot, float scaleX, float scaleY, bool tile) {
 	const double t = time_;
-	auto ok = [](float v) { return std::fabs(v) < 0.01f ? (v < 0 ? -0.01f : 0.01f) : v; };   // (never 0: the image would be infinitely small)
+	// at least 0.01, as Fusion's own scale: never 0 (the image would be infinitely small), and below 0 it stays at the
+	// smallest instead of turning into a mirrored image that grows again (subtracting each frame then seemed to zoom in)
+	auto ok = [](float v) { return v < 0.01f ? 0.01f : v; };
 	return editLayer(*this, id, kind, slot, [&](LightLayer& l) { l.settle(t); l.scaleX = ok(scaleX); l.scaleY = ok(scaleY); l.tile = tile; });
 }
 void Engine::imageLayers(const Light& L, float pixel, ImageLayerState out[kLightImageSlots]) const {
