@@ -233,7 +233,7 @@ ACTION_MENU = [
  ]),
  ("Ambient light", ["SetAmbientBrightness", "SetAmbientColor"]),
  ("Performance", ["SetLightmapPixelSize", "SetShadowRaysPerLight", "SetShadowPrecision", "SetColoredLights", "SetFrameSkipping", "SetMaxLightmapUpdates", "SetLightImageMemoryLimit"]),
- ("Light debug", ["(Troubleshooting)", "CreateCrashReport", "CreateLogFile"]),
+ ("Light debug", ["CreateCrashReport", "CreateLogFile"]),
  "---",
 ]
 
@@ -269,8 +269,6 @@ CONDITION_MENU = [
 ]
 
 EXPRESSIONS = [
- Exp("AmbientBrightness", "Ambient brightness", "AmbientBrightness(", F, [], "Ambient light"),
- Exp("AmbientColor", "Ambient color", "AmbientColor(", I, [], "Ambient light"),
  Exp("LastCreatedLightID", "ID of the last created light", "LastCreatedLightID(", I, [], "Lights"),
  Exp("NumberOfLights", "Number of lights", "NumberOfLights(", I, [], "Lights"),
  Exp("NumberOfLightsOnScreen", "Number of lights on screen", "NumberOfLightsOnScreen(", I, [], "Lights"),
@@ -329,6 +327,8 @@ EXPRESSIONS = [
      [(F, "X position"), (F, "Y position")], "Measure light amount"),
  Exp("LightAmountAtPositionFromLight", "Light amount at position (single light)", "LightAmountAtPositionFromLight(", F,
      [(I, "Light ID"), (F, "X position"), (F, "Y position")], "Measure light amount"),
+ Exp("AmbientBrightness", "Ambient brightness", "AmbientBrightness(", F, [], "Ambient light"),
+ Exp("AmbientColor", "Ambient color", "AmbientColor(", I, [], "Ambient light"),
  Exp("RenderMethod", "Render method", "RenderMethod$(", T, [], "Performance"),
  Exp("TotalMemoryUse", "Total memory use (MB)", "TotalMemoryUse(", F, [], "Performance"),
  Exp("LightImageMemoryUse", "Light mask and projection memory use (MB)", "LightImageMemoryUse(", F, [], "Performance"),
@@ -340,7 +340,6 @@ EXPRESSIONS = [
 # The expression menu, laid out like the action menu ("---" separators, "(Heading)" greyed lines, (name, [...]) submenus).
 EXPRESSION_MENU = [
  "---",                                     # (separators keep Lumen's expressions apart from Fusion's own entries)
- ("Ambient light", ["AmbientBrightness", "AmbientColor"]),
  ("Lights", [
    "LastCreatedLightID", "NumberOfLights", "NumberOfLightsOnScreen",
    ("Global light effects", ["GlobalIllumination", "GlobalIlluminationReach", "GlobalIlluminationDepth"]),
@@ -361,6 +360,7 @@ EXPRESSION_MENU = [
  ]),
  ("Height and layers", ["(Height / Z-axis)", "LightHeight", "ObjectHeight", "BackdropHeight", "---", "(Lumen layer)", "LightLumenLayer", "ObjectLumenLayer"]),
  ("Measure light amount", ["LightAmountAtObject", "LightAmountAtObjectFromLight", "---", "LightAmountAtPosition", "LightAmountAtPositionFromLight"]),
+ ("Ambient light", ["AmbientBrightness", "AmbientColor"]),
  ("Performance", ["RenderMethod", "---", "TotalMemoryUse", "LightImageMemoryUse", "ProcessingTimePerFrame"]),
  ("Light debug", ["(Troubleshooting)", "LastErrorMessage", "DebugInformation"]),
  "---",

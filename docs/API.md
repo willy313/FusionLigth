@@ -275,7 +275,6 @@ In the order of the action menu.
   - Float: Memory for light images (masks and projections) in MB. The images used least recently are let go above it (images in use are kept)
 
 ### Light debug
-- *Troubleshooting*
 - **Create crash report**: Create crash report at <Report file path>
   - Text: Report file path (e.g. Appdir$ + "lumen-crash.txt"). Written only at a crash, with a .dmp of the same name
 - **Create log file**: Create log file at <File path of the log>
@@ -293,8 +292,6 @@ In the order of the action menu.
 
 ## Expressions
 
-- **Ambient brightness**: `AmbientBrightness()` returns Float
-- **Ambient color**: `AmbientColor()` returns Integer
 - **ID of the last created light**: `LastCreatedLightID()` returns Integer
 - **Number of lights**: `NumberOfLights()` returns Integer
 - **Number of lights on screen**: `NumberOfLightsOnScreen()` returns Integer
@@ -348,6 +345,8 @@ In the order of the action menu.
 - **Light amount at object (single light)**: `LightAmountAtObjectFromLight(Light ID, Fixed value of the object, Where to check)` returns Float
 - **Light amount at position (all lights)**: `LightAmountAtPosition(X position, Y position)` returns Float
 - **Light amount at position (single light)**: `LightAmountAtPositionFromLight(Light ID, X position, Y position)` returns Float
+- **Ambient brightness**: `AmbientBrightness()` returns Float
+- **Ambient color**: `AmbientColor()` returns Integer
 - **Render method**: `RenderMethod$()` returns Text
 - **Total memory use (MB)**: `TotalMemoryUse()` returns Float
 - **Light mask and projection memory use (MB)**: `LightImageMemoryUse()` returns Float
