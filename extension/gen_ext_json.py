@@ -397,7 +397,7 @@ PROPERTIES = [
   "and save memory, but may offset shadows slightly. Automatically scales up on large maps for the grid to stay under 64 MB.", 2, (1, 16)),
  ("checkbox", "Colored lights", "Allows lights to tint surfaces with their color. When off, all lights render white, making moving lights several times faster", True, None),
  ("spin", "Light calculation frame skipping", "Speeds up lighting updates by skipping up to this many frames between recalculations. Only triggers when "
-  "updates run slow; moving lights may trail slightly behind. (0 = never skip)", 3, (0, 10)),
+  "updates run slow, never while shadow objects or attached lights move. (0 = never skip)", 3, (0, 10)),
  # added in extension version 2 (EXT_VERSION): placed objects are upgraded by DarkEdif with these defaults
  ("heading", "Global light settings", "Light effects on the whole scene", None, None),
  ("checkbox", "Global illumination (DX11)", "Light bounces off walls into the space around them (Direct3D 11 only). You can change the strength, reach and "
