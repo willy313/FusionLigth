@@ -243,7 +243,7 @@ struct GpuLight {
 	float fx[16] = {};
 	OwnCells own;                        // rays pass object cells here: the light's own object (Engine::ownObjectCells)
 	float height = 0;                    // how high above the floor the light hangs, pixels (0 = no height; see walkRay)
-	const float* shortHits = nullptr;    // with heights: per ray its short shadow (where it starts, where it ends), else null
+	const float* shortHits = nullptr;    // with heights: per ray its short shadows (kShortFloats: start, end, start, end), else null
 };
 
 // A grid read back from the graphics card (Engine::lightLevel): rgba floats per cell, rows of w; x, y = its first cell in
@@ -432,9 +432,14 @@ inline int gpuCellFor(const GpuFrame& f, const GpuLight& L, int cx, int cy, floa
 // (Engine::castRay), the light amount (Engine::levelRay) and the graphics card's (gpuReferenceRay; the shader's RayPS
 // mirrors it line for line).
 //
-// The first full hit along the ray (kGpuNoHit: none within reach) and the first short object's shadow before it: from
-// where the object ends (shortExit) to where its shadow ends (shortEnd); kGpuNoHit: none.
-struct RayHit { float full = kGpuNoHit, shortExit = kGpuNoHit, shortEnd = kGpuNoHit; };
+// The first full hit along the ray (kGpuNoHit: none within reach) and up to kShortShadows short shadows before it, in
+// order along the ray: from where the object ends (shortExit) to where its shadow ends (shortEnd); kGpuNoHit: none.
+// Stored per ray as kShortFloats floats: exit, end of the first, exit, end of the second.
+constexpr int kShortShadows = 2, kShortFloats = 2 * kShortShadows;
+struct RayHit {
+	float full = kGpuNoHit;
+	float shortExit[kShortShadows] = { kGpuNoHit, kGpuNoHit }, shortEnd[kShortShadows] = { kGpuNoHit, kGpuNoHit };
+};
 // Height: a light hanging lightHeight above the floor, an object h tall that ends `exit` from the light: its shadow ends
 // where the line from the light over the object's top reaches the floor (similar triangles).
 inline float shortShadowEnd(float exit, float lightHeight, float h) { return exit * lightHeight / (lightHeight - h); }
@@ -450,10 +455,13 @@ inline float shortShadowEnd(float exit, float lightHeight, float h) { return exi
 //    still shadows a ring of floor around it, as the table's edge hides the floor just past it. (Passing them there
 //    made the shadow vanish over the object and flicker ray by ray at its edge: streaks.)
 //  - A short object (lower than the light; lightHeight 0 = the light has no height: nothing is short) casts a short
-//    shadow, and the ray goes on to the first full hit (a crate before a wall leaves the wall's shadow as it is). One
-//    shadow is kept: short cells met again inside it lengthen it; met again within 2 cells of where it starts (a notch of
-//    a shape's staircase edge, which a ray along it leaves and enters again) they are the same object, so the shadow
-//    starts past them. Without that a ray here and there got a shadow far too short: bright streaks through it.
+//    shadow, and the ray goes on to the first full hit (a crate before a wall leaves the wall's shadow as it is). Short
+//    cells met again inside a shadow lengthen it; met again within 2 cells of where it starts (a notch of a shape's
+//    staircase edge, which a ray along it leaves and enters again) they are the same object, so the shadow starts past
+//    them. Without that a ray here and there got a shadow far too short: bright streaks through it.
+//  - Short cells met past the end of the shadow start a second one (a second object, or another part of the same one:
+//    a wizard's staff and body; with one shadow only, the second part cast none on those rays and the shadow tore).
+//    Past a second shadow, more short cells are left out.
 // cell(cx, cy, h) gives the cell's RayCell and, for the short ones, writes its height.
 template <class CellFn>
 inline RayHit walkRay(const CellFn& cell, float C, float ox, float oy, float dx, float dy, float maxDist, const OwnCells& own, float lightHeight,
@@ -466,16 +474,23 @@ inline RayHit walkRay(const CellFn& cell, float C, float ox, float oy, float dx,
 	float tmy = dy > 0 ? ((cy + 1) * C - oy) / dy : dy < 0 ? (cy * C - oy) / dy : kGpuNoHit;
 	bool inShort = false;       // inside short cells that make the shadow
 	float shortH = 0, shortIn = 0;   // the tallest of them, where the ray went in
+	int n = 0, cur = 0;         // shadows kept; the one these cells make (cur == n: a new one)
+	auto enter = [&](float t, float h) {   // short cells from t
+		if (n > 0 && t <= r.shortEnd[n - 1]) cur = n - 1;   // inside the last shadow: it goes on
+		else if (n < kShortShadows) cur = n;                  // past it: a new one
+		else return;                                          // past the last one there is room for: left out
+		inShort = true; shortH = h; shortIn = t;
+	};
 	auto close = [&](float t, float end) {   // leaving them at t
 		inShort = false;
 		if (!(end > t)) return;                // nothing past them (left at once: t can be 0, even -0, at a cell's edge)
-		if (r.shortExit >= kGpuNoHit) { r.shortExit = t; r.shortEnd = end; }
-		else { if (shortIn - r.shortExit <= 2 * C) r.shortExit = t; r.shortEnd = (std::max)(r.shortEnd, end); }
+		if (cur == n) { r.shortExit[cur] = t; r.shortEnd[cur] = end; n = cur + 1; }
+		else { if (shortIn - r.shortExit[cur] <= 2 * C) r.shortExit[cur] = t; r.shortEnd[cur] = (std::max)(r.shortEnd[cur], end); }
 	};
 	{   // the start cell: a light above a short object is in it from the start
 		float h = 0;
 		const int k = cell(cx, cy, h);
-		if (((k == kRayShortObject && !own.in(cx, cy)) || k == kRayShortWall) && lightHeight > h) { inShort = true; shortH = h; shortIn = 0; }
+		if (((k == kRayShortObject && !own.in(cx, cy)) || k == kRayShortWall) && lightHeight > h) enter(0, h);
 	}
 	for (int i = 0; i < maxSteps; ++i) {
 		float t;
@@ -486,8 +501,8 @@ inline RayHit walkRay(const CellFn& cell, float C, float ox, float oy, float dx,
 		if ((k == kRayObject || k == kRayShortObject) && own.in(cx, cy)) continue;   // its own object
 		if (k == kRayShortObject || k == kRayShortWall) {
 			if (lightHeight > h) {
-				if (!inShort && (r.shortExit >= kGpuNoHit || t <= r.shortEnd)) { inShort = true; shortH = h; shortIn = t; }
-				else if (inShort) shortH = (std::max)(shortH, h);
+				if (!inShort) enter(t, h);
+				else shortH = (std::max)(shortH, h);
 				continue;
 			}
 			k = k == kRayShortObject ? kRayObject : kRayWall;         // as tall as the light, or more: a full hit
@@ -513,36 +528,45 @@ inline float shortShadowVis(float exit, float end, float dist, float soft, float
 }
 
 // The ray pass, in C++ (shaders/lumen_gpu.hlsl RayPS mirrors it): distance from light L to the first blocking cell along
-// ray k of L.rays, walking the mask cell by cell (walkRay); with heights, the short shadow too (short: 2 floats, or null).
+// ray k of L.rays, walking the mask cell by cell (walkRay); with heights, the short shadows too (kShortFloats, or null).
 inline float gpuReferenceRay(const GpuFrame& f, const GpuLight& L, int k, float* shortOut = nullptr) {
 	const float kPi = 3.14159265358979f;
 	const float C = f.cell;
 	const float a = -kPi + (2 * kPi) * k / L.rays;
 	const float dx = std::cos(a), dy = std::sin(a);
-	if (shortOut) shortOut[0] = shortOut[1] = kGpuNoHit;
+	if (shortOut) for (int q = 0; q < kShortFloats; ++q) shortOut[q] = kGpuNoHit;
 	if (!rayInShape(L.sp, dx, dy, L.rays)) return kGpuNoHit;   // outside a cone: not cast
 	const float maxDist = L.radius + C + L.edge;
 	const RayHit r = walkRay([&](int cx, int cy, float& h) { return gpuCellFor(f, L, cx, cy, h); }, C, L.x, L.y, dx, dy, maxDist, L.own, L.height,
 	                         (int)(2 * maxDist / C) + 4);
-	if (shortOut) { shortOut[0] = r.shortExit; shortOut[1] = r.shortEnd; }
+	if (shortOut) for (int q = 0; q < kShortShadows; ++q) { shortOut[q * 2] = r.shortExit[q]; shortOut[q * 2 + 1] = r.shortEnd[q]; }
 	return r.full;
 }
 
-// Short shadows (heights) at distance dist, between the two rays around fractional position fpos (2 floats per ray).
+// Short shadows (heights) at distance dist, between the two rays around fractional position fpos (kShortFloats per ray).
 // The far end of a short shadow lies across the rays: blending the two rays' answers drew an object's slanted far side
-// as a staircase (each ray's own hard end, faded into the next). So where both rays have a shadow of the same object,
-// their start and end are blended into one edge (a straight line from ray to ray); elsewhere (a shadow's sides, two
-// different objects) the answers are. Either way the far end fades over at least the gap between the rays there.
+// as a staircase (each ray's own hard end, faded into the next). So where both rays have a shadow of the same object in
+// each place (first and second), their start and end are blended into one edge (a straight line from ray to ray);
+// elsewhere (a shadow's sides, different objects) the rays' answers are. Either way the far end fades over at least the
+// gap between the rays there. A ray's answer: what both its shadows leave.
 inline float gpuShortVis(const float* sh, int rays, float fpos, float dist, float soft, float cell) {
 	int k0 = (int)std::floor(fpos);
 	const float fr = fpos - (float)k0;
 	k0 %= rays; if (k0 < 0) k0 += rays;
 	const int k1 = k0 + 1 == rays ? 0 : k0 + 1;
-	const float x0 = sh[k0 * 2], y0 = sh[k0 * 2 + 1], x1 = sh[k1 * 2], y1 = sh[k1 * 2 + 1];
+	const float* a = sh + k0 * kShortFloats; const float* b = sh + k1 * kShortFloats;
 	const float gap = dist * 6.2831853f / (float)rays;
-	if (x0 < kGpuNoHit && y0 > x0 && x1 < kGpuNoHit && y1 > x1 && std::fabs(x1 - x0) <= 4 * (gap + cell))
-		return shortShadowVis(x0 + (x1 - x0) * fr, y0 + (y1 - y0) * fr, dist, soft, gap);
-	const float v0 = shortShadowVis(x0, y0, dist, soft, gap), v1 = shortShadowVis(x1, y1, dist, soft, gap);
+	float edge = 1; bool same = true;
+	for (int q = 0; q < kShortShadows && same; ++q) {
+		const float x0 = a[q * 2], y0 = a[q * 2 + 1], x1 = b[q * 2], y1 = b[q * 2 + 1];
+		const bool s0 = x0 < kGpuNoHit && y0 > x0, s1 = x1 < kGpuNoHit && y1 > x1;
+		if (!s0 && !s1) continue;
+		if (s0 && s1 && std::fabs(x1 - x0) <= 4 * (gap + cell)) edge *= shortShadowVis(x0 + (x1 - x0) * fr, y0 + (y1 - y0) * fr, dist, soft, gap);
+		else same = false;
+	}
+	if (same) return edge;
+	const float v0 = shortShadowVis(a[0], a[1], dist, soft, gap) * shortShadowVis(a[2], a[3], dist, soft, gap);
+	const float v1 = shortShadowVis(b[0], b[1], dist, soft, gap) * shortShadowVis(b[2], b[3], dist, soft, gap);
 	return v0 + (v1 - v0) * fr;
 }
 // Ray k of a light's table nearest to fractional position fpos (in rays), wrapping round (soft shadows sample between rays).

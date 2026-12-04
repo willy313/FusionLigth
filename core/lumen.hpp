@@ -391,7 +391,7 @@ private:
 		int layer = 0;
 		OwnCells own;                            // the light's own object's cells (see ownObjectCells)
 		float height = 0;                        // the light's height the rays were cast for
-		std::vector<float> shortHits;            // with heights: per ray its short shadow (where it starts, where it ends); else empty
+		std::vector<float> shortHits;            // with heights: per ray its short shadows (kShortFloats each); else empty
 	};
 	struct Caster {
 		int layer = 0; IRect rect; bool has = false;

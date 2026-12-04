@@ -180,7 +180,8 @@ public:
 	bool canCastRays() const override { return rayOk_; }
 	std::uint64_t memoryBytes() const override {
 		return (std::uint64_t)kGpuMaxRays * hitsRows_ * 4 + (std::uint64_t)maskW_ * maskH_ * 2 + (std::uint64_t)tilesW_ * tilesH_ * 8 +
-			(std::uint64_t)indexCap_ * 2 + sizeof(FrameCB) + sizeof(LightCB) * kGpuMaxLights + (cbFx_ ? sizeof(float) * 16 * kGpuMaxLights : 0) + imageBytes() + (std::uint64_t)layersCap_ * 16 + (std::uint64_t)giW_ * giH_ * 8 * 2 + (std::uint64_t)arTexW_ * arTexH_ * 8 * 2;
+			(std::uint64_t)indexCap_ * 2 + sizeof(FrameCB) + sizeof(LightCB) * kGpuMaxLights + (cbFx_ ? sizeof(float) * 16 * kGpuMaxLights : 0) + imageBytes() + (std::uint64_t)layersCap_ * 16 + (std::uint64_t)giW_ * giH_ * 8 * 2 + (std::uint64_t)arTexW_ * arTexH_ * 8 * 2 +
+			(std::uint64_t)kGpuMaxRays * shRows_ * kShortFloats * 4;   // (the short shadows' texture)
 	}
 	std::string stats() const override {
 		return std::string(rayOk_ ? "ray pass ready" : "ray pass not available") + ", light rows recast on the card " + std::to_string(raysCast_) +
@@ -222,9 +223,9 @@ public:
 				passBytes_ += (std::uint64_t)L.rays * sizeof(float);
 				if (heights && L.height > 0) {                  // its short shadows, or none (a row of no hits)
 					const float* sh = L.shortHits;
-					if (!sh) { shortNone_.assign((size_t)L.rays * 2, kGpuNoHit); sh = shortNone_.data(); }
-					ctx_->UpdateSubresource(shTex_, 0, &box, sh, (UINT)(L.rays * 2 * sizeof(float)), 0);
-					passBytes_ += (std::uint64_t)L.rays * 2 * sizeof(float);
+					if (!sh) { shortNone_.assign((size_t)L.rays * kShortFloats, kGpuNoHit); sh = shortNone_.data(); }
+					ctx_->UpdateSubresource(shTex_, 0, &box, sh, (UINT)(L.rays * kShortFloats * sizeof(float)), 0);
+					passBytes_ += (std::uint64_t)L.rays * kShortFloats * sizeof(float);
 				}
 			}
 			rowIds_[i] = L.id; rowVersions_[i] = L.hitsVersion;
@@ -775,7 +776,7 @@ private:
 		release(shRtv_); release(shSrv_); release(shTex_);
 		D3D11_TEXTURE2D_DESC td = {};
 		td.Width = kGpuMaxRays; td.Height = (UINT)rows; td.MipLevels = 1; td.ArraySize = 1;
-		td.Format = DXGI_FORMAT_R32G32_FLOAT; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;
+		td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;   // kShortFloats per ray
 		td.BindFlags = D3D11_BIND_SHADER_RESOURCE | (rayOk_ ? D3D11_BIND_RENDER_TARGET : 0);
 		if (FAILED(dev_->CreateTexture2D(&td, nullptr, &shTex_)) || FAILED(dev_->CreateShaderResourceView(shTex_, nullptr, &shSrv_)) ||
 		    (rayOk_ && FAILED(dev_->CreateRenderTargetView(shTex_, nullptr, &shRtv_)))) {

@@ -1292,7 +1292,7 @@ float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) con
 		} else vis = std::min(1.0f, std::max(0.0f, (ray(ang) + tol - dist) / soft));
 		if (vis > 0 && L.height > 0) {                // a short shadow (heights)
 			const RayHit r = levelRay(L, dx / std::max(dist, 1e-6f), dy / std::max(dist, 1e-6f), maxDist, ignore);
-			vis *= shortShadowVis(r.shortExit, r.shortEnd, dist, soft);
+			for (int q = 0; q < kShortShadows; ++q) vis *= shortShadowVis(r.shortExit[q], r.shortEnd[q], dist, soft);
 		}
 		if (vis <= 0) continue;
 		float prgb[3];
@@ -1470,7 +1470,7 @@ void Engine::computeLight(const Light& L, Cache& c, const IRect& region, bool pi
 			return;
 		}
 		hit.resize(N);
-		if (shorts) shortHit.assign((size_t)N * 2, kInf);
+		if (shorts) shortHit.assign((size_t)N * kShortFloats, kInf);
 		parallelFor(N, 64, [&](int k0, int k1) {
 			for (int k = k0; k < k1; ++k) {
 				const float a = -kPi + (2 * kPi) * k / N;
@@ -1478,7 +1478,7 @@ void Engine::computeLight(const Light& L, Cache& c, const IRect& region, bool pi
 				if (!rayInShape(sp, rdx, rdy, N)) { hit[k] = kInf; continue; }   // cones: only rays inside
 				const RayHit r = castRay(grids, L, rdx, rdy, L.radius + C + L.edge, own);
 				hit[k] = r.full;
-				if (shorts) { shortHit[k * 2] = r.shortExit; shortHit[k * 2 + 1] = r.shortEnd; }
+				if (shorts) for (int q = 0; q < kShortShadows; ++q) { shortHit[(size_t)k * kShortFloats + q * 2] = r.shortExit[q]; shortHit[(size_t)k * kShortFloats + q * 2 + 1] = r.shortEnd[q]; }
 			}
 		});
 		stats_.raysCast += N;

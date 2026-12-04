@@ -156,6 +156,35 @@ static void test_light_against_wall() {
 
 // Heights (z-axis): a light above a crate casts a short shadow (from the crate's far side to where the line over its top
 // reaches the floor) and the wall behind keeps its full shadow; without heights nothing changes.
+static void test_two_short_shadows() {
+	// Two parts of a low object (or two objects) one behind the other, the second past the first one's shadow: each casts
+	// its shadow (one shadow per ray tore a wizard's shadow: past his staff's shadow his body cast none on those rays).
+	for (int gpu = 0; gpu < 2; ++gpu) {
+		Engine::Settings s = S(2); s.cell = 2;
+		Engine e(800, 400, s);
+		auto m = std::make_shared<PixelMask>(); m->w = 10; m->h = 40; m->opaque.assign(400, 1);
+		e.addCaster(5, 0); e.addCaster(6, 0); e.setObjectHeight(5, 20); e.setObjectHeight(6, 20);
+		e.updateCasters([&](long o, CasterInfo& ci) {
+			ci.rect = o == 5 ? IRect{ 150, 180, 160, 220 } : IRect{ 250, 180, 260, 220 }; ci.mask = m; ci.shapeKey = 1; return true; });
+		Light l = mk(1, 100, 200, 600); l.height = 50; l.edge = 0; l.falloff = 0.1f; e.setLight(l);
+		e.setGpuMode(true); e.setGpuRays(gpu != 0); e.render(View{ 0, 0, 800, 400 });
+		GpuFrame f; e.gpuFrame(f);
+		std::vector<float> hits, sh;
+		if (gpu) {   // the card's rays: the reference ray pass
+			GpuLight& L = f.lights[0]; hits.resize(L.rays); sh.resize((size_t)L.rays * kShortFloats);
+			for (int k = 0; k < L.rays; ++k) hits[k] = gpuReferenceRay(f, L, k, &sh[(size_t)k * kShortFloats]);
+			L.hits = hits.data(); L.shortHits = sh.data();
+		}
+		auto cov = [&](float wx) { return (int)(gpuReferencePixel(f, (int)((wx - f.originX) / f.pixel), (int)((200 - f.originY) / f.pixel)) >> 24); };
+		// first object: exit 60 from the light, its shadow to 100 (x 200); the second from x 250, exit 160, shadow to 267 (x 367)
+		const int open = cov(140), first = cov(180), between = cov(230), second = cov(300), past = cov(400);
+		CHECK(first > open + 20);                                  // the first one's shadow
+		CHECK(std::abs(between - open) < 15);                      // lit between them
+		CHECK(second > open + 20);                                 // the second one's shadow too (was lit)
+		CHECK(past < second - 20);                                 // and lit again past it
+	}
+}
+
 static void test_heights() {
 	const IRect crate{ 200, 180, 240, 220 };              // ends 140 px from the light; 50 high under a light 100 high:
 	auto build = [&](Engine& e, float lightH, float crateH) {   // its shadow ends 140 * 100 / (100 - 50) = 280 px away (x 380)
@@ -215,13 +244,15 @@ static void test_heights() {
 		const GpuLight &Lc = fc.lights[0], &Lg = fg.lights[0];
 		CHECK(Lc.shortHits != nullptr && Lg.height == 100);
 		if (!Lc.shortHits) return;
-		std::vector<float> hits((size_t)Lg.rays), shorts((size_t)Lg.rays * 2);
+		std::vector<float> hits((size_t)Lg.rays), shorts((size_t)Lg.rays * kShortFloats);
 		int differ = 0, withShort = 0;
 		for (int k = 0; k < Lg.rays; ++k) {
-			hits[(size_t)k] = gpuReferenceRay(fg, Lg, k, &shorts[(size_t)k * 2]);
+			hits[(size_t)k] = gpuReferenceRay(fg, Lg, k, &shorts[(size_t)k * kShortFloats]);
 			auto near = [](float a, float b) { return std::fabs(a - b) <= 1e-3f * std::max(1.0f, b); };
-			if (!near(hits[(size_t)k], Lc.hits[k]) || !near(shorts[(size_t)k * 2], Lc.shortHits[k * 2]) || !near(shorts[(size_t)k * 2 + 1], Lc.shortHits[k * 2 + 1])) ++differ;
-			if (shorts[(size_t)k * 2] < 1e29f) ++withShort;
+			bool same = near(hits[(size_t)k], Lc.hits[k]);
+			for (int q = 0; q < kShortFloats; ++q) same = same && near(shorts[(size_t)k * kShortFloats + q], Lc.shortHits[(size_t)k * kShortFloats + q]);
+			if (!same) ++differ;
+			if (shorts[(size_t)k * kShortFloats] < 1e29f) ++withShort;
 		}
 		CHECK(differ == 0 && withShort > 0);
 		GpuFrame shade = fg;
@@ -252,7 +283,7 @@ static void test_heights() {
 			const GpuLight& L = f.lights[0];
 			int streaks = 0, shadowed = 0;
 			for (int k = 0; k < L.rays; ++k) {
-				const float* a = &L.shortHits[((k + L.rays - 1) % L.rays) * 2]; const float* b = &L.shortHits[k * 2]; const float* c = &L.shortHits[((k + 1) % L.rays) * 2];
+				const float* a = &L.shortHits[((k + L.rays - 1) % L.rays) * kShortFloats]; const float* b = &L.shortHits[k * kShortFloats]; const float* c = &L.shortHits[((k + 1) % L.rays) * kShortFloats];
 				if (b[0] >= 1e29f) continue;
 				++shadowed;
 				if (a[0] < 1e29f && c[0] < 1e29f && b[1] < std::min(a[1], c[1]) - 20) ++streaks;   // far shorter than both neighbours
@@ -2275,7 +2306,7 @@ static void test_mask_decoders() {
 int main() {
 	test_grid_counting(); test_grid_count_saturates(); test_open_light(); test_ambient(); test_shadow(); test_layers();
 	test_light_inside_caster();
-	test_light_against_wall(); test_heights(); test_covered_light(); test_culling_and_cache(); test_selective_invalidation();
+	test_light_against_wall(); test_heights(); test_two_short_shadows(); test_covered_light(); test_culling_and_cache(); test_selective_invalidation();
 	test_upsert_and_limits(); test_brightness_sum_clamps(); test_attachment(); test_dynamic_caster();
 	test_clear_obstacles_and_resize(); test_divisors(); test_set_divisor(); test_huge_radius(); test_shaped_casters(); test_resize_changes_cell();
 	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_backdrop_recheck(); test_align(); test_mask_decoders(); test_direct_writers(); test_gpu_matches_cpu(); test_uniform_scroll(); test_soft_compositor(); test_gpu_tiles_edges(); test_gpu_rays(); test_light_shapes(); test_light_images(); test_light_effects(); test_dust_and_streaks(); test_global_illumination(); test_area_light();

@@ -65,9 +65,12 @@ need("rec << 8" in d3d and "(L.c.z >> 8) & 0xFFFF" in hlsl and "base = (rec - 1)
      "(fl >> 4) & 7" in hlsl and "e[6] = l.hotX; e[7] = l.hotY;" in d3d and "const float u = i.z + dx * t.z - dy * t.w" in hlsl and "D3D11_TEXTURE_ADDRESS_CLAMP" in d3d and "OutsideImage(u, v)" in hlsl and "(fl >> 8) & 0xFFFF" in hlsl and "((UINT)slice << 8)" in d3d and "lightImageQuality(l.img->size) << 4" in d3d,
      "light image records: 12 float4 per light (position, turn; flags = there | tiled | quality << 4 | slice << 8, level, hot spot; scale), index + 1 in bits 8-23 of the shape word; outside an untiled image transparent (explicit test, edge-clamped sampler)")
 need("PSGetShaderResources(0, 17, psSRV)" in d3d and "PSSetShaderResources(0, 17, psSRV)" in d3d and "PSGetSamplers(0, 2, psSmp)" in d3d, "the 17 shader resources and 2 samplers used are saved and restored")
-need("Texture2D<uint> gShortTex : register(t15);" in hlsl and "Texture2D<float2> gShortHits : register(t16);" in hlsl and "PSSetShaderResources(15, 2, v)" in d3d and
-     "DXGI_FORMAT_R32_UINT" in d3d and "DXGI_FORMAT_R32G32_FLOAT" in d3d and "(UINT)(w * 4)" in d3d and "std::uint32_t* out)> fillShort;" in hpp and "L.rays * 2 * sizeof(float)" in d3d,
-     "heights: short casters' map (32 bits a cell) at t15, short shadows (2 floats a ray) at t16")
+need("Texture2D<uint> gShortTex : register(t15);" in hlsl and "Texture2D<float4> gShortHits : register(t16);" in hlsl and "PSSetShaderResources(15, 2, v)" in d3d and
+     "DXGI_FORMAT_R32_UINT" in d3d and "DXGI_FORMAT_R32G32B32A32_FLOAT; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;   // kShortFloats per ray" in d3d and
+     "(UINT)(w * 4)" in d3d and "std::uint32_t* out)> fillShort;" in hpp and "L.rays * kShortFloats * sizeof(float)" in d3d and
+     "constexpr int kShortShadows = 2, kShortFloats = 2 * kShortShadows;" in hpp and "float4 sh : SV_Target1;" in hlsl and "out float4 sh" in hlsl,
+     "heights: short casters' map (32 bits a cell) at t15, short shadows (2 per ray: 4 floats) at t16, written by the ray pass as float4")
+need(len(re.findall(r"\batan2\(", hlsl)) == 1, "the shader uses Atan2 (0 at the light's center), not atan2, which gave NaN there")
 need("c.rays += 4096.0f *" in d3d and "(uint)L.b.z & 0xFFF" in hlsl and "(uint)L.b.z >> 12" in hlsl and "constexpr int kMaxHeight = 4095;" in rd("core/lumen.hpp") and "kGpuMaxRays = 4096;" in hpp,
      "a light's height rides above its ray count (12 bits each)")
 need("float gBackdropHeight;" in hlsl and "uint gHeights;" in hlsl and "static_assert(sizeof(FrameCB) == 80" in d3d, "frame constants: heights row on both sides")
