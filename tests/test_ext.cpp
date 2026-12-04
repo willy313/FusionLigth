@@ -708,6 +708,11 @@ int main() {
 			CHECK(!x.lx->engine.grid().solid(0, 330 / gc, 200 / gc) && x.lx->engine.grid().solid(0, 330 / gc, 230 / gc));
 			x.lx->skipLeft = 1; x.LumenHandle(); x.LumenDisplay();                     // skipped, nothing moved: nothing done
 			CHECK(x.lx->framesSkipped == sk5 + 2 && x.lx->uploads == up5 + 1);
+			// moved before Handle (Fusion moves objects there too): not skipped, its shadow moves at once
+			x.lx->skipLeft = 2; crate.ho.y = 260;
+			x.LumenHandle(); x.LumenDisplay();
+			CHECK(x.lx->framesSkipped == sk5 + 2 && x.lx->uploads == up5 + 2);
+			CHECK(!x.lx->engine.grid().solid(0, 330 / gc, 230 / gc) && x.lx->engine.grid().solid(0, 330 / gc, 260 / gc));
 			x.RemoveShadowAtObject(&crate); x.Runtime.objects.erase(crate.fixed); x.lx->skipLeft = 0; x.LumenHandle(); x.LumenDisplay();
 		}
 		CHECK(std::wcsstr(x.DebugInformation(), L"frame surface changes 0") != nullptr);

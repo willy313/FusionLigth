@@ -177,7 +177,7 @@ ACTIONS = [
  Act("SetColoredLights", "Set colored lights", "Set colored lights: %0",
      [(I, "On (1) or off (0). Off: every light is white, which makes updating the lighting several times cheaper")], "Performance"),
  Act("SetFrameSkipping", "Set light calculation frame skipping", "Set light calculation frame skipping to %0",
-     [(I, "Most frames the lighting may skip after an expensive update (0 = never, 3 = default; higher = smoother frame rate, moving lights trail more)")], "Performance"),
+     [(I, "Most frames the lighting may skip after an expensive update (0 = never, 3 = default). Never skipped while shadow objects or attached lights move")], "Performance"),
  Act("SetMaxLightmapUpdates", "Set maximum lightmap updates per second", "Set maximum lightmap updates per second to %0",
      [(I, "Most lightmap updates per second (0 = no limit). Only for Direct3D 8/9 and Standard display modes; no effect in Direct3D 11")], "Performance"),
  Act("SetLightImageMemoryLimit", "Set light image memory limit", "Set light image memory limit to %0 MB",

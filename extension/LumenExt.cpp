@@ -181,6 +181,7 @@ REFLAG Extension::LumenHandle() {
 	v.width = S.winW;
 	v.height = S.winH;
 
+	S.movesAtHandle = S.engine.movesVersion();   // objects or attached lights moved since: never skipped (below)
 	S.engine.updateAttachments([this](long o, float& x, float& y) { return objPos(*this, o, x, y); });
 	updateLightImages(*this, S);
 	updateExtCasters(*this, S);
@@ -199,8 +200,10 @@ REFLAG Extension::LumenHandle() {
 	// engine and shown at the next frame that runs.
 	bool changed = false;
 	S.handleView = v; S.handleRendered = false; S.handleSkipped = false;
+	// Never while an object casting a shadow or carrying a light moved since the last frame (read just above: Fusion can
+	// move objects before this as well as after it), else its shadow stayed behind it for as many frames as were skipped.
 	if (S.frameSkipMax > 0 && S.skipLeft > 0 && !S.maskDirty && texMethod(S) && S.gfx && S.gfx->uploaded &&
-		uploadCoversView(S, v.camX, v.camY)) {
+		S.engine.movesVersion() == S.movesAtHandle && uploadCoversView(S, v.camX, v.camY)) {
 		--S.skipLeft; ++S.framesSkipped;
 		S.handleSkipped = true;   // the display still catches up with objects that move after this (LumenDisplay)
 	} else {
@@ -384,10 +387,9 @@ REFLAG Extension::LumenDisplay() {
 		// clearly so at low frame rates). Only what changed is worked out again. On a frame whose light calculation is
 		// skipped (frame skipping) only objects or attached lights that moved are: else the shadow stayed where the
 		// object was, for as many frames as were skipped.
-		const std::uint64_t moves = S.engine.movesVersion();
 		S.engine.updateAttachments([this](long o, float& x, float& y) { return objPos(*this, o, x, y); });
 		S.engine.updateCasters([this, &S](long o, lumen::CasterInfo& ci) { return objCaster(*this, S, o, ci); });
-		if ((S.handleRendered || S.engine.movesVersion() != moves) && S.engine.render(S.handleView)) { S.maskDirty = true; ++S.displayCatchUps; }
+		if ((S.handleRendered || S.engine.movesVersion() != S.movesAtHandle) && S.engine.render(S.handleView)) { S.maskDirty = true; ++S.displayCatchUps; }
 		S.handleRendered = S.handleSkipped = false;
 	}
 	lumenSyncGpuGrids(S);

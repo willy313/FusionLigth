@@ -268,7 +268,7 @@ In the order of the action menu.
 - **Set colored lights**: Set colored lights: <On>
   - Integer: On (1) or off (0). Off: every light is white, which makes updating the lighting several times cheaper
 - **Set light calculation frame skipping**: Set light calculation frame skipping to <Most frames the lighting may skip after an expensive update>
-  - Integer: Most frames the lighting may skip after an expensive update (0 = never, 3 = default; higher = smoother frame rate, moving lights trail more)
+  - Integer: Most frames the lighting may skip after an expensive update (0 = never, 3 = default). Never skipped while shadow objects or attached lights move
 - **Set maximum lightmap updates per second**: Set maximum lightmap updates per second to <Most lightmap updates per second>
   - Integer: Most lightmap updates per second (0 = no limit). Only for Direct3D 8/9 and Standard display modes; no effect in Direct3D 11
 - **Set light image memory limit**: Set light image memory limit to <Memory for light images> MB

@@ -82,6 +82,7 @@ struct LumenState {
 	long framesSkipped = 0;
 	lumen::View handleView;           // the view LumenHandle rendered (LumenDisplay catches up with it)
 	bool handleRendered = false;      // LumenHandle rendered this frame (not skipped): LumenDisplay catches up
+	std::uint64_t movesAtHandle = 0;  // the engine's movesVersion as LumenHandle started (frame skipping)
 	bool handleSkipped = false;       // LumenHandle skipped the light calculation: LumenDisplay still catches up with moves
 	long displayCatchUps = 0;         // frames where objects moved after Handle and Display updated their lights and shadows
 	double lastCalcMs = 0, lastUploadMs = 0;   // the last light calculation; the last single texture upload
