@@ -152,9 +152,19 @@ In the order of the action menu.
 - **Soft shadow (DX11)**: Set soft shadow of light <Light ID> to <Soft shadow: the light's size in pixels>
   - Integer: Light ID
   - Float: Soft shadow: the light's size in pixels (0 = hard, up to 255); softer further from the wall. Direct3D 11 only
-- **Haze (DX11)**: Set haze of light <Light ID> to <Haze>
+- **Haze (DX11)**: Set haze of light <Light ID> to <Haze>, streaks <Streaks in percent> percent
   - Integer: Light ID
   - Float: Haze (0 to 100): a veil of the light's colour over what it lights, like light in dusty or foggy air; shadows stay clear. Direct3D 11 only
+  - Float: Streaks in percent (0 = an even veil): rays of thicker and thinner haze round the light, slowly drifting
+- **Dust particles (DX11)**: Set dust of light <Light ID> to <Density: particles per 100 x 100 pixels> per 100x100 px, size <Smallest size in pixels> to <Largest size in pixels> px, speed <Slowest speed in pixels per second> to <Fastest speed in pixels per second> px/s, direction <Drift direction in degrees>, brightness <Brightness in percent of the light> percent
+  - Integer: Light ID
+  - Float: Density: particles per 100 x 100 pixels (0 = no dust, up to 100). Lit only where the light reaches. Direct3D 11 only
+  - Float: Smallest size in pixels (the same whatever the light's size)
+  - Float: Largest size in pixels (each particle gets a size between the two)
+  - Float: Slowest speed in pixels per second
+  - Float: Fastest speed in pixels per second (the particles drift in three layers, from slowest to fastest)
+  - Float: Drift direction in degrees (0 = right, 90 = up); -1 = no drift, the particles float about where they are
+  - Float: Brightness in percent of the light (0 to 100)
 - **Area light (DX11)**: Set area light of light <Light ID> to <Area light in percent of the light's brightness> percent, fade <Fade in seconds when the lit space changes, e.g. a door opens> s, casts shadows <Casts shadows>, hide lights not in fill <Hide lights not in fill>
   - Integer: Light ID
   - Float: Area light in percent of the light's brightness (0 = off): fills the whole enclosed space the light is in
@@ -332,7 +342,7 @@ In the order of the action menu.
 - **Enabled**: `LightEnabled(Light ID)` returns Integer
 - **Depth into walls**: `LightDepthIntoWalls(Light ID)` returns Float
 - **Lumen layer**: `LightLumenLayer(Light ID)` returns Integer
-- **Memory usage**: `MemoryUsage$()` returns Text
+- **Total memory use (MB)**: `MemoryUse()` returns Float
 - **Soft shadow**: `LightSoftShadow(Light ID)` returns Float
 - **Haze**: `LightHaze(Light ID)` returns Float
 - **Global illumination**: `GlobalIllumination()` returns Float
@@ -363,6 +373,11 @@ In the order of the action menu.
 - **Projection speed X (pixels per second)**: `LightProjectionSpeedX(Light ID, Light projection slot)` returns Float
 - **Projection speed Y (pixels per second)**: `LightProjectionSpeedY(Light ID, Light projection slot)` returns Float
 - **Projection turning speed (degrees per second)**: `LightProjectionTurnSpeed(Light ID, Light projection slot)` returns Float
+- **Object Lumen layer**: `ObjectLumenLayer(Fixed value of the object)` returns Integer
+- **Light mask and projection memory use (MB)**: `MemoryUseLightImages()` returns Float
+- **Lumen processing time per frame (ms)**: `ProcessingTime()` returns Float
+- **Haze streaks**: `LightHazeStreaks(Light ID)` returns Float
+- **Dust density**: `LightDustDensity(Light ID)` returns Float
 
 ## Editor properties
 

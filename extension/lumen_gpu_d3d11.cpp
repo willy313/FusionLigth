@@ -37,7 +37,7 @@ struct FrameCB {
 	float ambient, soft; UINT lightCount, tint;
 	float ambR, ambG, ambB, premultiply;
 	INT maskX, maskY, maskW, maskH;
-	float backdropHeight; UINT heights; float pad0, pad1;
+	float backdropHeight; UINT heights; float fxOn, pad1;   // fxOn: 1 = cbFx_ holds the haze streaks and dust (b5)
 };
 static_assert(sizeof(FrameCB) == 80, "matches cbuffer Frame");
 struct LightCB {
@@ -70,7 +70,7 @@ static_assert(sizeof(ArCB) == 48, "matches cbuffer Area");
 struct SavedState {
 	ID3D11InputLayout* layout = nullptr; D3D11_PRIMITIVE_TOPOLOGY topo = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
 	ID3D11VertexShader* vs = nullptr; ID3D11PixelShader* ps = nullptr; ID3D11GeometryShader* gs = nullptr;
-	ID3D11Buffer* psCB[5] = { nullptr, nullptr, nullptr, nullptr, nullptr }; ID3D11Buffer* vsCB[3] = { nullptr, nullptr, nullptr }; ID3D11ShaderResourceView* psSRV[17] = {}; ID3D11SamplerState* psSmp[2] = {};
+	ID3D11Buffer* psCB[6] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr }; ID3D11Buffer* vsCB[3] = { nullptr, nullptr, nullptr }; ID3D11ShaderResourceView* psSRV[17] = {}; ID3D11SamplerState* psSmp[2] = {};
 	ID3D11RasterizerState* rs = nullptr; D3D11_VIEWPORT vp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]; UINT vpCount = 0;
 	ID3D11BlendState* bs = nullptr; FLOAT blendFactor[4] = { 0, 0, 0, 0 }; UINT sampleMask = 0xFFFFFFFF;
 	ID3D11DepthStencilState* dss = nullptr; UINT stencilRef = 0;
@@ -78,7 +78,7 @@ struct SavedState {
 	void save(ID3D11DeviceContext* c) {
 		c->IAGetInputLayout(&layout); c->IAGetPrimitiveTopology(&topo);
 		c->VSGetShader(&vs, nullptr, nullptr); c->PSGetShader(&ps, nullptr, nullptr); c->GSGetShader(&gs, nullptr, nullptr);
-		c->PSGetConstantBuffers(0, 5, psCB); c->VSGetConstantBuffers(0, 3, vsCB); c->PSGetShaderResources(0, 17, psSRV); c->PSGetSamplers(0, 2, psSmp);
+		c->PSGetConstantBuffers(0, 6, psCB); c->VSGetConstantBuffers(0, 3, vsCB); c->PSGetShaderResources(0, 17, psSRV); c->PSGetSamplers(0, 2, psSmp);
 		c->RSGetState(&rs); vpCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE; c->RSGetViewports(&vpCount, vp);
 		c->OMGetBlendState(&bs, blendFactor, &sampleMask); c->OMGetDepthStencilState(&dss, &stencilRef);
 		c->OMGetRenderTargets(1, &rtv, &dsv);
@@ -86,7 +86,7 @@ struct SavedState {
 	void restore(ID3D11DeviceContext* c) {
 		c->IASetInputLayout(layout); c->IASetPrimitiveTopology(topo);
 		c->VSSetShader(vs, nullptr, 0); c->PSSetShader(ps, nullptr, 0); c->GSSetShader(gs, nullptr, 0);
-		c->PSSetConstantBuffers(0, 5, psCB); c->VSSetConstantBuffers(0, 3, vsCB); c->PSSetShaderResources(0, 17, psSRV); c->PSSetSamplers(0, 2, psSmp);
+		c->PSSetConstantBuffers(0, 6, psCB); c->VSSetConstantBuffers(0, 3, vsCB); c->PSSetShaderResources(0, 17, psSRV); c->PSSetSamplers(0, 2, psSmp);
 		c->RSSetState(rs); if (vpCount) c->RSSetViewports(vpCount, vp);
 		c->OMSetBlendState(bs, blendFactor, sampleMask); c->OMSetDepthStencilState(dss, stencilRef);
 		c->OMSetRenderTargets(1, &rtv, dsv);
@@ -99,7 +99,7 @@ class D3D11Renderer final : public GpuRenderer {
 public:
 	D3D11Renderer(ID3D11Device* d, ID3D11DeviceContext* c) : dev_(d), ctx_(c) { dev_->AddRef(); ctx_->AddRef(); }
 	~D3D11Renderer() override {
-		release(vs_); release(ps_); release(rayVs_); release(rayPs_); release(cbFrame_); release(cbLights_); release(cbRays_); release(rs_); release(dss_);
+		release(vs_); release(ps_); release(rayVs_); release(rayPs_); release(cbFrame_); release(cbLights_); release(cbFx_); release(cbRays_); release(rs_); release(dss_);
 		release(hitsRtv_); release(giSeedPs_); release(giStepPs_); release(giBlurPs_); release(cbGi_);
 		release(arSeedPs_); release(arStepPs_); release(arBlurPs_); release(cbAr_);
 		for (int i = 0; i < 2; ++i) { release(arRtv_[i]); release(arSrv_[i]); release(arTex_[i]); }
@@ -180,7 +180,7 @@ public:
 	bool canCastRays() const override { return rayOk_; }
 	std::uint64_t memoryBytes() const override {
 		return (std::uint64_t)kGpuMaxRays * hitsRows_ * 4 + (std::uint64_t)maskW_ * maskH_ * 2 + (std::uint64_t)tilesW_ * tilesH_ * 8 +
-			(std::uint64_t)indexCap_ * 2 + sizeof(FrameCB) + sizeof(LightCB) * kGpuMaxLights + imageBytes() + (std::uint64_t)layersCap_ * 16 + (std::uint64_t)giW_ * giH_ * 8 * 2 + (std::uint64_t)arTexW_ * arTexH_ * 8 * 2;
+			(std::uint64_t)indexCap_ * 2 + sizeof(FrameCB) + sizeof(LightCB) * kGpuMaxLights + (cbFx_ ? sizeof(float) * 16 * kGpuMaxLights : 0) + imageBytes() + (std::uint64_t)layersCap_ * 16 + (std::uint64_t)giW_ * giH_ * 8 * 2 + (std::uint64_t)arTexW_ * arTexH_ * 8 * 2;
 	}
 	std::string stats() const override {
 		return std::string(rayOk_ ? "ray pass ready" : "ray pass not available") + ", light rows recast on the card " + std::to_string(raysCast_) +
@@ -327,6 +327,15 @@ public:
 		fc.premultiply = f.premultiply ? 1.0f : 0.0f;
 		fc.maskX = f.maskX; fc.maskY = f.maskY; fc.maskW = f.fillMask ? f.maskW : 0; fc.maskH = f.fillMask ? f.maskH : 0;
 		fc.heights = heights ? 1u : 0u; fc.backdropHeight = heights ? f.backdropHeight : 0.0f;
+		fxOn_ = false;   // haze streaks or dust on any light: their values go to cbFx_ (made the first time they are used)
+		for (int i = 0; i < n && !fxOn_; ++i) fxOn_ = f.lights[i].fx[0] > 0 || f.lights[i].fx[1] > 0;
+		if (fxOn_ && !cbFx_) {
+			D3D11_BUFFER_DESC xd = {};
+			xd.Usage = D3D11_USAGE_DYNAMIC; xd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; xd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+			xd.ByteWidth = sizeof(float) * 16 * kGpuMaxLights;
+			if (FAILED(dev_->CreateBuffer(&xd, nullptr, &cbFx_))) fxOn_ = false;   // then the lights show without them
+		}
+		fc.fxOn = fxOn_ ? 1.0f : 0.0f;
 		ctx_->UpdateSubresource(cbFrame_, 0, nullptr, &fc, 0, 0);
 		passBytes_ += sizeof fc;
 		++passNo_;
@@ -383,6 +392,14 @@ public:
 			ctx_->Unmap(cbLights_, 0);
 		}
 		passBytes_ += sizeof(LightCB) * (std::uint64_t)n;
+		if (fxOn_) {   // haze streaks and dust: 16 floats per light, only while some light has them
+			D3D11_MAPPED_SUBRESOURCE ms = {};
+			if (FAILED(ctx_->Map(cbFx_, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) { err = "light effect buffer not writable"; return false; }
+			float* d = (float*)ms.pData;
+			for (int i = 0; i < n; ++i) std::memcpy(d + i * 16, f.lights[i].fx, sizeof(float) * 16);
+			ctx_->Unmap(cbFx_, 0);
+			passBytes_ += sizeof(float) * 16 * (std::uint64_t)n;
+		}
 		// tile light lists (lights move every frame, so they are rebuilt with every pass; a few microseconds)
 		gpuBuildTiles(f, tiles_);
 		if (!ensureTiles(tiles_.tilesX, tiles_.tilesY, (int)tiles_.indices.size(), err)) return false;
@@ -578,8 +595,8 @@ public:
 		}
 		if (cbAr_ && !arSteps_ && !regResult) ctx_->UpdateSubresource(cbAr_, 0, nullptr, &ac, 0, 0);   // none: the shading pass skips it
 		ctx_->VSSetShader(vs_, nullptr, 0); ctx_->PSSetShader(ps_, nullptr, 0); ctx_->GSSetShader(nullptr, nullptr, 0);
-		ID3D11Buffer* cbs[5] = { cbFrame_, cbLights_, nullptr, cbGi_, cbAr_ };
-		ctx_->PSSetConstantBuffers(0, 5, cbs);
+		ID3D11Buffer* cbs[6] = { cbFrame_, cbLights_, nullptr, cbGi_, cbAr_, fxOn_ ? cbFx_ : nullptr };
+		ctx_->PSSetConstantBuffers(0, 6, cbs);
 		bindImages();
 		ID3D11ShaderResourceView* srvs[10] = { hitsSrv_, maskSrv_, tilesSrv_, indexSrv_, layersSrv_, giResult, arResult, regResult, fading ? prevSrv_ : nullptr, fading ? timeSrv_ : nullptr };
 		ctx_->PSSetShaderResources(0, 10, srvs);
@@ -834,6 +851,7 @@ private:
 	D3D_FEATURE_LEVEL level_ = D3D_FEATURE_LEVEL_10_0;
 	ID3D11VertexShader* vs_ = nullptr; ID3D11PixelShader* ps_ = nullptr;
 	ID3D11Buffer* cbFrame_ = nullptr; ID3D11Buffer* cbLights_ = nullptr;
+	ID3D11Buffer* cbFx_ = nullptr; bool fxOn_ = false;   // haze streaks and dust (b5), made when first used
 	ID3D11RasterizerState* rs_ = nullptr; ID3D11DepthStencilState* dss_ = nullptr;
 	ID3D11Texture2D* hitsTex_ = nullptr; ID3D11ShaderResourceView* hitsSrv_ = nullptr; ID3D11RenderTargetView* hitsRtv_ = nullptr; int hitsRows_ = 0;
 	ID3D11VertexShader* rayVs_ = nullptr; ID3D11PixelShader* rayPs_ = nullptr; ID3D11Buffer* cbRays_ = nullptr;

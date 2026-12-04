@@ -391,7 +391,14 @@ void Extension::SetLightArea(int p0, float p1, float p2, int p3, int p4) {
 	if (!lx->engine.setArea(p0, p1 / 100.0f) || !lx->engine.setAreaFill(p0, p2, p3 != 0, p4 != 0)) fail(*lx, "Area light: no such light", p0);
 }
 float Extension::LightArea(int p0) { auto* l = lx->engine.find(p0); return l ? l->area * 100.0f : 0.0f; }
-void Extension::SetLightHaze(int p0, float p1) { if (!lx->engine.setHaze(p0, p1 / 100.0f)) fail(*lx, "Haze: no such light", p0); }
+void Extension::SetLightHaze(int p0, float p1, float p2) {
+	if (!lx->engine.setHaze(p0, p1 / 100.0f) || !lx->engine.setHazeStreaks(p0, p2 / 100.0f)) fail(*lx, "Haze: no such light", p0);
+}
+float Extension::LightHazeStreaks(int p0) { auto* l = lx->engine.find(p0); return l ? l->hazeStreaks * 100.0f : 0.0f; }
+void Extension::SetLightDust(int p0, float p1, float p2, float p3, float p4, float p5, float p6, float p7) {
+	if (!lx->engine.setDust(p0, p1, p2, p3, p4, p5, p6, p7 / 100.0f)) fail(*lx, "Dust particles: no such light", p0);
+}
+float Extension::LightDust(int p0) { auto* l = lx->engine.find(p0); return l ? l->dust : 0.0f; }
 float Extension::LightSoftShadow(int p0) { auto* l = lx->engine.find(p0); return l ? l->shadowSoftness : 0.0f; }
 float Extension::LightHaze(int p0) { auto* l = lx->engine.find(p0); return l ? l->haze * 100.0f : 0.0f; }
 
@@ -585,24 +592,38 @@ float Extension::LightBrightness(int p0) { auto* l = lx->engine.find(p0); return
 float Extension::Ambient() { return lx->engine.ambient() * 100.0f; }
 int Extension::AmbientColor() { return (int)toColorRef(lx->engine.ambientColor()); }
 int Extension::LightColor(int p0) { auto* l = lx->engine.find(p0); return l ? (int)toColorRef(l->color) : 0; }
-// The drawing method in use: "gpu", "direct", "rectangles", "alpha lock", "alpha surface", or "none" before the first draw.
 // What Lumen holds in memory, by part: processor memory first, then the graphics card's.
-const TCHAR* Extension::MemoryUsage() {
-	LumenState& S = *lx;
-	const auto m = S.engine.memory();
-	const double MB = 1048576.0;
-	std::size_t images = S.imageCacheBytes, ext = 0;
-	for (const auto& kv : S.extCasters) ext += kv.second.tiles.capacity() * sizeof(kv.second.tiles[0]);
-	std::size_t gpu = 0, cpuTex = 0;
+struct MemoryParts { lumen::Engine::Memory m; std::size_t images = 0, ext = 0, cpuTex = 0, gpu = 0, cpu = 0; };
+static MemoryParts memoryParts(LumenState& S) {
+	MemoryParts r; r.m = S.engine.memory();
+	r.images = S.imageCacheBytes;
+	for (const auto& kv : S.extCasters) r.ext += kv.second.tiles.capacity() * sizeof(kv.second.tiles[0]);
 	if (const LumenGfx* G = S.gfx) {
-		gpu += (std::size_t)G->directW * G->directH * 4;          // direct method: the texture
-		cpuTex += (std::size_t)G->directW * G->directH * 5;       // ... and its memory surface (colour + alpha)
-		cpuTex += G->lastFull.capacity() * 4;
+		r.gpu += (std::size_t)G->directW * G->directH * 4;
+		r.cpuTex += (std::size_t)G->directW * G->directH * 5 + G->lastFull.capacity() * 4;
 #if defined(_WIN32) && defined(FUSION_INTERNAL_ACCESS)
-		if (G->gpu) gpu += (std::size_t)G->gpu->memoryBytes() + (std::size_t)G->gpuW * G->gpuH * 4;
+		if (G->gpu) r.gpu += (std::size_t)G->gpu->memoryBytes() + (std::size_t)G->gpuW * G->gpuH * 4;
 #endif
 	}
-	const std::size_t cpu = m.wallGrids + m.lightCaches + m.lightmap + images + ext + cpuTex;
+	r.cpu = r.m.wallGrids + r.m.lightCaches + r.m.lightmap + r.images + r.ext + r.cpuTex;
+	return r;
+}
+// Everything Lumen holds, processor and graphics card, in MB.
+float Extension::MemoryTotal() { const MemoryParts p = memoryParts(*lx); return (float)((p.cpu + p.gpu) / 1048576.0); }
+// The light images (masks and projections) as read from the animations, in MB: grows with every frame used, up to the
+// "Light image memory limit" property.
+float Extension::MemoryImages() { return (float)(lx->imageCacheBytes / 1048576.0); }
+// What Lumen took of the processor in the last frame (its update and its drawing), in milliseconds. The graphics card's
+// time is in DebugInfo.
+float Extension::ProcessingTime() { return (float)(lx->lastRenderMs + lx->drawMs); }
+int Extension::ObjectLumenLayer(int p0) { return lx->engine.casterLayer(p0); }
+
+const TCHAR* Extension::MemoryReport() {
+	LumenState& S = *lx;
+	const MemoryParts p = memoryParts(S);
+	const auto& m = p.m;
+	const double MB = 1048576.0;
+	const std::size_t images = p.images, ext = p.ext, gpu = p.gpu, cpuTex = p.cpuTex, cpu = p.cpu;
 	char b[640];
 	std::snprintf(b, sizeof b,
 		"Lumen memory: %.1f MB in total. Processor: wall grids %.1f MB (%d layers, %d px cells; %s), light data %.1f MB, "
@@ -613,16 +634,17 @@ const TCHAR* Extension::MemoryUsage() {
 	return text(S, b);
 }
 
+// The drawing method in use: "gpu", "direct", "rectangles", "alpha lock", "alpha surface", or "none" before the first draw.
 const TCHAR* Extension::RenderMethod() { return text(*lx, lx->strategy < 0 ? std::string("none") : std::string(methodName(lx->strategy))); }
 
 const TCHAR* Extension::DebugInfo() {
 	LumenState& S = *lx;
-	int effSoft = 0, effHaze = 0;
+	int effSoft = 0, effHaze = 0, effStreaks = 0, effDust = 0;
 	int effArea = 0, effSpill = 0;
 	const auto& af = S.engine.areaFades();
 	const std::string fadeText = af.entered + af.opened + af.shut == 0 ? std::string() :
 		" (fades started: " + std::to_string(af.entered) + " entering an area, " + std::to_string(af.opened) + " opening (a door), " + std::to_string(af.shut) + " closing)";
-	S.engine.forEachEnabledLight([&](const lumen::Light& L) { effSoft += L.shadowSoftness > 0; effHaze += L.haze > 0; effArea += L.area > 0; effSpill += L.spill > 0; });
+	S.engine.forEachEnabledLight([&](const lumen::Light& L) { effSoft += L.shadowSoftness > 0; effHaze += L.haze > 0; effStreaks += L.haze > 0 && L.hazeStreaks > 0; effDust += L.dust > 0 && L.dustBrightness > 0; effArea += L.area > 0; effSpill += L.spill > 0; });
 	char giText[64] = "off";
 	if (S.engine.giStrength() > 0) std::snprintf(giText, sizeof giText, "%.0f%%, reach %.0f px, depth %.0f", S.engine.giStrength() * 100.0f, S.engine.giReach(), S.engine.giDepth());
 	const lumen::Stats& st = S.engine.stats();
@@ -648,7 +670,7 @@ const TCHAR* Extension::DebugInfo() {
 		"gpu: %s, direct: %s, color %s, last update %d uploads, write %.2f upload %.2f ms, "
 		"uploads %ld skipped %ld deferred %ld, frame skipping up to %d (skipped %ld, calculation %.2f ms on %d threads, upload cost %.1f ms), "
 		"backdrops %s (%s, %s, %s): tiles %d queued %d, cells %ld, tests %ld, re-check %.3f ms per frame (%d tiles in reach, round every %.1f s; %ld tiles checked, %ld changed, %.2f us per Fusion test), "
-		"extension masks: %s (%.3f ms per frame), light images: %s (%d playing, %d cached, %.1f of %.0f MB%s), scene check: %s, effects: soft shadow on %d lights, haze on %d, area light on %d%s, light spill on %d, global illumination %s (Direct3D 11 GPU method only), files: crash report %s, log files written %ld, crash fallback %s, always-on log %s (%s), handles %ld draws %ld (last frame %d) frame surface changes %d, display %s (full redraws %ld%s, zone draws %ld, clip at full redraw %s, at zone draw %s, draw %.2f ms, frames [%s]), standard drawing %s (%s, %ld draws, last frame: %ld pixels redrawn by Fusion, %ld of them back to the scene, %d screen zones, %ld pixels), ambient-only scrolls %ld",
+		"extension masks: %s (%.3f ms per frame), light images: %s (%d playing, %d cached, %.1f of %.0f MB%s), scene check: %s, effects: soft shadow on %d lights, haze on %d (streaks on %d), dust on %d, area light on %d%s, light spill on %d, global illumination %s (Direct3D 11 GPU method only), files: crash report %s, log files written %ld, crash fallback %s, always-on log %s (%s), handles %ld draws %ld (last frame %d) frame surface changes %d, display %s (full redraws %ld%s, zone draws %ld, clip at full redraw %s, at zone draw %s, draw %.2f ms, frames [%s]), standard drawing %s (%s, %ld draws, last frame: %ld pixels redrawn by Fusion, %ld of them back to the scene, %d screen zones, %ld pixels), ambient-only scrolls %ld",
 		st.lightsTotal, st.lightsVisible, st.lightsRecomputed, S.engine.lightsWaiting() ? (", waiting for walls to be read " + std::to_string(S.engine.lightsWaiting())).c_str() : "", st.raysCast, st.raysGpu, st.composes,
 		S.engine.mapWidth(), S.engine.mapHeight(), S.engine.settings().divisor,
 		S.winW, S.winH, S.lastRenderMs, S.lastMaskMs, methodName(S.strategy), S.strategyConfirmed ? " (confirmed)" : "",
@@ -659,7 +681,7 @@ const TCHAR* Extension::DebugInfo() {
 		S.lastUploads, S.encodeMs + S.writeMs, S.loadMs,
 		S.uploads, S.uploadsSkipped, S.uploadsDeferred, S.frameSkipMax, S.framesSkipped, S.lastCalcMs, S.engine.threads() + 1, S.avgFullMs,
 		S.backdropObstacles ? "on" : "off", S.backdropStatus.c_str(), S.bdMeaningNote.c_str(), S.bdLayerNote.c_str(), S.scanner.tilesDone(), S.scanner.tilesQueued(),
-		S.scanner.cellsFound(), S.scanner.tests(), S.bdRecheckMs, S.scanner.sweepTiles(), S.recheckSweepSec, S.scanner.tilesRechecked(), S.scanner.tilesChanged(), S.bdTestUs, extText.c_str(), S.lastExtMs, S.imageNote.c_str(), (int)S.imagePlayers.size(), (int)S.imageCache.size(), S.imageCacheBytes / 1048576.0, S.imageCacheLimit / 1048576.0, S.imagesLetGo ? (", let go " + std::to_string(S.imagesLetGo)).c_str() : "", S.sceneCheckText.c_str(), effSoft, effHaze, effArea, fadeText.c_str(), effSpill, giText, g_crashPath.empty() ? std::string("not set up").c_str() : ("armed (" + std::filesystem::path(g_crashPath).string() + ")").c_str(), S.logFilesWritten, g_crashMemory ? "on" : "off", g_logFiles ? "on" : "off", ("Lumen-*" + g_fileTag).c_str(), S.handles, S.draws, S.drawsLastFrame, S.frameSurfaceChanges,
+		S.scanner.cellsFound(), S.scanner.tests(), S.bdRecheckMs, S.scanner.sweepTiles(), S.recheckSweepSec, S.scanner.tilesRechecked(), S.scanner.tilesChanged(), S.bdTestUs, extText.c_str(), S.lastExtMs, S.imageNote.c_str(), (int)S.imagePlayers.size(), (int)S.imageCache.size(), S.imageCacheBytes / 1048576.0, S.imageCacheLimit / 1048576.0, S.imagesLetGo ? (", let go " + std::to_string(S.imagesLetGo)).c_str() : "", S.sceneCheckText.c_str(), effSoft, effHaze, effStreaks, effDust, effArea, fadeText.c_str(), effSpill, giText, g_crashPath.empty() ? std::string("not set up").c_str() : ("armed (" + std::filesystem::path(g_crashPath).string() + ")").c_str(), S.logFilesWritten, g_crashMemory ? "on" : "off", g_logFiles ? "on" : "off", ("Lumen-*" + g_fileTag).c_str(), S.handles, S.draws, S.drawsLastFrame, S.frameSurfaceChanges,
 		S.softwareDisplay ? "standard" : "direct3d", S.redisplays, S.alwaysRedisplay ? ", every frame" : ", only on changes", S.zoneDraws, S.clipFull.c_str(), S.clipZone.c_str(), S.drawMs, S.frameTrace.c_str(),
 		!S.softDrawing ? "fusion" : S.softActive ? "lumen (experimental)" : "fusion", G ? G->softNote.c_str() : "-", S.softDraws, G ? G->soft.changedPixels() : 0L, G ? G->soft.restoredPixels() : 0L, S.softZones, S.softZonePixels, S.uniformMoves);
 	// What Lumen costs the machine (last full second), first, after any warning.

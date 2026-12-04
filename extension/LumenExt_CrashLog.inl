@@ -54,7 +54,7 @@ static std::string ascii(const TCHAR* t) { std::string o; if (t) for (; *t; ++t)
 static std::string stateText(Extension& e, const char* nl) {
 	const std::string method = ascii(e.RenderMethod());
 	const std::string info = ascii(e.DebugInfo());
-	const std::string mem = ascii(e.MemoryUsage());
+	const std::string mem = ascii(e.MemoryReport());
 	const std::string err = ascii(e.LastError());
 	std::string steps; for (const auto& l : g_recent) steps += std::string("  ") + l + nl;
 	return std::string("Lumen build ") + kBuildId + nl + "Render method: " + method + nl + nl + "DebugInfo:" + nl + info + nl + nl + mem + nl + nl +

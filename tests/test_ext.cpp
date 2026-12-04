@@ -412,6 +412,7 @@ int main() {
 		x.AddShadowCasterObject(&obj);
 		const int loads0 = g_bankLocks, maskCalls0 = g_maskCalls;
 		x.LumenHandle();
+		CHECK(x.ObjectLumenLayer((int)obj.fixed) == 0 && x.ObjectLumenLayer(0x7777) == -1);   // its Lumen layer; -1 = casts no shadow
 		const auto& g = x.lx->engine.grid();
 		CHECK(g.solid(0, 300 / CELL, 200 / CELL));                                   // centre
 		CHECK(!g.solid(0, 291 / CELL, 191 / CELL) && !g.solid(0, 309 / CELL, 209 / CELL)); // corners of the bounding box are see-through
@@ -1150,10 +1151,18 @@ int main() {
 		x.SetLightShadowLayer(77, 4);
 		x.ClearObstacles(-1); x.LumenHandle(); CHECK(!x.LightInsideObstacle(77));   // -1 = every layer
 		// per light effects: soft shadow (pixels) and haze (0 to 100) round-trip through the expressions
-		x.SetLightSoftShadow(77, 24); x.SetLightHaze(77, 35);
+		x.SetLightSoftShadow(77, 24); x.SetLightHaze(77, 35, 0);
 		CHECK(std::fabs(x.LightSoftShadow(77) - 24) < 1e-4f && std::fabs(x.LightHaze(77) - 35) < 1e-3f);
-		CHECK(std::wcsstr(x.DebugInfo(), L"effects: soft shadow on 1 lights, haze on 1") != nullptr);
+		CHECK(std::wcsstr(x.DebugInfo(), L"effects: soft shadow on 1 lights, haze on 1 (streaks on 0), dust on 0") != nullptr);
 		x.SetLightSoftShadow(12345, 3); CHECK(std::wcsstr(x.LastError(), L"Soft shadow: no such light") != nullptr);
+		// haze streaks (percent) and dust (density, sizes, speeds, direction, brightness in percent)
+		x.SetLightHaze(77, 35, 40); CHECK(std::fabs(x.LightHazeStreaks(77) - 40) < 1e-3f && std::fabs(x.LightHaze(77) - 35) < 1e-3f);
+		x.SetLightDust(77, 3, 1, 2, 5, 9, -1, 50);
+		{ const auto* d = x.lx->engine.find(77); CHECK(std::fabs(x.LightDust(77) - 3) < 1e-4f && d->dustSizeMax == 2 && d->dustSpeedMax == 9 && d->dustDirection < 0 && std::fabs(d->dustBrightness - 0.5f) < 1e-6f); }
+		x.SetLightDust(12345, 1, 1, 1, 1, 1, 0, 1); CHECK(std::wcsstr(x.LastError(), L"Dust particles: no such light") != nullptr);
+		x.SetLightDust(77, 0, 1, 2, 5, 9, -1, 50); x.SetLightHaze(77, 35, 0);
+		// performance: memory in MB (everything, and the light images of it) and the processor time of a frame
+		CHECK(x.MemoryTotal() > 0 && x.MemoryImages() >= 0 && x.MemoryImages() <= x.MemoryTotal() && x.ProcessingTime() >= 0);
 		x.SetLightArea(77, 60, 0.3f, 0, 0); CHECK(std::fabs(x.LightArea(77) - 60) < 1e-3f && std::wcsstr(x.DebugInfo(), L"area light on 1") != nullptr);
 		x.SetLightArea(77, 500, 0.5f, 1, 1); CHECK(x.lx->engine.find(77)->areaHide); CHECK(x.lx->engine.find(77)->areaShadows && std::fabs(x.lx->engine.find(77)->areaFade - 0.5f) < 1e-6f);
 		x.SetLightSpill(77, 30); CHECK(std::fabs(x.LightSpill(77) - 30) < 1e-3f && std::wcsstr(x.DebugInfo(), L"light spill on 1") != nullptr); x.SetLightSpill(77, 0); CHECK(std::fabs(x.LightArea(77) - 100) < 1e-3f);
@@ -1177,11 +1186,11 @@ int main() {
 		RunHeader rs, rh2; rs.rhFrame = &small; rh2.rhFrame = &huge; EDITDATA es, eh; RunObject os, oh;
 		Extension xs(&rs, &os, &es), xh(&rh2, &oh, &eh);
 		auto wallMB = [](int w, int h, int c) { return std::ceil((double)w / c) * std::ceil((double)h / c) * 2.0 / 1048576.0; };   // 1 byte per cell for each of two layer grids (the GPU map lives only on the card)
-		CHECK(xs.lx->engine.grid().cell() == 2 && std::wcsstr(xs.MemoryUsage(), L"2 px cells") != nullptr);
+		CHECK(xs.lx->engine.grid().cell() == 2 && std::wcsstr(xs.MemoryReport(), L"2 px cells") != nullptr);
 		const int ch = xh.lx->engine.grid().cell();
 		CHECK(ch > 2 && wallMB(20000, 20000, ch) <= 64.0 && wallMB(20000, 20000, ch - 1) > 64.0);   // the finest that fits
 		CHECK(std::wcsstr(xh.LastError(), L"2 px requested") != nullptr && std::wcsstr(xh.DebugInfo(), L"") != nullptr);
-		{ const std::wstring mu = xh.MemoryUsage(); CHECK(mu.find(L"2 px requested") != std::wstring::npos && mu.find(L"Lumen memory: ") == 0); }
+		{ const std::wstring mu = xh.MemoryReport(); CHECK(mu.find(L"2 px requested") != std::wstring::npos && mu.find(L"Lumen memory: ") == 0); }
 		{   // a 10,240 x 6,000 map: 2 px cells fit the budget (1 byte per wall cell), 1 px does not
 			Frame fm; fm.hdr.Width = 10240; fm.hdr.Height = 6000; RunHeader rm; rm.rhFrame = &fm; EDITDATA em; RunObject om;
 			g_props["Shadow precision (px)"] = L"1";
@@ -1198,7 +1207,7 @@ int main() {
 		  x1.AddObstacleRect(100, 100, 3, 3, 0); x1.LumenHandle(); CHECK(x1.lx->engine.grid().solid(0, 102, 102));
 		  x1.SetShadowPrecision(4); x1.LumenHandle();
 		  CHECK(x1.lx->engine.grid().cell() == 4 && x1.lx->engine.grid().solid(0, 101 / 4, 101 / 4));   // rectangles stamped again
-		  CHECK(std::wcsstr(x1.MemoryUsage(), L"4 px cells") != nullptr); }
+		  CHECK(std::wcsstr(x1.MemoryReport(), L"4 px cells") != nullptr); }
 		g_props = kDefaultProps;
 
 		setenv("TMPDIR", dir1.c_str(), 1);

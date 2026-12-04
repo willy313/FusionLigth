@@ -61,6 +61,14 @@ struct Light {
 	// Per light effects (Direct3D 11 graphics card shading only; other render methods ignore them):
 	float shadowSoftness = 0;    // soft shadow: the light's size in pixels (0 = hard shadows, up to 255)
 	float haze = 0;              // haze: 0..1, a veil of the light's colour over what it lights (light in the air)
+	float hazeStreaks = 0;       // haze streaks: 0..1, rays of thicker and thinner haze round the light, slowly drifting
+	// dust: lit specks floating in the light (only where it reaches), in three layers of different speeds
+	float dust = 0;              // particles per 100 x 100 pixels (0 = none)
+	float dustSizeMin = 1, dustSizeMax = 3;      // their size in pixels (whatever the light's size)
+	float dustSpeedMin = 4, dustSpeedMax = 12;   // pixels per second
+	float dustDirection = -1;    // drift in degrees (Fusion's angles); below 0: no drift, they float about where they are
+	float dustBrightness = 0.5f; // 0..1
+	bool effectsMove() const { return (haze > 0 && hazeStreaks > 0) || (dust > 0 && dustBrightness > 0); }
 	float area = 0;              // area light: 0..1 of its brightness, filling the whole enclosed space the light is in
 	float areaFade = 0.3f;       // area light: seconds the fill takes to change when the lit space changes (0 = at once)
 	bool areaHide = false;       // area light: everything outside its fill is dark (other lights, spill, bounced light)
@@ -210,6 +218,8 @@ public:
 	bool setSoftness(int id, float px);
 	bool setShadowSoftness(int id, float px);   // soft shadow (0 = hard)
 	bool setHaze(int id, float amount);         // 0..1
+	bool setHazeStreaks(int id, float amount);  // 0..1
+	bool setDust(int id, float density, float sizeMin, float sizeMax, float speedMin, float speedMax, float direction, float brightness);
 	bool setArea(int id, float amount);         // area light, 0..1
 	bool setAreaFill(int id, float fadeSeconds, bool shadows, bool hideOutside = false);   // area light: fade time, the light
 	                                                                                     // drawn too, all light outside the fill hidden

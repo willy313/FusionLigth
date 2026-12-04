@@ -1769,6 +1769,82 @@ static void test_global_illumination() {
 	}
 }
 
+static void test_dust_and_streaks() {
+	// Haze streaks and dust (graphics card shading only): their values, their look in gpuReferencePixel, redrawing.
+	Engine e(800, 800, S(2)); e.setGpuMode(true);
+	Light L = mk(1, 400, 400, 300); L.edge = 0; L.falloff = 0.1f; e.setLight(L);
+	e.render(View{ 0, 0, 800, 800 });
+	GpuFrame f0; e.gpuFrame(f0);
+	bool zero = true; for (float v : f0.lights[0].fx) zero = zero && v == 0;
+	CHECK(zero);                                                         // neither: nothing for the card (it skips them)
+	e.advanceTime(0.1); CHECK(!e.render(View{ 0, 0, 800, 800 }));       // and no redrawing for the time
+	// streaks need haze: without it they send nothing
+	e.setHazeStreaks(1, 0.8f); e.render(View{ 0, 0, 800, 800 });
+	GpuFrame f1; e.gpuFrame(f1); CHECK(f1.lights[0].fx[0] == 0);
+	e.setHaze(1, 0.5f); e.render(View{ 0, 0, 800, 800 });
+	GpuFrame f2; e.gpuFrame(f2); CHECK(f2.lights[0].fx[0] > 0.79f && f2.lights[0].fx[1] == 0);
+	{   // streaks: the haze thicker and thinner round the light, about as much in all
+		const GpuLight& G = f2.lights[0];
+		float lo = 9, hi = 0, sum = 0; const int n = 720;
+		for (int k = 0; k < n; ++k) {
+			const float a = k * 6.2831853f / n, m = gpuStreaks(G, 400 + 100 * std::cos(a), 400 + 100 * std::sin(a));
+			lo = std::min(lo, m); hi = std::max(hi, m); sum += m;
+		}
+		CHECK(lo < 0.5f && hi > 1.5f && std::fabs(sum / n - 1) < 0.2f);
+		GpuLight flat = G; flat.fx[0] = 0; CHECK(gpuStreaks(flat, 450, 420) == 1);
+	}
+	e.advanceTime(0.1); CHECK(e.render(View{ 0, 0, 800, 800 }));        // streaks drift: drawn again as time passes
+	GpuFrame f3; e.gpuFrame(f3); CHECK(f3.lights[0].fx[11] != f2.lights[0].fx[11]);
+	e.setHaze(1, 0); e.setHazeStreaks(1, 0);
+	// dust: 2 per 100 x 100 pixels, 3 pixels, drifting right at 10 px/s
+	CHECK(e.setDust(1, 2, 3, 3, 10, 10, 0, 1.0f) && !e.setDust(99, 2, 3, 3, 10, 10, 0, 1));
+	e.render(View{ 0, 0, 800, 800 });
+	GpuFrame fa; e.gpuFrame(fa);
+	const GpuLight& D = fa.lights[0];
+	CHECK(D.fx[1] == 1 && D.fx[2] == 3 && D.fx[3] == 3 && std::fabs(D.fx[10] - 100 * std::sqrt(1.5f)) < 0.01f);
+	{   // about the density asked for: summed coverage over 600 x 600 pixels = particles x their area x their brightness
+		float sum = 0;
+		for (int y = 100; y < 700; ++y) for (int x = 100; x < 700; ++x) sum += gpuDust(D, x + 0.5f, y + 0.5f, 1.0f);
+		const float expect = 2 * 36 * 3.14159f * 1.5f * 1.5f * 0.7f;   // 72 particles, radius 1.5, brightness 0.4..1
+		CHECK(sum > expect * 0.6f && sum < expect * 1.4f);
+	}
+	{   // the same size whatever the light's size, and lit only where the light reaches
+		Light big = mk(1, 400, 400, 390); big.edge = 0; big.falloff = 0.1f; e.setLight(big);
+		e.setDust(1, 2, 3, 3, 10, 10, 0, 1.0f);
+		e.render(View{ 0, 0, 800, 800 }); GpuFrame fb; e.gpuFrame(fb);
+		CHECK(fb.lights[0].fx[10] == D.fx[10] && fb.lights[0].fx[2] == 3);
+		e.addObstacle(0, { 500, 300, 520, 500 });                       // a wall: its shadow to the right
+		e.render(View{ 0, 0, 800, 800 }); GpuFrame fw; e.gpuFrame(fw);
+		GpuFrame plain = fw; for (auto& g : plain.lights) for (float& v : g.fx) v = 0;
+		int litDiff = 0, shadowDiff = 0, outDiff = 0;
+		for (int j = 0; j < 400; ++j) for (int i = 0; i < 400; ++i) {
+			const float wx = fw.originX + (i + 0.5f) * fw.pixel, wy = fw.originY + (j + 0.5f) * fw.pixel;
+			if (gpuReferencePixel(fw, i, j) == gpuReferencePixel(plain, i, j)) continue;
+			const float dx = wx - 400, dy = wy - 400;
+			if (dx * dx + dy * dy > 395.0f * 395.0f) ++outDiff;
+			else if (wx > 540 && std::fabs(wy - 400) < 60) ++shadowDiff;
+			else ++litDiff;
+		}
+		CHECK(litDiff > 50 && shadowDiff == 0 && outDiff == 0);
+	}
+	{   // drifting right: the layers' offsets grow along x, none along y
+		e.advanceTime(2); e.render(View{ 0, 0, 800, 800 }); GpuFrame fd; e.gpuFrame(fd);
+		CHECK(fd.lights[0].fx[4] > 0 && std::fabs(fd.lights[0].fx[5]) < 1e-3f && fd.lights[0].fx[4] < fd.lights[0].fx[8] + 1e-3f);
+		// no direction: they float about where they are (no drift, the wobble turns)
+		e.setDust(1, 2, 3, 3, 10, 10, -1, 1.0f); e.render(View{ 0, 0, 800, 800 }); GpuFrame fn; e.gpuFrame(fn);
+		CHECK(fn.lights[0].fx[4] == 0 && fn.lights[0].fx[5] == 0 && fn.lights[0].fx[12] != 0);
+	}
+	{   // after hours of play the values stay small (wrapped), so the card's floats keep their precision
+		e.advanceTime(36000); e.setDust(1, 2, 3, 3, 50, 80, 45, 1.0f); e.render(View{ 0, 0, 800, 800 }); GpuFrame fh; e.gpuFrame(fh);
+		CHECK(std::fabs(fh.lights[0].fx[8]) <= fh.lights[0].fx[10] * kFxWrap && fh.lights[0].fx[12] >= 0 && fh.lights[0].fx[12] < 6.3f);
+	}
+	// values kept in range
+	e.setDust(1, -5, 9, 2, 30, 10, 90, 2.0f);
+	const Light* q = e.find(1);
+	CHECK(q->dust == 0 && q->dustSizeMin == 2 && q->dustSizeMax == 9 && q->dustSpeedMin == 10 && q->dustSpeedMax == 30 && q->dustBrightness == 1);
+	CHECK(!q->effectsMove());                                            // no density: nothing moves
+}
+
 static void test_light_effects() {
 	// Soft shadow and haze, in the graphics card's shading (gpuReferencePixel; the shader mirrors it line for line).
 	auto frameFor = [](float soft, float haze, GpuFrame& f, Engine& e) {
@@ -2202,7 +2278,7 @@ int main() {
 	test_light_against_wall(); test_heights(); test_covered_light(); test_culling_and_cache(); test_selective_invalidation();
 	test_upsert_and_limits(); test_brightness_sum_clamps(); test_attachment(); test_dynamic_caster();
 	test_clear_obstacles_and_resize(); test_divisors(); test_set_divisor(); test_huge_radius(); test_shaped_casters(); test_resize_changes_cell();
-	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_backdrop_recheck(); test_align(); test_mask_decoders(); test_direct_writers(); test_gpu_matches_cpu(); test_uniform_scroll(); test_soft_compositor(); test_gpu_tiles_edges(); test_gpu_rays(); test_light_shapes(); test_light_images(); test_light_effects(); test_global_illumination(); test_area_light();
+	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_backdrop_recheck(); test_align(); test_mask_decoders(); test_direct_writers(); test_gpu_matches_cpu(); test_uniform_scroll(); test_soft_compositor(); test_gpu_tiles_edges(); test_gpu_rays(); test_light_shapes(); test_light_images(); test_light_effects(); test_dust_and_streaks(); test_global_illumination(); test_area_light();
 	std::printf("%d checks, %d failed\n", g_checks, g_fail);
 	bench();
 	return g_fail ? 1 : 0;

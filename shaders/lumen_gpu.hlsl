@@ -16,7 +16,8 @@ cbuffer Frame : register(b0)
 	int4 gMask;            // obstacle mask: x, y (first cell), width, height (cells)
 	float gBackdropHeight; // heights: backdrop walls' height in pixels (0 = full height)
 	uint gHeights;         // 1 = heights in use: gShortTex and gShortHits hold the short casters and their shadows
-	float2 gFramePad;
+	float gFxOn;           // 1 = gFx holds the lights' haze streaks and dust (some light has them)
+	float gFramePad;
 };
 
 struct LightData
@@ -32,6 +33,13 @@ struct LightData
 cbuffer Lights : register(b1)
 {
 	LightData gLights[1024];
+};
+
+// Haze streaks and dust: 4 per light, in gLights' order (GpuLight::fx; the notes above fxHash in core/lumen_gpu.hpp).
+// Only bound and read while gFxOn = 1.
+cbuffer LightFx : register(b5)
+{
+	float4 gFx[4096];
 };
 
 Texture2D<float> gHits : register(t0);    // one row per light: distance to the first blocking cell, per ray
@@ -445,6 +453,66 @@ float FillAt(float2 p, out float3 rgb)
 	return min(1.0, v1 + v2);
 }
 
+// ---------------------------------------------------------------------------------------- haze streaks and dust particles
+// fxHash, fxMix, fxNoise, gpuStreaks, gpuDust in core/lumen_gpu.hpp, line for line.
+static const int FX_WRAP = 64;   // kFxWrap
+uint FxHash(uint a, uint b, uint c)
+{
+	uint x = (a * 73856093u) ^ (b * 19349663u) ^ (c * 83492791u);
+	x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+	return x;
+}
+uint FxMix(uint x) { x ^= x >> 15; x *= 0x2c1b3c6du; x ^= x >> 12; x *= 0x297a2d39u; x ^= x >> 15; return x; }
+uint PosMod(int a, int n) { return (uint)(((a % n) + n) % n); }
+float FxH(int i, int k, int n) { return (float)(FxHash(PosMod(i, n), PosMod(k, FX_WRAP), (uint)n) & 0xFFFFu) / 65535.0; }
+float FxNoise(float u, float t, int n)
+{
+	const float fu0 = floor(u), ft0 = floor(t);
+	const int i0 = (int)fu0, t0 = (int)ft0;
+	float fu = u - fu0, ft = t - ft0;
+	fu = fu * fu * (3 - 2 * fu); ft = ft * ft * (3 - 2 * ft);
+	const float a = FxH(i0, t0, n) + (FxH(i0 + 1, t0, n) - FxH(i0, t0, n)) * fu;
+	const float b = FxH(i0, t0 + 1, n) + (FxH(i0 + 1, t0 + 1, n) - FxH(i0, t0 + 1, n)) * fu;
+	return a + (b - a) * ft;
+}
+// the haze at w is multiplied by this (s = the light's streaks, lp = its position)
+float Streaks(float s, float t, float2 w, float2 lp)
+{
+	const float u = (atan2(w.y - lp.y, w.x - lp.x) / 6.2831853 + 0.5) * 128.0;
+	const float p = (FxNoise(u, t, 128) + 0.5 * FxNoise(u * 2, t, 256)) / 1.5;
+	return max(0.0, 1 + s * (2 * p - 1) * 1.5);
+}
+// how much of the light's dust is at w, 0..1
+float Dust(uint row, float2 w)
+{
+	const float4 f0 = gFx[row * 4], f1 = gFx[row * 4 + 1], f2 = gFx[row * 4 + 2], f3 = gFx[row * 4 + 3];
+	const float G = f2.z, amp = f3.w;
+	float d = 0;
+	[loop] for (int k = 0; k < 3; ++k)
+	{
+		const float2 off = k == 0 ? f1.xy : k == 1 ? f1.zw : f2.xy;
+		const float ph = k == 0 ? f3.x : k == 1 ? f3.y : f3.z;
+		const float2 q = w - off;
+		const int cx = (int)floor(q.x / G), cy = (int)floor(q.y / G);
+		[unroll] for (int ny = -1; ny <= 1; ++ny)
+		[unroll] for (int nx = -1; nx <= 1; ++nx)
+		{
+			const int x = cx + nx, y = cy + ny;
+			const uint h1 = FxHash(PosMod(x, FX_WRAP), PosMod(y, FX_WRAP), (uint)(k + 1));
+			const uint h2 = FxMix(h1);
+			const float r0 = (float)(h1 & 0xFFFFu) / 65536.0, r1 = (float)(h1 >> 16) / 65536.0;
+			const float r2 = (float)(h2 & 0xFFu) / 256.0, r3 = (float)((h2 >> 8) & 0xFFu) / 256.0;
+			const float r4 = (float)((h2 >> 16) & 0xFFu) / 255.0, r5 = (float)(h2 >> 24) / 255.0;
+			const float2 p = float2((x + 0.15 + 0.7 * r0) * G + amp * sin(ph + 6.2831853 * r2),
+			                        (y + 0.15 + 0.7 * r1) * G + amp * cos(ph + 6.2831853 * r3));
+			const float r = 0.5 * (f0.z + (f0.w - f0.z) * r4), re = max(r, 0.75 * gPixel);
+			const float a = saturate((re - length(q - p)) / gPixel + 0.5);
+			d += a * (r * r) / (re * re) * (0.4 + 0.6 * r5);
+		}
+	}
+	return min(1.0, d);
+}
+
 // gpuAddTint: a coloured light adds its colour, weighted by how far from white it is; near white counts as white.
 void AddTint(float v, float3 rgb, inout float tw, inout float3 tc)
 {
@@ -469,7 +537,16 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 		lit += v;
 		AddTint(v, rgb, tw, tc);
 		const float haze = (float)((L.c.y >> 16) & 0xFF) / 255.0;
-		if (haze > 0) { const float hv = haze * v; hw += hv; hc += hv * rgb; }   // haze: lit parts only
+		float4 fx = float4(0, 0, 0, 0);
+		if (gFxOn != 0) fx = gFx[row * 4];
+		if (haze > 0)
+		{
+			// haze: lit parts only
+			float hv = haze * v;
+			if (fx.x > 0) hv *= Streaks(fx.x, gFx[row * 4 + 2].w, w, L.a.xy);   // (an if: ?: would run both sides)
+			hw += hv; hc += hv * rgb;
+		}
+		if (fx.y > 0) { const float dv = fx.y * v * Dust(row, w); hw += dv; hc += dv * rgb; }   // dust: lit specks, laid over like the haze
 	}
 	bool giHere = false;
 	if (gGiP.y > 0)

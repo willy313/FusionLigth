@@ -200,6 +200,30 @@ Engine::Engine(int frameW, int frameH, const Settings& s) : s_(s), grid_(frameW,
 	setThreads(hw > 1 ? (int)std::min(7u, hw - 1) : 0);   // the light calculation is split over the CPU's cores
 }
 
+// A light's haze streaks and dust for the graphics card at game time t (seconds): see the notes above fxHash in lumen_gpu.hpp for the
+// 16 values (GpuLight::fx). Worked out in double precision: the drift and the wobble wrap where it does not show, so hours of play lose
+// nothing. All 0 when the light has neither.
+static void lightFx(const Light& L, float haze, double t, float fx[16]) {
+	for (int k = 0; k < 16; ++k) fx[k] = 0;
+	const double twoPi = 6.283185307179586;
+	if (haze > 0 && L.hazeStreaks > 0) { fx[0] = L.hazeStreaks; fx[11] = (float)std::fmod(t * 0.35, (double)kFxWrap); }
+	if (L.dust <= 0 || L.dustBrightness <= 0) return;
+	// one particle per cell in each of three layers: d per 100 x 100 pixels in all is a cell of 100 x sqrt(3 / d) pixels
+	const double G = std::max({ 100.0 * std::sqrt(3.0 / L.dust), (double)L.dustSizeMax + 4.0, 4.0 });
+	const double amp = 0.1 * G, wrap = G * kFxWrap;
+	const double speeds[3] = { L.dustSpeedMin, 0.5 * (L.dustSpeedMin + L.dustSpeedMax), L.dustSpeedMax };
+	fx[1] = L.dustBrightness; fx[2] = L.dustSizeMin; fx[3] = L.dustSizeMax; fx[10] = (float)G; fx[15] = (float)amp;
+	for (int k = 0; k < 3; ++k) {
+		if (L.dustDirection >= 0) {   // drifting: the layers move along, wobbling slowly
+			const double a = L.dustDirection * twoPi / 360.0, dist = speeds[k] * t;
+			fx[4 + 2 * k] = (float)std::fmod(dist * std::cos(a), wrap);
+			fx[5 + 2 * k] = (float)std::fmod(-dist * std::sin(a), wrap);   // Fusion's y points down
+			fx[12 + k] = (float)std::fmod(t * 0.9 + k * 2.1, twoPi);
+		} else                        // no drift: each speck circles where it is, at the layer's speed
+			fx[12 + k] = (float)std::fmod(t * speeds[k] / amp + k * 2.1, twoPi);
+	}
+}
+
 static bool layersSame(const Light& a, const Light& b) {
 	for (int k = 0; k < kLightImageLayers; ++k) if (!a.masks[k].sameAs(b.masks[k]) || !a.projs[k].sameAs(b.projs[k])) return false;
 	return true;
@@ -212,7 +236,9 @@ bool Engine::sameShape(const Light& a, const Light& b) {
 		layersSame(a, b) &&
 		// the effects: a change has to be drawn too (it was not: an area light showed only once the light moved)
 		a.shadowSoftness == b.shadowSoftness && a.haze == b.haze && a.area == b.area && a.areaFade == b.areaFade &&
-		a.areaShadows == b.areaShadows && a.areaHide == b.areaHide && a.spill == b.spill;
+		a.areaShadows == b.areaShadows && a.areaHide == b.areaHide && a.spill == b.spill && a.hazeStreaks == b.hazeStreaks &&
+		a.dust == b.dust && a.dustSizeMin == b.dustSizeMin && a.dustSizeMax == b.dustSizeMax && a.dustSpeedMin == b.dustSpeedMin &&
+		a.dustSpeedMax == b.dustSpeedMax && a.dustDirection == b.dustDirection && a.dustBrightness == b.dustBrightness;
 }
 
 bool Engine::setLight(const Light& l) {
@@ -329,9 +355,19 @@ void Engine::advanceTime(double seconds) {
 	time_ += std::max(0.0, seconds);
 	if (time_ < fadeUntil_ + 0.1) dirty_ = true;      // cells fading: draw again (the card blends; nothing is sent)
 	if (!dirty_) for (const auto& kv : lights_) if (kv.second.enabled && kv.second.imagesMove()) { dirty_ = true; break; }   // moving images
+	if (!dirty_ && gpuMode_) for (const auto& kv : lights_) if (kv.second.enabled && kv.second.effectsMove()) { dirty_ = true; break; }   // streaks, dust
 }
 bool Engine::setArea(int id, float amount) { LUMEN_EDIT(id, n.area = std::max(0.0f, std::min(1.0f, amount))) }
 bool Engine::setHaze(int id, float amount) { LUMEN_EDIT(id, n.haze = std::max(0.0f, std::min(1.0f, amount))) }
+bool Engine::setHazeStreaks(int id, float amount) { LUMEN_EDIT(id, n.hazeStreaks = std::max(0.0f, std::min(1.0f, amount))) }
+bool Engine::setDust(int id, float density, float sizeMin, float sizeMax, float speedMin, float speedMax, float direction, float brightness) {
+	auto clampf = [](float v, float lo, float hi) { return std::isfinite(v) ? std::max(lo, std::min(hi, v)) : lo; };
+	const float s0 = clampf(sizeMin, 0.5f, 64.0f), s1 = clampf(sizeMax, 0.5f, 64.0f);
+	const float v0 = clampf(speedMin, -1000.0f, 1000.0f), v1 = clampf(speedMax, -1000.0f, 1000.0f);
+	LUMEN_EDIT(id, n.dust = clampf(density, 0.0f, 100.0f); n.dustSizeMin = std::min(s0, s1); n.dustSizeMax = std::max(s0, s1);
+	               n.dustSpeedMin = std::min(v0, v1); n.dustSpeedMax = std::max(v0, v1);
+	               n.dustDirection = direction < 0 ? -1.0f : std::fmod(direction, 360.0f); n.dustBrightness = clampf(brightness, 0.0f, 1.0f))
+}
 bool Engine::setSoftness(int id, float px) { LUMEN_EDIT(id, n.softness = std::max(0.0f, std::min(10000.0f, px))) }
 bool Engine::setBrightness(int id, float b) { LUMEN_EDIT(id, n.brightness = std::max(0.0f, b)) }
 bool Engine::setFalloff(int id, float f) { LUMEN_EDIT(id, n.falloff = std::max(0.1f, f)) }
@@ -438,6 +474,7 @@ void Engine::gpuFrame(GpuFrame& f) {
 		g.area = std::round(std::min(1.0f, std::max(0.0f, L->area)) * 255.0f) / 255.0f;
 		g.spill = std::round(std::min(1.0f, std::max(0.0f, L->spill)) * 255.0f) / 255.0f;
 		g.areaShadows = L->areaShadows; g.areaHide = L->areaHide;
+		lightFx(*L, g.haze, time_, g.fx);
 		g.rays = std::min(c.rays, kGpuMaxRays); g.hits = c.hits.empty() ? nullptr : c.hits.data(); g.hitsVersion = c.hitsVersion;
 		if (!g.hits && !gpuRays_) g.rays = 0;
 		g.shortHits = c.shortHits.empty() || !g.hits ? nullptr : c.shortHits.data();

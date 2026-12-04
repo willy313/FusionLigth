@@ -142,8 +142,9 @@ ACTIONS = [
  Act("DebugCrashNow", "Debug: crash now", "Debug: crash now (tests Create crash report)", [], "Light debug"),
  Act("SetLightSoftShadow", "Soft shadow (DX11)", "Set soft shadow of light %0 to %1",
      [(I, "Light ID"), (F, "Soft shadow: the light's size in pixels (0 = hard, up to 255); softer further from the wall. Direct3D 11 only")], "Lights"),
- Act("SetLightHaze", "Haze (DX11)", "Set haze of light %0 to %1",
-     [(I, "Light ID"), (F, "Haze (0 to 100): a veil of the light's colour over what it lights, like light in dusty or foggy air; shadows stay clear. Direct3D 11 only")], "Lights"),
+ Act("SetLightHaze", "Haze (DX11)", "Set haze of light %0 to %1, streaks %2 percent",
+     [(I, "Light ID"), (F, "Haze (0 to 100): a veil of the light's colour over what it lights, like light in dusty or foggy air; shadows stay clear. Direct3D 11 only"),
+      (F, "Streaks in percent (0 = an even veil): rays of thicker and thinner haze round the light, slowly drifting")], "Lights"),
  Act("SetGlobalIllumination", "Set global illumination (DX11)", "Set global illumination to %0 percent, reach %1 px, depth into walls %2",
      [(F, "Strength in percent: brightness of the bounced light compared with the light hitting the walls (0 = off, 100 = as bright)"),
       (F, "Reach in pixels: how far the bounced light travels (16 to 2048, 160 = default)"),
@@ -198,6 +199,15 @@ ACTIONS = [
       (F, "X speed in pixels per second (0 = still, negative = to the left). Not tiled, the image can drift out of the light"),
       (F, "Y speed in pixels per second (0 = still, negative = up)"),
       (F, "Turning speed in degrees per second (0 = still, positive = counter-clockwise, negative = clockwise)")], "Lights"),
+ Act("SetLightDust", "Dust particles (DX11)", "Set dust of light %0 to %1 per 100x100 px, size %2 to %3 px, speed %4 to %5 px/s, direction %6, brightness %7 percent",
+     [(I, "Light ID"),
+      (F, "Density: particles per 100 x 100 pixels (0 = no dust, up to 100). Lit only where the light reaches. Direct3D 11 only"),
+      (F, "Smallest size in pixels (the same whatever the light's size)"),
+      (F, "Largest size in pixels (each particle gets a size between the two)"),
+      (F, "Slowest speed in pixels per second"),
+      (F, "Fastest speed in pixels per second (the particles drift in three layers, from slowest to fastest)"),
+      (F, "Drift direction in degrees (0 = right, 90 = up); -1 = no drift, the particles float about where they are"),
+      (F, "Brightness in percent of the light (0 to 100)")], "Lights"),
 ]
 
 # Not in the menu: the retired ones, and "Set light radius" (replaced by Set light shape and size > Circle; still works in
@@ -222,7 +232,7 @@ ACTION_MENU = [
                      "SetLightMaskPosition", "SetLightMaskRotation", "SetLightMaskScale", "SetLightMaskMotion"]),
      ("Light projection", ["SetLightProjectionAnimation", "RemoveLightProjection", "---",
                            "SetLightProjectionPosition", "SetLightProjectionRotation", "SetLightProjectionScale", "SetLightProjectionMotion"]),
-     ("Light effect", ["(Effects on individual lights)", "SetLightSoftShadow", "SetLightHaze", "SetLightArea", "SetLightSpill"]),
+     ("Light effect", ["(Effects on individual lights)", "SetLightSoftShadow", "SetLightHaze", "SetLightDust", "SetLightArea", "SetLightSpill"]),
      "---", "(Walls and shadows)",
      "SetLightEdge",
    ]),
@@ -306,7 +316,7 @@ EXPRESSIONS = [
  Exp("LightEnabled", "Enabled", "LightEnabled(", I, [(I, "Light ID")], "Lights"),
  Exp("LightDepthIntoWalls", "Depth into walls", "LightDepthIntoWalls(", F, [(I, "Light ID")], "Lights"),
  Exp("LightLumenLayer", "Lumen layer", "LightLumenLayer(", I, [(I, "Light ID")], "Lights"),
- Exp("MemoryUsage", "Memory usage", "MemoryUsage$(", T, [], "Performance"),
+ Exp("MemoryTotal", "Total memory use (MB)", "MemoryUse(", F, [], "Performance"),
  Exp("LightSoftShadow", "Soft shadow", "LightSoftShadow(", F, [(I, "Light ID")], "Lights"),
  Exp("LightHaze", "Haze", "LightHaze(", F, [(I, "Light ID")], "Lights"),
  Exp("GlobalIllumination", "Global illumination", "GlobalIllumination(", F, [], "Effects"),
@@ -342,6 +352,11 @@ EXPRESSIONS = [
  Exp("LightProjectionSpeedX", "Projection speed X (pixels per second)", "LightProjectionSpeedX(", F, [(I, "Light ID"), (I, "Light projection slot (0 or 1)")], "Lights"),
  Exp("LightProjectionSpeedY", "Projection speed Y (pixels per second)", "LightProjectionSpeedY(", F, [(I, "Light ID"), (I, "Light projection slot (0 or 1)")], "Lights"),
  Exp("LightProjectionTurnSpeed", "Projection turning speed (degrees per second)", "LightProjectionTurnSpeed(", F, [(I, "Light ID"), (I, "Light projection slot (0 or 1)")], "Lights"),
+ Exp("ObjectLumenLayer", "Object Lumen layer", "ObjectLumenLayer(", I, [(I, "Fixed value of the object (the result is -1 if it casts no shadow)")], "Height and layers"),
+ Exp("MemoryImages", "Light mask and projection memory use (MB)", "MemoryUseLightImages(", F, [], "Performance"),
+ Exp("ProcessingTime", "Lumen processing time per frame (ms)", "ProcessingTime(", F, [], "Performance"),
+ Exp("LightHazeStreaks", "Haze streaks", "LightHazeStreaks(", F, [(I, "Light ID")], "Lights"),
+ Exp("LightDust", "Dust density", "LightDustDensity(", F, [(I, "Light ID")], "Lights"),
 ]
 
 # The expression menu, laid out like the action menu ("---" separators, "(Heading)" greyed lines, (name, [...]) submenus).
@@ -356,21 +371,19 @@ EXPRESSION_MENU = [
      "(Shape and position)",
      "LightShape", "LightX", "LightY", "LightRadius", "LightRadiusX", "LightRadiusY", "LightConeWidth", "LightRotation",
      "---", "(Brightness and color)",
-     "LightBrightness", "LightColor",
+     "LightEnabled", "LightBrightness", "LightColor",
      ("Light fade", ["LightFalloff", "LightSoftness"]),
      "---", "(Effects)",
      ("Light mask", ["LightMaskFrame", "LightMaskX", "LightMaskY", "LightMaskAngle", "LightMaskScaleX", "LightMaskScaleY", "---", "LightMaskSpeedX", "LightMaskSpeedY", "LightMaskTurnSpeed"]),
      ("Light projection", ["LightProjectionFrame", "LightProjectionX", "LightProjectionY", "LightProjectionAngle", "LightProjectionScaleX", "LightProjectionScaleY", "---", "LightProjectionSpeedX", "LightProjectionSpeedY", "LightProjectionTurnSpeed"]),
-     "LightSoftShadow", "LightHaze", "LightArea", "LightSpill",
+     ("Light effect", ["(Effects on individual lights)", "LightSoftShadow", "LightHaze", "LightHazeStreaks", "LightDust", "LightArea", "LightSpill"]),
      "---", "(Walls and shadows)",
      "LightDepthIntoWalls",
-     "---", "(Light state)",
-     "LightLumenLayer", "LightEnabled",
    ]),
  ]),
- ("Height / Z-axis", ["LightHeight", "ObjectHeight", "BackdropHeight"]),
+ ("Height and layers", ["(Height / Z-axis)", "LightHeight", "ObjectHeight", "BackdropHeight", "---", "(Lumen layer)", "LightLumenLayer", "ObjectLumenLayer"]),
  ("Light levels", ["LightLevelAtObject", "LightLevelAtObjectFromLight", "---", "LightLevelAt", "LightLevelFromLight"]),
- ("Performance", ["RenderMethod", "MemoryUsage"]),
+ ("Performance", ["RenderMethod", "---", "MemoryTotal", "MemoryImages", "ProcessingTime"]),
  ("Light debug", ["DebugInfo", "LastError"]),
  "---",
 ]
@@ -696,7 +709,8 @@ def members_inc():
           "               bool backdropObstacles, bool exactShapes,",
           "               float pixelSize, float maxRays, float shadowPrecision, bool coloredLights, float frameSkipping, bool globalIllumination, float imageMemoryMB,",
           "               int objW, int objH);",
-          "REFLAG LumenHandle();", "REFLAG LumenDisplay();", ""]
+          "REFLAG LumenHandle();", "REFLAG LumenDisplay();",
+          "const TCHAR* MemoryReport();   // the memory by part, as text (crash reports, logs)", ""]
     L += ["// Actions"] + [decl("void", a.fn, a.params) for a in ACTIONS]
     L += ["// Conditions"] + [decl("bool", c.fn, c.params, cond=True) for c in CONDITIONS]
     L += ["// Expressions"] + [decl({I: "int", F: "float", T: "const TCHAR*"}[e.ret], e.fn, e.params) for e in EXPRESSIONS]

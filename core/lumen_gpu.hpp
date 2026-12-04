@@ -239,6 +239,8 @@ struct GpuLight {
 	bool areaShadows = true;             // area light: false = only its fill shows, the light itself is not drawn
 	bool areaHide = false;               // area light: all light outside its fill is hidden
 	float spill = 0;                     // light spill (within the radius, by walking), 0..1 in steps of 1/255
+	// haze streaks and dust (lightFx in lumen.cpp, notes above fxHash): 16 values, all 0 when the light has neither (the card then skips them)
+	float fx[16] = {};
 	OwnCells own;                        // rays pass object cells here: the light's own object (Engine::ownObjectCells)
 	float height = 0;                    // how high above the floor the light hangs, pixels (0 = no height; see walkRay)
 	const float* shortHits = nullptr;    // with heights: per ray its short shadow (where it starts, where it ends), else null
@@ -925,6 +927,64 @@ inline void gpuAddTint(float v, float r, float g, float b, float& tw, float& tr,
 	tw += vw; tr += vw * r; tg += vw * g; tb += vw * b;
 }
 
+// Haze streaks and dust particles (per light, Direct3D 11 only). Their values are worked out once a frame on the processor
+// (Engine::gpuFrame, in double precision so that a long run does not lose the time) and handed to the card as 16 floats
+// per light (GpuLight::fx; the shader's gFx): [0] streaks 0..1 (0 without haze), [1] dust brightness 0..1 (0 = no dust),
+// [2], [3] dust size min / max in pixels, [4..9] the three dust layers' drift (x, y in pixels, wrapped at 64 cells),
+// [10] dust cell size G in pixels (one particle per cell per layer), [11] streak time (0..64), [12..14] the layers'
+// wobble angles (radians), [15] wobble reach in pixels.
+constexpr int kFxWrap = 64;   // dust cells and streak time repeat after this many (the drift wraps there unseen)
+inline std::uint32_t fxHash(std::uint32_t a, std::uint32_t b, std::uint32_t c) {
+	std::uint32_t x = (a * 73856093u) ^ (b * 19349663u) ^ (c * 83492791u);
+	x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+	return x;
+}
+inline std::uint32_t fxMix(std::uint32_t x) { x ^= x >> 15; x *= 0x2c1b3c6du; x ^= x >> 12; x *= 0x297a2d39u; x ^= x >> 15; return x; }
+// smooth value noise along the angle (n cells round the circle) and over time (kFxWrap steps), 0..1
+inline float fxNoise(float u, float t, int n) {
+	const float fu0 = std::floor(u), ft0 = std::floor(t);
+	const int i0 = (int)fu0, t0 = (int)ft0;
+	float fu = u - fu0, ft = t - ft0;
+	fu = fu * fu * (3 - 2 * fu); ft = ft * ft * (3 - 2 * ft);
+	auto h = [&](int i, int k) { return (float)(fxHash((std::uint32_t)(((i % n) + n) % n), (std::uint32_t)(((k % kFxWrap) + kFxWrap) % kFxWrap), (std::uint32_t)n) & 0xFFFFu) / 65535.0f; };
+	const float a = h(i0, t0) + (h(i0 + 1, t0) - h(i0, t0)) * fu, b = h(i0, t0 + 1) + (h(i0 + 1, t0 + 1) - h(i0, t0 + 1)) * fu;
+	return a + (b - a) * ft;
+}
+// Haze streaks: the haze at (wx, wy) is multiplied by this (rays of thicker and thinner air round the light, drifting).
+inline float gpuStreaks(const GpuLight& L, float wx, float wy) {
+	const float s = L.fx[0];
+	if (s <= 0) return 1;
+	const float u = (std::atan2(wy - L.y, wx - L.x) / 6.2831853f + 0.5f) * 128.0f, t = L.fx[11];
+	const float p = (fxNoise(u, t, 128) + 0.5f * fxNoise(u * 2, t, 256)) / 1.5f;
+	return (std::max)(0.0f, 1 + s * (2 * p - 1) * 1.5f);
+}
+// Dust: how much of the light's dust is at (wx, wy), 0..1 (times the light's value there and its brightness = its veil).
+inline float gpuDust(const GpuLight& L, float wx, float wy, float pixel) {
+	if (L.fx[1] <= 0) return 0;
+	const float G = L.fx[10], amp = L.fx[15];
+	float d = 0;
+	for (int k = 0; k < 3; ++k) {
+		const float qx = wx - L.fx[4 + 2 * k], qy = wy - L.fx[5 + 2 * k];
+		const int cx = (int)std::floor(qx / G), cy = (int)std::floor(qy / G);
+		for (int ny = -1; ny <= 1; ++ny)
+			for (int nx = -1; nx <= 1; ++nx) {
+				const int x = cx + nx, y = cy + ny;
+				const std::uint32_t h1 = fxHash((std::uint32_t)(((x % kFxWrap) + kFxWrap) % kFxWrap), (std::uint32_t)(((y % kFxWrap) + kFxWrap) % kFxWrap), (std::uint32_t)(k + 1));
+				const std::uint32_t h2 = fxMix(h1);
+				const float r0 = (float)(h1 & 0xFFFFu) / 65536.0f, r1 = (float)(h1 >> 16) / 65536.0f;
+				const float r2 = (float)(h2 & 0xFFu) / 256.0f, r3 = (float)((h2 >> 8) & 0xFFu) / 256.0f;
+				const float r4 = (float)((h2 >> 16) & 0xFFu) / 255.0f, r5 = (float)(h2 >> 24) / 255.0f;
+				const float px = (x + 0.15f + 0.7f * r0) * G + amp * std::sin(L.fx[12 + k] + 6.2831853f * r2);
+				const float py = (y + 0.15f + 0.7f * r1) * G + amp * std::cos(L.fx[12 + k] + 6.2831853f * r3);
+				const float r = 0.5f * (L.fx[2] + (L.fx[3] - L.fx[2]) * r4), re = (std::max)(r, 0.75f * pixel);
+				const float dist = std::sqrt((qx - px) * (qx - px) + (qy - py) * (qy - py));
+				const float a = (std::min)(1.0f, (std::max)(0.0f, (re - dist) / pixel + 0.5f));
+				d += a * (r * r) / (re * re) * (0.4f + 0.6f * r5);
+			}
+	}
+	return (std::min)(1.0f, d);
+}
+
 // The pixel shader, in C++: lightmap pixel (i, j) as ARGB (alpha = coverage). Mirrors Engine::computeLight and the colour
 // composition in Engine::render, in floating point.
 // With tiles (as the shader uses them) only the tile's lights are visited; without, every light.
@@ -942,7 +1002,12 @@ inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const Gp
 		const float r = rgb[0], g = rgb[1], b = rgb[2];
 		lit += v;
 		if (f.tint) gpuAddTint(v, r, g, b, tw, tr, tg, tb);
-		if (L.haze > 0) { const float hv = L.haze * v; hw += hv; hzr += hv * r; hzg += hv * g; hzb += hv * b; }   // haze: lit parts only
+		if (L.haze > 0) {   // haze: lit parts only
+			const float hv = L.haze * v * gpuStreaks(L, wx, wy); hw += hv; hzr += hv * r; hzg += hv * g; hzb += hv * b;
+		}
+		if (L.fx[1] > 0) {   // dust: lit specks, laid over like the haze
+			const float dv = L.fx[1] * v * gpuDust(L, wx, wy, f.pixel); hw += dv; hzr += dv * r; hzg += dv * g; hzb += dv * b;
+		}
 	}
 	bool giHere = false;
 	if (gi && !gi->empty() && f.giStrength > 0) {   // bounced light: added like one more light, in its colour

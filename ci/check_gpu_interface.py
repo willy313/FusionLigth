@@ -37,7 +37,13 @@ need('"AreaSeedPS"' in asm and '"AreaStepPS"' in asm and '"AreaBlurPS"' in asm a
      "area light shaders compiled; smoothing passes as in the reference")
 need("L.spill * 255.0f" in d3d and "<< 24);   // light spill" in d3d and "(L.c.y >> 24) & 0xFF" in hlsl, "light spill strength packed above the haze (bits 24-31 of the solid mask)")
 need("gpuAreaNoShadow(L) * 255.0f" in d3d and "(L.c.z >> 24) & 0xFF" in hlsl, "area light without shadows: its fill strength in bits 24-31 of the shape word on both sides")
-need("PSGetConstantBuffers(0, 5, psCB)" in d3d, "the 5 constant buffers used are saved and restored")
+need("PSGetConstantBuffers(0, 6, psCB)" in d3d and "PSSetConstantBuffers(0, 6, psCB)" in d3d, "the 6 constant buffers used are saved and restored")
+need("cbuffer LightFx : register(b5)" in hlsl and "float4 gFx[%d];" % (int(re.search(r"constexpr int kGpuMaxLights = (\d+);", hpp).group(1)) * 4) in hlsl and
+     "float fx[16] = {};" in hpp and "sizeof(float) * 16 * kGpuMaxLights" in d3d and "f.lights[i].fx, sizeof(float) * 16" in d3d and
+     "fxOn_ ? cbFx_ : nullptr" in d3d and "float gFxOn;" in hlsl and "float fxOn, pad1;" in d3d,
+     "haze streaks and dust: 16 floats per light at b5, flag in the frame constants, on both sides")
+for fn in ("73856093u", "0x7feb352du", "0x846ca68bu", "0x2c1b3c6du", "0x297a2d39u", "0.15 + 0.7 * r0", "0.75 * pixel" , "(2 * p - 1) * 1.5"):
+    need(fn in re.sub(r"(\d)f\b", r"\1", hpp) and fn.replace("pixel", "gPixel") in hlsl, "haze streaks and dust: the shader and gpuDust / gpuStreaks agree (%s)" % fn)
 need("c[3]) + 0.5f) << 24" in d3d and "(a - 1) / 254.0" in hlsl and "(a - 1) / 254.0f" in hpp and "f.arHide ? 4 : 0" in d3d, "area fill alpha: 0 wall, 1 + 254 x hiding cover, the same on both sides")
 need("soft shadow" in hlsl and "(L.c.x >> 24)" in hlsl and "<< 24)" in d3d, "soft shadow size packed above the colour")
 tile = re.search(r"constexpr int kGpuTile = (\d+);", hpp)
