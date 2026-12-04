@@ -198,10 +198,11 @@ REFLAG Extension::LumenHandle() {
 	// neither recalculate nor upload, as long as the last upload still covers the window. Pending changes are kept by the
 	// engine and shown at the next frame that runs.
 	bool changed = false;
-	S.handleView = v; S.handleRendered = false;
+	S.handleView = v; S.handleRendered = false; S.handleSkipped = false;
 	if (S.frameSkipMax > 0 && S.skipLeft > 0 && !S.maskDirty && texMethod(S) && S.gfx && S.gfx->uploaded &&
 		uploadCoversView(S, v.camX, v.camY)) {
 		--S.skipLeft; ++S.framesSkipped;
+		S.handleSkipped = true;   // the display still catches up with objects that move after this (LumenDisplay)
 	} else {
 		S.handleRendered = true;
 		changed = S.engine.render(v);
@@ -222,7 +223,10 @@ REFLAG Extension::LumenHandle() {
 	if (camMoved) Runtime.SetPosition(v.camX, v.camY);   // keeps Fusion treating the object as on screen
 	S.lastCamX = v.camX; S.lastCamY = v.camY;
 	S.lastRenderMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-	const bool redraw = changed || camMoved || S.forceRedraw;
+	// (Direct3D modes: also whenever objects cast shadows or carry lights, as they may move after this, in the events: the
+	// display catches up with them (LumenDisplay), and Fusion redraws the whole window there anyway)
+	const bool movers = texMethod(S) && !S.softwareDisplay && (S.engine.casterCount() > 0 || S.engine.lightCount() > 0);
+	const bool redraw = changed || camMoved || S.forceRedraw || movers;
 	S.forceRedraw = false;
 	// Standard display mode: Fusion redraws only the zones that changed (around moving objects) and keeps the rest of the
 	// window from the last frame. Lumen darkens the whole window on every draw, so on the kept parts the darkness piled up
@@ -374,14 +378,17 @@ REFLAG Extension::LumenDisplay() {
 	const bool logIt = displayCalls < 3;
 	if (logIt) { ++displayCalls; crumb("display #" + std::to_string(displayCalls) + ": begin"); }
 	if (S.engine.mapWidth() <= 0 || (S.engine.pixels().empty() && !S.engine.gpuMode())) return (REFLAG)0;
-	if (S.handleRendered) {
+	if (S.handleRendered || S.handleSkipped) {
 		// Catch up with what moved after Handle: Fusion runs the events and the objects' movements after the extensions'
 		// Handle, so attached lights and object shadows used the objects' positions from before them (a frame behind,
-		// clearly so at low frame rates). Only what changed is worked out again.
-		S.handleRendered = false;
+		// clearly so at low frame rates). Only what changed is worked out again. On a frame whose light calculation is
+		// skipped (frame skipping) only objects or attached lights that moved are: else the shadow stayed where the
+		// object was, for as many frames as were skipped.
+		const std::uint64_t moves = S.engine.movesVersion();
 		S.engine.updateAttachments([this](long o, float& x, float& y) { return objPos(*this, o, x, y); });
 		S.engine.updateCasters([this, &S](long o, lumen::CasterInfo& ci) { return objCaster(*this, S, o, ci); });
-		if (S.engine.render(S.handleView)) { S.maskDirty = true; ++S.displayCatchUps; }
+		if ((S.handleRendered || S.engine.movesVersion() != moves) && S.engine.render(S.handleView)) { S.maskDirty = true; ++S.displayCatchUps; }
+		S.handleRendered = S.handleSkipped = false;
 	}
 	lumenSyncGpuGrids(S);
 	if (S.softwareDisplay && S.softDrawing && S.gfx && !S.engine.gpuMode()) {

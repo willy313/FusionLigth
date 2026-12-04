@@ -399,8 +399,8 @@ void Engine::updateAttachments(const PosResolver& resolve) {
 		float x, y;
 		if (resolve(L.attachedObj, x, y)) {
 			x += L.offX; y += L.offY;
-			if (x != L.x || y != L.y) { L.x = x; L.y = y; dirty_ = true; }
-		} else if (L.deleteWithObject) gone.push_back(L.id);
+			if (x != L.x || y != L.y) { L.x = x; L.y = y; dirty_ = true; ++movesVersion_; }
+		} else if (L.deleteWithObject) { gone.push_back(L.id); ++movesVersion_; }
 		else L.attachedObj = 0;
 	}
 	for (int id : gone) removeLight(id);
@@ -1196,11 +1196,13 @@ void Engine::updateCasters(const ShapeResolver& resolve) {
 			unstamp(c);
 			objectHeights_.erase(it->first);
 			it = casters_.erase(it);
+			++movesVersion_;
 			continue;
 		}
 		if (!c.has || !(ci.rect == c.rect) || ci.shapeKey != c.key) {
 			unstamp(c);
 			stamp(c, ci, it->first);
+			++movesVersion_;
 		}
 		++it;
 	}

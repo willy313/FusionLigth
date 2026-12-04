@@ -692,6 +692,23 @@ int main() {
 			CHECK(x.lx->uploads == up + 4 && std::wcsstr(x.DebugInformation(), L"frame skipping up to 0") != nullptr);
 			x.SetFrameSkipping(25); CHECK(x.lx->frameSkipMax == 10);                   // clamped to 0..10
 			x.SetFrameSkipping(3); CHECK(std::wcsstr(x.DebugInformation(), L"frame skipping up to 3") != nullptr);
+			// an object that moves after Handle (the events, its movement) on a skipped frame: its shadow moves with it
+			// that frame (it stayed behind for as many frames as were skipped: a wizard a frame ahead of his shadow)
+			RunObject crate = makeObj(0x10007, 330, 200, 10, 10, 5, 5);   // x 325..335, y 195..205, right of light 1
+			x.Runtime.objects[crate.fixed] = &crate;
+			x.AddShadowAtObject(&crate); x.LumenHandle(); x.LumenDisplay();
+			CHECK(x.lx->engine.grid().solid(0, 330 / x.lx->engine.grid().cell(), 200 / x.lx->engine.grid().cell()));
+			const long up5 = x.lx->uploads, sk5 = x.lx->framesSkipped;
+			x.lx->skipLeft = 2;
+			CHECK(x.LumenHandle() == REFLAG::DISPLAY);                                 // skipped, still drawn (objects may move)
+			crate.ho.y = 230;                                                          // the events move it
+			x.LumenDisplay();
+			const int gc = x.lx->engine.grid().cell();
+			CHECK(x.lx->framesSkipped == sk5 + 1 && x.lx->uploads == up5 + 1);
+			CHECK(!x.lx->engine.grid().solid(0, 330 / gc, 200 / gc) && x.lx->engine.grid().solid(0, 330 / gc, 230 / gc));
+			x.lx->skipLeft = 1; x.LumenHandle(); x.LumenDisplay();                     // skipped, nothing moved: nothing done
+			CHECK(x.lx->framesSkipped == sk5 + 2 && x.lx->uploads == up5 + 1);
+			x.RemoveShadowAtObject(&crate); x.Runtime.objects.erase(crate.fixed); x.lx->skipLeft = 0; x.LumenHandle(); x.LumenDisplay();
 		}
 		CHECK(std::wcsstr(x.DebugInformation(), L"frame surface changes 0") != nullptr);
 		g_mockDirect = false;

@@ -291,6 +291,9 @@ public:
 	// resolver(obj, x, y): fill the object's centre and return true, or false if it is gone.
 	using PosResolver = std::function<bool(long obj, float& x, float& y)>;
 	void updateAttachments(const PosResolver& r);
+	// Changes whenever updateAttachments moves a light or updateCasters moves, reshapes or drops a caster (what a frame
+	// that skips the light calculation must still show at once: an object a frame ahead of its shadow).
+	std::uint64_t movesVersion() const { return movesVersion_; }
 
 	// --- ambient ---
 	void setAmbient(float level01);
@@ -467,6 +470,7 @@ private:
 	float shortMax() const;                           // the tallest of them (0: none)
 	bool gpuHeights_ = false;                         // the last gpuFrame had heights (a change sends the maps again)
 	bool dirty_ = true;
+	std::uint64_t movesVersion_ = 0;
 	// Area lights in mode 1 (the whole enclosed space): per light, the cells its fill covers now and, while fading, before.
 	struct AreaRegion {
 		int gx0 = 0, gy0 = 0, w = 0, h = 0;          // grid of `cur` (absolute cells of `cell` pixels)
