@@ -23,13 +23,13 @@ In the order of the action menu.
   - Float: Brightness (0 to 100)
   - Float: Offset X from the object's hot spot
   - Float: Offset Y from the object's hot spot
-- **Create emissive light at object (DX11)**: Create emissive light <Light ID> on <Object that gives off the light>, radius <Radius in pixels, from the edge of the object's shape>, brightness <Brightness>, glow <Glow in percent: how bright the object itself is shown> percent, colour mode <Colour>
+- **Create emissive light at object**: Create emissive light <Light ID> on <Object that gives off the light>, radius <Radius in pixels, from the edge of the object's shape>, brightness <Brightness>, glow <Glow in percent: how bright the object itself is shown> percent, color mode <Color>
   - Integer: Light ID (-1 = pick a free one; LastCreatedLightID() gives it). The light comes from the whole shape of the object
   - Object: Object that gives off the light (an Active: its image, size and angle are followed)
   - Float: Radius in pixels, from the edge of the object's shape
   - Float: Brightness (0 to 100)
   - Float: Glow in percent: how bright the object itself is shown (0 = lit only by other lights, 100 = fully lit)
-  - Integer: Colour (0 = the object's average colour, 1 = each part in its own colour, 2 = none: white, Set light colour changes it)
+  - Integer: Color (0 = the object's average color, 1 = each part in its own color, 2 = none: white, Set light color changes it)
 - **Remove light**: Remove light <Light ID>
   - Integer: Light ID
 - **Remove all lights**: Remove all lights
@@ -156,32 +156,32 @@ In the order of the action menu.
 
 ##### Lights > Update light > Light effect
 - *Effects on individual lights*
-- **Soft shadow (DX11)**: Set soft shadow of light <Light ID> to <Soft shadow: the light's size in pixels>
+- **Soft shadow**: Set soft shadow of light <Light ID> to <Soft shadow: the light's size in pixels>
   - Integer: Light ID
-  - Float: Soft shadow: the light's size in pixels (0 = hard, up to 255); softer further from the wall. Direct3D 11 only
-- **Haze (DX11)**: Set haze of light <Light ID> to <Haze in percent>, streaks <Streaks in percent> percent
+  - Float: Soft shadow: the light's size in pixels (0 = hard, up to 255); softer further from the wall
+- **Haze**: Set haze of light <Light ID> to <Haze in percent>, streaks <Streaks in percent> percent
   - Integer: Light ID
-  - Float: Haze in percent (0 = none): a veil of the light's color over what it lights, like light in dusty or foggy air; shadows stay clear. Direct3D 11 only
+  - Float: Haze in percent (0 = none): a veil of the light's color over what it lights, like light in dusty or foggy air; shadows stay clear
   - Float: Streaks in percent (0 = an even veil): rays of thicker and thinner haze round the light, slowly drifting
-- **Dust particles (DX11)**: Set dust of light <Light ID> to <Density: particles per 100 x 100 pixels> per 100x100 px, size <Smallest size in pixels> to <Largest size in pixels> px, speed <Slowest speed in pixels per second> to <Fastest speed in pixels per second> px/s, direction <Drift direction in degrees>, brightness <Brightness in percent of the light> percent
+- **Dust particles**: Set dust of light <Light ID> to <Density: particles per 100 x 100 pixels> per 100x100 px, size <Smallest size in pixels> to <Largest size in pixels> px, speed <Slowest speed in pixels per second> to <Fastest speed in pixels per second> px/s, direction <Drift direction in degrees>, brightness <Brightness in percent of the light> percent
   - Integer: Light ID
-  - Float: Density: particles per 100 x 100 pixels (0 = no dust, up to 100). Lit only where the light reaches. Direct3D 11 only
+  - Float: Density: particles per 100 x 100 pixels (0 = no dust, up to 100). Lit only where the light reaches
   - Float: Smallest size in pixels (the same whatever the light's size)
   - Float: Largest size in pixels (each particle gets a size between the two)
   - Float: Slowest speed in pixels per second
   - Float: Fastest speed in pixels per second (the particles drift in three layers, from slowest to fastest)
   - Float: Drift direction in degrees (0 = right, 90 = up); -1 = no drift, the particles float about where they are
   - Float: Brightness in percent of the light (0 to 100)
-- **Area light (DX11)**: Set area light of light <Light ID> to <Area light in percent of the light's brightness> percent, fade <Fade in seconds when the lit space changes, e.g. a door opens> s, casts shadows <Casts shadows>, hide lights not in fill <Hide lights not in fill>
+- **Area light**: Set area light of light <Light ID> to <Area light in percent of the light's brightness> percent, fade <Fade in seconds when the lit space changes, e.g. a door opens> s, casts shadows <Casts shadows>, hide lights not in fill <Hide lights not in fill>
   - Integer: Light ID
   - Float: Area light in percent of the light's brightness (0 = off): fills the whole enclosed space the light is in
   - Float: Fade in seconds when the lit space changes, e.g. a door opens (0 = at once)
   - Integer: Casts shadows (1 = the fill plus the light itself, with its shape and shadows; 0 = only the even fill)
   - Integer: Hide lights not in fill (1 = everything outside the fill is dark: other lights, spill and bounced light; 0 = shown)
-- **Light spill (DX11)**: Set light spill of light <Light ID> to <Light spill in percent of the light's brightness> percent
+- **Light spill**: Set light spill of light <Light ID> to <Light spill in percent of the light's brightness> percent
   - Integer: Light ID
   - Float: Light spill in percent of the light's brightness (0 = off): fills the open space within the light's radius, round corners too
-- **Lens flare (DX11)**: Set lens flare of light <Light ID> to <Strength in percent> percent, size <Size of the glare and star in pixels> px, star points <Star points>
+- **Lens flare**: Set lens flare of light <Light ID> to <Strength in percent> percent, size <Size of the glare and star in pixels> px, star points <Star points>
   - Integer: Light ID
   - Float: Strength in percent (0 = off): a glare, a star and ghosts along the line through the middle of the view. Hidden when covered
   - Float: Size of the glare and star in pixels (4 to 2048, 64 = default); the ghosts scale with it
@@ -192,7 +192,7 @@ In the order of the action menu.
   - Float: Depth into walls in pixels: how deep the light reaches into walls, lighting their side facing it (0 = none)
 
 #### Lights > Global light effects
-- **Set global illumination (DX11)**: Set global illumination to <Strength in percent: brightness of the bounced light compared with the light hitting the walls> percent, reach <Reach in pixels: how far the bounced light travels> px, depth into walls <Depth into walls in pixels: how deep the bounced light goes into walls>
+- **Set global illumination**: Set global illumination to <Strength in percent: brightness of the bounced light compared with the light hitting the walls> percent, reach <Reach in pixels: how far the bounced light travels> px, depth into walls <Depth into walls in pixels: how deep the bounced light goes into walls>
   - Float: Strength in percent: brightness of the bounced light compared with the light hitting the walls (0 = off, 100 = as bright)
   - Float: Reach in pixels: how far the bounced light travels (16 to 2048, 160 = default)
   - Float: Depth into walls in pixels: how deep the bounced light goes into walls (-1 = as deep as the lights)
@@ -278,11 +278,9 @@ In the order of the action menu.
 - **Set shadow precision**: Set shadow precision to <Shadow precision in pixels: how finely walls are traced>
   - Integer: Shadow precision in pixels: how finely walls are traced (1 = pixel by pixel, 2 = balanced, up to 16; walls are read again)
 - **Set colored lights**: Set colored lights: <On>
-  - Integer: On (1) or off (0). Off: every light is white, which makes updating the lighting several times cheaper
+  - Integer: On (1) or off (0). Off: every light is white (the ambient color stays)
 - **Set light calculation frame skipping**: Set light calculation frame skipping to <Most frames the lighting may skip after an expensive update>
   - Integer: Most frames the lighting may skip after an expensive update (0 = never, 3 = default). Never skipped while shadow objects or attached lights move
-- **Set maximum lightmap updates per second**: Set maximum lightmap updates per second to <Most lightmap updates per second>
-  - Integer: Most lightmap updates per second (0 = no limit). Only for Direct3D 8/9 and Standard display modes; no effect in Direct3D 11
 - **Set light image memory limit**: Set light image memory limit to <Memory for light images> MB
   - Float: Memory for light images (masks and projections) in MB. The images used least recently are let go above it (images in use are kept)
 
@@ -313,7 +311,7 @@ In the order of the action menu.
 - **Shape**: `LightShape$(Light ID)` returns Text
 - **X position**: `LightX(Light ID)` returns Float
 - **Y position**: `LightY(Light ID)` returns Float
-- **Reach (radius of circles, reach of cones)**: `LightReach(Light ID)` returns Float
+- **Reach (radius of circles, reach of cones, radius of emissive lights)**: `LightReach(Light ID)` returns Float
 - **X radius**: `LightRadiusX(Light ID)` returns Float
 - **Y radius**: `LightRadiusY(Light ID)` returns Float
 - **Cone width**: `LightConeWidth(Light ID)` returns Float
@@ -347,6 +345,8 @@ In the order of the action menu.
 - **Dust density**: `LightDustDensity(Light ID)` returns Float
 - **Area light**: `LightArea(Light ID)` returns Float
 - **Light spill**: `LightSpill(Light ID)` returns Float
+- **Lens flare**: `LightLensFlare(Light ID)` returns Float
+- **Emissive glow**: `LightGlow(Light ID)` returns Float
 - **Depth into walls**: `LightDepthIntoWalls(Light ID)` returns Float
 - **Light height**: `LightHeight(Light ID)` returns Float
 - **Object height**: `ObjectHeight(Fixed value of the object)` returns Float
@@ -359,18 +359,16 @@ In the order of the action menu.
 - **Light amount at position (single light)**: `LightAmountAtPositionFromLight(Light ID, X position, Y position)` returns Float
 - **Ambient brightness**: `AmbientBrightness()` returns Float
 - **Ambient color**: `AmbientColor()` returns Integer
-- **Render method**: `RenderMethod$()` returns Text
 - **Total memory use (MB)**: `TotalMemoryUse()` returns Float
 - **Light mask and projection memory use (MB)**: `LightImageMemoryUse()` returns Float
 - **Lumen processing time per frame (ms)**: `ProcessingTimePerFrame()` returns Float
 - **Last error message**: `LastErrorMessage$()` returns Text
 - **Debug information**: `DebugInformation$()` returns Text
-- **Lens flare**: `LightLensFlare(Light ID)` returns Float
 
 ## Editor properties
 
 - **Ambient light** (heading): Light everywhere in the frame, before any light is added
-  - **Ambient brightness (%)** (slider 0 to 100): Base brightness of the scene without light sources (0 = pitch black, 100 = fully lit) (default: 10)
+  - **Ambient brightness (percent)** (slider 0 to 100): Base brightness of the scene without light sources (0 = pitch black, 100 = fully lit) (default: 10)
   - **Ambient color** (color): Tints the shadows and dark areas of the scene with a color (default: 0)
 - **Shadows** (heading): What casts shadows
   - **Backdrops cast shadows** (checkbox): Enables shadows for backdrop obstacles and platforms (default: True)
@@ -379,8 +377,8 @@ In the order of the action menu.
   - **Lightmap pixel size** (number 1 to 16): Sets lighting resolution (screen pixels per lightmap pixel). Lower is sharper; higher is pixelated and much faster (default: 2)
   - **Shadow rays per light** (number 32 to 4096): Max shadow rays per light. Lower is faster, but causes choppy shadow rotation and light leaks through walls (default: 1024)
   - **Shadow precision (px)** (number 1 to 16): Sets the grid resolution for shadows. Lower values hug walls tightly (1 = pixel-by-pixel). Higher values run faster and save memory, but may offset shadows slightly. Automatically scales up on large maps for the grid to stay under 64 MB. (default: 2)
-  - **Colored lights** (checkbox): Allows lights to tint surfaces with their color. When off, all lights render white, making moving lights several times faster (default: True)
+  - **Colored lights** (checkbox): Allows lights to tint surfaces with their color. Off: every light is white (the ambient color stays) (default: True)
   - **Light calculation frame skipping** (number 0 to 10): Speeds up lighting updates by skipping up to this many frames between recalculations. Only triggers when updates run slow, never while shadow objects or attached lights move. (0 = never skip) (default: 3)
-- **Global light settings** (heading): Light effects on the whole scene
-  - **Global illumination (DX11)** (checkbox): Light bounces off walls into the space around them (Direct3D 11 only). You can change the strength, reach and depth into walls in the event editor (default: False)
   - **Light image memory limit (MB)** (number 1 to 1024): Memory limit for light images (masks and projections). When full, least-recently-used frames are unloaded and reloaded when needed. For example, a 32 MB limit: about 370 frames (mask quality 2), 90 (quality 3) or 22 (quality 4). (default: 32)
+- **Global light settings** (heading): Light effects on the whole scene
+  - **Global illumination** (checkbox): Light bounces off walls into the space around them. You can change the strength, reach and depth into walls in the event editor (default: False)

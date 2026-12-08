@@ -143,6 +143,6 @@ struct LumenState {
 	~LumenState();
 };
 
-// Light amounts: copies the bounced light and light spill back from the graphics card when asked (see LumenExt.cpp).
+// Light amounts: copies the bounced light and light spill back from the graphics card when asked (LumenExt_Output.inl).
 void lumenSyncGpuGrids(LumenState& S);
 

@@ -234,25 +234,3 @@ static void updateLightImages(Extension& e, LumenState& S) {
 	}
 }
 
-static bool shapeUsable(const LumenState& S) { return S.shapeMode != 0; }
-
-static bool objCaster(Extension& e, LumenState& S, long fixed, lumen::CasterInfo& ci) {
-	RunObject* ro = e.Runtime.RunObjPtrFromFixed((int)fixed);
-	if (!ro) return false;
-	HeaderObject* h = ro->get_rHo();
-	const int left = h->get_X() - h->get_ImgXSpot(), top = h->get_Y() - h->get_ImgYSpot();
-	ci.rect = { left, top, left + h->get_ImgWidth(), top + h->get_ImgHeight() };
-	ci.mask = nullptr; ci.shapeKey = 0;
-	// Silhouette only for plain Active objects: not rotated, not mirrored, and with a current image.
-	if (h->hoType == (short)OBJ::ACTIVE && shapeUsable(S)) {
-		rCom* roc = ro->get_roc();
-		if (roc && roc->get_scaleX() > 0 && roc->get_scaleY() > 0 && std::fabs(roc->rcAngle) < 0.01f) {
-			const int img = (int)roc->get_image();
-			if (img > 0 && img <= 65535) {
-				ci.mask = maskForImage(e, S, img);
-				if (ci.mask) ci.shapeKey = ((std::uint64_t)img << 16) | (std::uint64_t)(S.shapeVersion & 0xFFFF);
-			}
-		}
-	}
-	return true;
-}

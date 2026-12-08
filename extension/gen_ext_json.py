@@ -43,6 +43,14 @@ ACTIONS = [
      [(I, "Light ID (-1 = pick a free one; LastCreatedLightID() gives it). It is on Lumen layer 0: Set light Lumen layer changes that"),
       (O, "Object to attach the light to"), (F, "Radius in pixels"),
       (F, "Brightness (0 to 100)"), (F, "Offset X from the object's hot spot"), (F, "Offset Y from the object's hot spot")], "Lights"),
+ Act("CreateEmissiveLightAtObject", "Create emissive light at object",
+     "Create emissive light %0 on %1, radius %2, brightness %3, glow %4 percent, color mode %5",
+     [(I, "Light ID (-1 = pick a free one; LastCreatedLightID() gives it). The light comes from the whole shape of the object"),
+      (O, "Object that gives off the light (an Active: its image, size and angle are followed)"),
+      (F, "Radius in pixels, from the edge of the object's shape"), (F, "Brightness (0 to 100)"),
+      (F, "Glow in percent: how bright the object itself is shown (0 = lit only by other lights, 100 = fully lit)"),
+      (I, "Color (0 = the object's average color, 1 = each part in its own color, 2 = none: white, Set light color changes it)")], "Lights"),
+
  Act("RemoveLight", "Remove light", "Remove light %0", [(I, "Light ID")], "Lights"),
  Act("RemoveAllLights", "Remove all lights", "Remove all lights", [], "Lights"),
  Act("SetLightShapeCircle", "Circle", "Set light %0 to a circle, radius %1", [(I, "Light ID"), (F, "Radius in pixels")], "Lights"),
@@ -105,30 +113,34 @@ ACTIONS = [
       (F, "X speed in pixels per second (0 = still, negative = to the left). Not tiled, the image can drift out of the light"),
       (F, "Y speed in pixels per second (0 = still, negative = up)"),
       (F, "Turning speed in degrees per second (0 = still, positive = counter-clockwise, negative = clockwise)")], "Lights"),
- Act("SetLightSoftShadow", "Soft shadow (DX11)", "Set soft shadow of light %0 to %1",
-     [(I, "Light ID"), (F, "Soft shadow: the light's size in pixels (0 = hard, up to 255); softer further from the wall. Direct3D 11 only")], "Lights"),
- Act("SetLightHaze", "Haze (DX11)", "Set haze of light %0 to %1, streaks %2 percent",
-     [(I, "Light ID"), (F, "Haze in percent (0 = none): a veil of the light's color over what it lights, like light in dusty or foggy air; shadows stay clear. Direct3D 11 only"),
+ Act("SetLightSoftShadow", "Soft shadow", "Set soft shadow of light %0 to %1",
+     [(I, "Light ID"), (F, "Soft shadow: the light's size in pixels (0 = hard, up to 255); softer further from the wall")], "Lights"),
+ Act("SetLightHaze", "Haze", "Set haze of light %0 to %1, streaks %2 percent",
+     [(I, "Light ID"), (F, "Haze in percent (0 = none): a veil of the light's color over what it lights, like light in dusty or foggy air; shadows stay clear"),
       (F, "Streaks in percent (0 = an even veil): rays of thicker and thinner haze round the light, slowly drifting")], "Lights"),
- Act("SetLightDust", "Dust particles (DX11)", "Set dust of light %0 to %1 per 100x100 px, size %2 to %3 px, speed %4 to %5 px/s, direction %6, brightness %7 percent",
+ Act("SetLightDust", "Dust particles", "Set dust of light %0 to %1 per 100x100 px, size %2 to %3 px, speed %4 to %5 px/s, direction %6, brightness %7 percent",
      [(I, "Light ID"),
-      (F, "Density: particles per 100 x 100 pixels (0 = no dust, up to 100). Lit only where the light reaches. Direct3D 11 only"),
+      (F, "Density: particles per 100 x 100 pixels (0 = no dust, up to 100). Lit only where the light reaches"),
       (F, "Smallest size in pixels (the same whatever the light's size)"),
       (F, "Largest size in pixels (each particle gets a size between the two)"),
       (F, "Slowest speed in pixels per second"),
       (F, "Fastest speed in pixels per second (the particles drift in three layers, from slowest to fastest)"),
       (F, "Drift direction in degrees (0 = right, 90 = up); -1 = no drift, the particles float about where they are"),
       (F, "Brightness in percent of the light (0 to 100)")], "Lights"),
- Act("SetLightArea", "Area light (DX11)", "Set area light of light %0 to %1 percent, fade %2 s, casts shadows %3, hide lights not in fill %4",
+ Act("SetLightArea", "Area light", "Set area light of light %0 to %1 percent, fade %2 s, casts shadows %3, hide lights not in fill %4",
      [(I, "Light ID"), (F, "Area light in percent of the light's brightness (0 = off): fills the whole enclosed space the light is in"),
       (F, "Fade in seconds when the lit space changes, e.g. a door opens (0 = at once)"),
       (I, "Casts shadows (1 = the fill plus the light itself, with its shape and shadows; 0 = only the even fill)"),
       (I, "Hide lights not in fill (1 = everything outside the fill is dark: other lights, spill and bounced light; 0 = shown)")], "Lights"),
- Act("SetLightSpill", "Light spill (DX11)", "Set light spill of light %0 to %1 percent",
+ Act("SetLightSpill", "Light spill", "Set light spill of light %0 to %1 percent",
      [(I, "Light ID"), (F, "Light spill in percent of the light's brightness (0 = off): fills the open space within the light's radius, round corners too")], "Lights"),
+ Act("SetLightLensFlare", "Lens flare", "Set lens flare of light %0 to %1 percent, size %2 px, star points %3",
+     [(I, "Light ID"), (F, "Strength in percent (0 = off): a glare, a star and ghosts along the line through the middle of the view. Hidden when covered"),
+      (F, "Size of the glare and star in pixels (4 to 2048, 64 = default); the ghosts scale with it"),
+      (I, "Star points (0 = no star, up to 16; 6 = default)")], "Lights"),
  Act("SetLightDepthIntoWalls", "Set light depth into walls", "Set depth into walls of light %0 to %1",
      [(I, "Light ID"), (F, "Depth into walls in pixels: how deep the light reaches into walls, lighting their side facing it (0 = none)")], "Lights"),
- Act("SetGlobalIllumination", "Set global illumination (DX11)", "Set global illumination to %0 percent, reach %1 px, depth into walls %2",
+ Act("SetGlobalIllumination", "Set global illumination", "Set global illumination to %0 percent, reach %1 px, depth into walls %2",
      [(F, "Strength in percent: brightness of the bounced light compared with the light hitting the walls (0 = off, 100 = as bright)"),
       (F, "Reach in pixels: how far the bounced light travels (16 to 2048, 160 = default)"),
       (F, "Depth into walls in pixels: how deep the bounced light goes into walls (-1 = as deep as the lights)")], "Effects"),
@@ -175,7 +187,7 @@ ACTIONS = [
  Act("SetShadowPrecision", "Set shadow precision", "Set shadow precision to %0",
      [(I, "Shadow precision in pixels: how finely walls are traced (1 = pixel by pixel, 2 = balanced, up to 16; walls are read again)")], "Performance"),
  Act("SetColoredLights", "Set colored lights", "Set colored lights: %0",
-     [(I, "On (1) or off (0). Off: every light is white, which makes updating the lighting several times cheaper")], "Performance"),
+     [(I, "On (1) or off (0). Off: every light is white (the ambient color stays)")], "Performance"),
  Act("SetFrameSkipping", "Set light calculation frame skipping", "Set light calculation frame skipping to %0",
      [(I, "Most frames the lighting may skip after an expensive update (0 = never, 3 = default). Never skipped while shadow objects or attached lights move")], "Performance"),
  Act("SetLightImageMemoryLimit", "Set light image memory limit", "Set light image memory limit to %0 MB",
@@ -184,17 +196,6 @@ ACTIONS = [
      [(T, "Report file path (e.g. Appdir$ + \"lumen-crash.txt\"). Written only at a crash, with a .dmp of the same name")], "Performance"),
  Act("CreateLogFile", "Create log file", "Create log file at %0",
      [(T, "File path of the log (e.g. Appdir$ + \"lumen-log.txt\"). Written once, now: Lumen's state, recent steps and warnings")], "Performance"),
- Act("SetLightLensFlare", "Lens flare (DX11)", "Set lens flare of light %0 to %1 percent, size %2 px, star points %3",
-     [(I, "Light ID"), (F, "Strength in percent (0 = off): a glare, a star and ghosts along the line through the middle of the view. Hidden when covered"),
-      (F, "Size of the glare and star in pixels (4 to 2048, 64 = default); the ghosts scale with it"),
-      (I, "Star points (0 = no star, up to 16; 6 = default)")], "Lights"),
- Act("CreateEmissiveLightAtObject", "Create emissive light at object (DX11)",
-     "Create emissive light %0 on %1, radius %2, brightness %3, glow %4 percent, colour mode %5",
-     [(I, "Light ID (-1 = pick a free one; LastCreatedLightID() gives it). The light comes from the whole shape of the object"),
-      (O, "Object that gives off the light (an Active: its image, size and angle are followed)"),
-      (F, "Radius in pixels, from the edge of the object's shape"), (F, "Brightness (0 to 100)"),
-      (F, "Glow in percent: how bright the object itself is shown (0 = lit only by other lights, 100 = fully lit)"),
-      (I, "Colour (0 = the object's average colour, 1 = each part in its own colour, 2 = none: white, Set light colour changes it)")], "Lights"),
 ]
 
 # Not in the menu: the retired ones, and "Set light radius" (replaced by Set light shape and size > Circle; still works in
@@ -287,7 +288,7 @@ EXPRESSIONS = [
  Exp("LightShape", "Shape", "LightShape$(", T, [(I, "Light ID")], "Lights"),
  Exp("LightX", "X position", "LightX(", F, [(I, "Light ID")], "Lights"),
  Exp("LightY", "Y position", "LightY(", F, [(I, "Light ID")], "Lights"),
- Exp("LightReach", "Reach (radius of circles, reach of cones)", "LightReach(", F, [(I, "Light ID")], "Lights"),
+ Exp("LightReach", "Reach (radius of circles, reach of cones, radius of emissive lights)", "LightReach(", F, [(I, "Light ID")], "Lights"),
  Exp("LightRadiusX", "X radius", "LightRadiusX(", F, [(I, "Light ID")], "Lights"),
  Exp("LightRadiusY", "Y radius", "LightRadiusY(", F, [(I, "Light ID")], "Lights"),
  Exp("LightConeWidth", "Cone width", "LightConeWidth(", F, [(I, "Light ID")], "Lights"),
@@ -321,6 +322,9 @@ EXPRESSIONS = [
  Exp("LightDustDensity", "Dust density", "LightDustDensity(", F, [(I, "Light ID")], "Lights"),
  Exp("LightArea", "Area light", "LightArea(", F, [(I, "Light ID")], "Lights"),
  Exp("LightSpill", "Light spill", "LightSpill(", F, [(I, "Light ID")], "Lights"),
+ Exp("LightLensFlare", "Lens flare", "LightLensFlare(", F, [(I, "Light ID")], "Lights"),
+ Exp("LightGlow", "Emissive glow", "LightGlow(", F, [(I, "Light ID (the result is 0 if it is not an emissive light)")], "Lights"),
+
  Exp("LightDepthIntoWalls", "Depth into walls", "LightDepthIntoWalls(", F, [(I, "Light ID")], "Lights"),
  Exp("LightHeight", "Light height", "LightHeight(", F, [(I, "Light ID")], "Height (z-axis)"),
  Exp("ObjectHeight", "Object height", "ObjectHeight(", F, [(I, "Fixed value of the object (the result is 0 for full height)")], "Height (z-axis)"),
@@ -343,7 +347,6 @@ EXPRESSIONS = [
  Exp("ProcessingTimePerFrame", "Lumen processing time per frame (ms)", "ProcessingTimePerFrame(", F, [], "Performance"),
  Exp("LastErrorMessage", "Last error message", "LastErrorMessage$(", T, [], "Light debug"),
  Exp("DebugInformation", "Debug information", "DebugInformation$(", T, [], "Light debug"),
- Exp("LightLensFlare", "Lens flare", "LightLensFlare(", F, [(I, "Light ID")], "Lights"),
 ]
 
 # The expression menu, laid out like the action menu ("---" separators, "(Heading)" greyed lines, (name, [...]) submenus).
@@ -362,7 +365,7 @@ EXPRESSION_MENU = [
      "---", "(Effects)",
      ("Light mask", ["LightMaskFrame", "LightMaskX", "LightMaskY", "LightMaskAngle", "LightMaskScaleX", "LightMaskScaleY", "---", "LightMaskSpeedX", "LightMaskSpeedY", "LightMaskTurnSpeed"]),
      ("Light projection", ["LightProjectionFrame", "LightProjectionX", "LightProjectionY", "LightProjectionAngle", "LightProjectionScaleX", "LightProjectionScaleY", "---", "LightProjectionSpeedX", "LightProjectionSpeedY", "LightProjectionTurnSpeed"]),
-     ("Light effect", ["(Effects on individual lights)", "LightSoftShadow", "LightHaze", "LightHazeStreaks", "LightDustDensity", "LightArea", "LightSpill", "LightLensFlare"]),
+     ("Light effect", ["(Effects on individual lights)", "LightSoftShadow", "LightHaze", "LightHazeStreaks", "LightDustDensity", "LightArea", "LightSpill", "LightLensFlare", "LightGlow"]),
      "---", "(Walls and shadows)",
      "LightDepthIntoWalls",
    ]),
@@ -377,14 +380,15 @@ EXPRESSION_MENU = [
 
 # IDs. Fusion stores an action, condition or expression in an event by its position in these lists, so once Lumen is
 # released none may be removed or moved: new ones go at the end, and old ones stay (hidden from the menu if replaced).
-# Until then the lists are free to change (existing events break). At the first release, set RELEASED to the names of
-# the lists as they are then; the self check then fails if a released entry was removed or moved.
+# Until then the lists are free to change (existing events break), and they are kept in the order of the menus (the self
+# check makes sure), so the IDs count down each menu. At the first release, set RELEASED to the names of the lists as
+# they are then; the self check then fails if a released entry was removed or moved.
 RELEASED = None   # e.g. {"actions": [...], "conditions": [...], "expressions": [...]}
 
 # The extension's version (Extension::Version, set by ci/assemble.py). Raise it whenever PROPERTIES change: Fusion then
 # asks DarkEdif to upgrade objects placed with an older build (new properties get their defaults). Without that, a new
 # property broke placed objects ("property name ... does not exist").
-EXT_VERSION = 3
+EXT_VERSION = 4
 
 MAX_PARAM_TEXT = 150   # parameter texts longer than this show an empty expression editor title (see selfcheck)
 
@@ -394,7 +398,7 @@ MAX_PARAM_TEXT = 150   # parameter texts longer than this show an empty expressi
 # hash, so objects placed with an older build may have to be inserted again: change these rarely, and all at once.
 PROPERTIES = [
  ("heading", "Ambient light", "Light everywhere in the frame, before any light is added", None, None),
- ("slider", "Ambient brightness (%)", "Base brightness of the scene without light sources (0 = pitch black, 100 = fully lit)", 10, (0, 100)),
+ ("slider", "Ambient brightness (percent)", "Base brightness of the scene without light sources (0 = pitch black, 100 = fully lit)", 10, (0, 100)),
  ("color", "Ambient color", "Tints the shadows and dark areas of the scene with a color", 0, None),
  ("heading", "Shadows", "What casts shadows", None, None),
  ("checkbox", "Backdrops cast shadows", "Enables shadows for backdrop obstacles and platforms", True, None),
@@ -404,16 +408,14 @@ PROPERTIES = [
  ("spin", "Shadow rays per light", "Max shadow rays per light. Lower is faster, but causes choppy shadow rotation and light leaks through walls", 1024, (32, 4096)),
  ("spin", "Shadow precision (px)", "Sets the grid resolution for shadows. Lower values hug walls tightly (1 = pixel-by-pixel). Higher values run faster "
   "and save memory, but may offset shadows slightly. Automatically scales up on large maps for the grid to stay under 64 MB.", 2, (1, 16)),
- ("checkbox", "Colored lights", "Allows lights to tint surfaces with their color. When off, all lights render white, making moving lights several times faster", True, None),
+ ("checkbox", "Colored lights", "Allows lights to tint surfaces with their color. Off: every light is white (the ambient color stays)", True, None),
  ("spin", "Light calculation frame skipping", "Speeds up lighting updates by skipping up to this many frames between recalculations. Only triggers when "
   "updates run slow, never while shadow objects or attached lights move. (0 = never skip)", 3, (0, 10)),
- # added in extension version 2 (EXT_VERSION): placed objects are upgraded by DarkEdif with these defaults
- ("heading", "Global light settings", "Light effects on the whole scene", None, None),
- ("checkbox", "Global illumination (DX11)", "Light bounces off walls into the space around them (Direct3D 11 only). You can change the strength, reach and "
-  "depth into walls in the event editor", False, None),
- # added in extension version 3
  ("spin", "Light image memory limit (MB)", "Memory limit for light images (masks and projections). When full, least-recently-used frames are unloaded and "
   "reloaded when needed. For example, a 32 MB limit: about 370 frames (mask quality 2), 90 (quality 3) or 22 (quality 4).", 32, (1, 1024)),
+ ("heading", "Global light settings", "Light effects on the whole scene", None, None),
+ ("checkbox", "Global illumination", "Light bounces off walls into the space around them. You can change the strength, reach and "
+  "depth into walls in the event editor", False, None),
 ]
 
 
@@ -709,7 +711,7 @@ def ctor_inc():
     L += ["LinkAction(%d, %s);" % (i, a.fn) for i, a in enumerate(ACTIONS)]
     L += ["LinkCondition(%d, %s);" % (i, c.fn) for i, c in enumerate(CONDITIONS)]
     L += ["LinkExpression(%d, %s);" % (i, e.fn) for i, e in enumerate(EXPRESSIONS)]
-    L += ["LumenInit(edPtr->Props.GetPropertyNum(std::string_view(\"Ambient brightness (%)\")),",
+    L += ["LumenInit(edPtr->Props.GetPropertyNum(std::string_view(\"Ambient brightness (percent)\")),",
           "          (int)edPtr->Props.GetPropertyNum(std::string_view(\"Ambient color\")),",
           "          edPtr->Props.IsPropChecked(std::string_view(\"Backdrops cast shadows\")),",
           "          edPtr->Props.IsPropChecked(std::string_view(\"Use exact object shapes for shadows\")),",
@@ -718,7 +720,7 @@ def ctor_inc():
           "          edPtr->Props.GetPropertyNum(std::string_view(\"Shadow precision (px)\")),",
           "          edPtr->Props.IsPropChecked(std::string_view(\"Colored lights\")),",
           "          edPtr->Props.GetPropertyNum(std::string_view(\"Light calculation frame skipping\")),",
-          "          edPtr->Props.IsPropChecked(std::string_view(\"Global illumination (DX11)\")),",
+          "          edPtr->Props.IsPropChecked(std::string_view(\"Global illumination\")),",
           "          edPtr->Props.GetPropertyNum(std::string_view(\"Light image memory limit (MB)\")),",
           "          (int)edPtr->objSize.width, (int)edPtr->objSize.height);"]
     return "\n".join(L) + "\n"
@@ -852,6 +854,8 @@ def selfcheck(root):
         if sorted(ids) != expected:
             errs.append("%s must list every ID exactly once (missing %s, repeated %s)" % (
                 key, sorted(set(expected) - set(ids)), sorted({i for i in ids if ids.count(i) > 1 or i not in expected})))
+        elif RELEASED is None and ids != expected:        # until the first release the IDs count down the menu
+            errs.append("%s: the IDs do not follow the menu order; list the entries in %s in the order of the menu" % (key, key.replace("Menu", "S").upper()))
         for label in menu_labels(j[key]):                 # menu labels are plain words, never %0 placeholders
             if "%" in label:
                 errs.append("%s label '%s' contains a placeholder" % (key, label))

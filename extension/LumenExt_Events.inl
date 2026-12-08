@@ -2,24 +2,19 @@
 // (LumenExt.cpp includes its parts in order, as one source file: each part uses what the parts before it define.)
 
 // ------------------------------------------------------------------ helpers
-
+// An event given a light ID that does not exist: LastErrorMessage$ says so.
 static void fail(LumenState& S, const char* what, int id) {
 	char b[96]; std::snprintf(b, sizeof b, "%s (light %d)", what, id); S.lastError = b;
 }
+
 static const TCHAR* text(LumenState& S, const std::string& s) {
 	S.scratchW.assign(s.begin(), s.end());   // ASCII only
 	return (const TCHAR*)S.scratchW.c_str();
 }
 
-
-// ------------------------------------------------------------------ actions
-
-// Brightness is 0 to 100 in events and properties (the engine works in 0 to 1). Above 100 is allowed: extra-bright lights.
-void Extension::SetAmbientBrightness(float p0) { lx->engine.setAmbient(p0 / 100.0f); }
-
-// A new light takes the defaults (colour, fade from center, edge lighting); updating an existing light changes its
-// position, radius, brightness and Lumen layer and keeps the rest.
-// (Lumen layer: a new light is on layer 0, an existing one keeps its own; Set light Lumen layer changes it)
+// ------------------------------------------------------------------ actions (in the order of the action menu)
+// A new light takes the defaults (color, center fade, depth into walls) and Lumen layer 0; updating an existing light
+// changes its position, radius and brightness and keeps the rest (its Lumen layer too: Set light Lumen layer changes it).
 void Extension::CreateLightAtPosition(int p0, float p1, float p2, float p3, float p4) {
 	LumenState& S = *lx;
 	int id = p0;
@@ -39,13 +34,6 @@ void Extension::CreateLightAtPosition(int p0, float p1, float p2, float p3, floa
 	// when lights were created at Start of Frame (reported in pull request 1).
 	if (isNew) Runtime.PushEvent(0);
 }
-
-void Extension::RemoveLight(int p0) { if (!lx->engine.removeLight(p0)) fail(*lx, "Remove light: no such light", p0); }
-void Extension::RemoveAllLights() { lx->engine.clearLights(); }
-void Extension::SetLightPosition(int p0, float p1, float p2) { if (!lx->engine.setPosition(p0, p1, p2)) fail(*lx, "Move: no such light", p0); }
-void Extension::SetLightBrightness(int p0, float p1) { if (!lx->engine.setBrightness(p0, p1 / 100.0f)) fail(*lx, "Brightness: no such light", p0); }
-void Extension::SetLightCenterFade(int p0, float p1) { if (!lx->engine.setFalloff(p0, p1)) fail(*lx, "Falloff: no such light", p0); }
-void Extension::SetLightEnabled(int p0, int p1) { if (!lx->engine.setEnabled(p0, p1 != 0)) fail(*lx, "Enable: no such light", p0); }
 
 // Fusion's object count at its maximum: an object just asked for was not created (see CreateLightAtObject).
 static bool objectLimitReached(Extension& e) {
@@ -100,134 +88,24 @@ void Extension::CreateEmissiveLightAtObject(int p0, RunObject* p1, float p2, flo
 	updateEmitter(*this, S, id, m);                                // its shape now, not a frame late
 }
 
-void Extension::AttachLightToObject(int p0, RunObject* p1, float p2, float p3) {
-	if (!p1) return;
-	if (!lx->engine.attach(p0, Runtime.FixedFromRunObjPtr(p1), p2, p3, true)) fail(*lx, "Attach: no such light", p0);
-}
-
-void Extension::DetachLight(int p0) { if (!lx->engine.detach(p0)) fail(*lx, "Detach: no such light", p0); }
-
-void Extension::AddShadowAtRectangle(int p0, int p1, int p2, int p3, int p4) {
-	lx->engine.addObstacle(lumenLayer(p4), lumen::IRect{ p0, p1, p0 + p2, p1 + p3 });
-}
-void Extension::RemoveShadowsAtAllRectangles(int p0) { if (p0 < 0) lx->engine.clearAllObstacles(); else lx->engine.clearObstacles(lumenLayer(p0)); }   // -1 = every layer
-void Extension::RemoveShadowAtRectangle(int p0, int p1, int p2, int p3) {
-	if (!lx->engine.removeObstacleAnyLayer(lumen::IRect{ p0, p1, p0 + p2, p1 + p3 }))
-		lx->lastError = "Remove shadow at custom rectangle: no rectangle with exactly that position and size";
-}
-void Extension::RemoveShadowsAtAllObjects() {
-	for (auto& kv : lx->extCasters) extClear(*lx, kv.second);
-	lx->extCasters.clear();
-	lx->engine.clearCasters();
-}
-
-void Extension::SetAmbientColor(int p0, int p1, int p2) { lx->engine.setAmbientColor(rgbFrom(p0, p1, p2)); }
-void Extension::SetLightColor(int p0, int p1, int p2, int p3) {
-	if (!lx->engine.setColor(p0, rgbFrom(p1, p2, p3))) fail(*lx, "Color: no such light", p0);
-}
-
-// Another extension's object (a map, for example) casts shadows through its collision mask; anything else as before.
-static bool isOtherExtension(Extension& e, RunObject* ro) {
-	return ro && ro->get_rHo()->hoType >= kKpxBase && ro->get_rHo() != e.rdPtr->get_rHo();   // not Lumen itself
-}
-// (Lumen layer: 0 for an object added now; one already casting shadows keeps its own. Set active object Lumen layer
-// changes it.)
-void Extension::AddShadowAtObject(RunObject* p0) {
-	if (!p0) { lx->extLastNote = "the action got no object"; return; }
-	const long fixed = Runtime.FixedFromRunObjPtr(p0);
-	HeaderObject* h = p0->get_rHo();
-	const int type = h->hoType, mine = rdPtr->get_rHo()->hoType;
-	const std::string who = "object type " + std::to_string(type) + " (Lumen " + std::to_string(mine) + "), rectangle " +
-		std::to_string(h->get_ImgWidth()) + "x" + std::to_string(h->get_ImgHeight());
-	if (isOtherExtension(*this, p0)) {
-		std::string why;
-		if (const sMask* m = extensionMask(*this, *lx, p0, why)) {
-			const bool had = lx->extCasters.count(fixed) != 0;
-			auto& X = lx->extCasters[fixed];
-			if (!had) X.layer = 0;
-			if (!had || X.gridLayer != lx->engine.heightLayer(X.layer, fixed)) {
-				extClear(*lx, X); X.gridLayer = lx->engine.heightLayer(X.layer, fixed);
-			}
-			lx->extLastNote = who + ": mask " + std::to_string(m->mkWidth) + "x" + std::to_string(m->mkHeight) + " from the extension";
-			return;
-		}
-		lx->lastError = "Extension mask not used (" + why + "): its rectangle casts the shadow";
-		lx->extLastNote = who + ": " + why + ", using its rectangle";
-	} else lx->extLastNote = who + (type < kKpxBase ? ": a built-in object, not an extension" : ": Lumen itself");
-	const int had = lx->engine.casterLayer(fixed);
-	lx->engine.addCaster(fixed, had >= 0 ? had : 0);
-}
-void Extension::RemoveShadowAtObject(RunObject* p0) {
-	if (!p0) return;
-	const long fixed = Runtime.FixedFromRunObjPtr(p0);
-	auto it = lx->extCasters.find(fixed);
-	if (it != lx->extCasters.end()) { extClear(*lx, it->second); lx->extCasters.erase(it); }
-	lx->engine.removeCaster(fixed);
-}
-
-void Extension::SetLightmapPixelSize(int p0) { lx->engine.setDivisor(p0); lx->lightmapChanged = true; lx->forceRedraw = true; }
-
-void Extension::SetExactObjectShapes(int p0) {
-	lx->shapeMode = p0 != 0 ? 1 : 0;
-	++lx->shapeVersion;                          // casters are stamped again with or without silhouettes
-}
-
-void Extension::DebugShadowMask(int p0, int p1) {
-	// 0 = measure (default); 1 = low bit first; 2 = high bit of a little-endian 16-bit word; 3 = high bit of each byte
-	LumenState& S = *lx;
-	S.maskLayoutSetting = (p0 >= 0 && p0 <= 3) ? p0 : 0;
-	if (S.maskLayoutSetting == 0) { S.maskCalibrated = false; S.maskLayout = lumen::MASK_BYTE_MSB; S.maskInvert = false; }
-	else {
-		S.maskLayout = S.maskLayoutSetting == 1 ? lumen::MASK_LSB : S.maskLayoutSetting == 2 ? lumen::MASK_WORD_MSB : lumen::MASK_BYTE_MSB;
-		S.maskInvert = p1 != 0;
-		S.maskLayoutNote = "set by Debug: shadow mask bit layout";
-	}
-	lx->maskCache.clear();                       // masks are read again with the new layout
-	++lx->shapeVersion;
-}
-
-
-void Extension::RefreshBackdropShadows() { lx->backdropReset = true; }
-
-// Lumen layers are always a parameter of the action that needs one, never a hidden default: Fusion runs object actions for
-// the second and later instances AFTER the rest of the event's actions, so a default changed around an object action only
-// reached the first instance.
-void Extension::SetObjectLumenLayer(RunObject* p0, int p1) {
-	if (!p0) return;
-	auto it = lx->extCasters.find(Runtime.FixedFromRunObjPtr(p0));
-	if (it != lx->extCasters.end()) {
-		if (it->second.layer != lumenLayer(p1)) {
-			extClear(*lx, it->second); it->second.layer = lumenLayer(p1); it->second.gridLayer = lx->engine.heightLayer(it->second.layer, it->first);
-		}
-		return;
-	}
-	lx->engine.setCasterLayer(Runtime.FixedFromRunObjPtr(p0), lumenLayer(p1));
-}
-// ---- Height (z-axis): pixels above the floor. Opt-in: lights have no height, objects and backdrops are full height.
-void Extension::SetLightHeight(int p0, float p1) { if (!lx->engine.setLightHeight(p0, p1)) fail(*lx, "Light height: no such light", p0); }
-void Extension::SetObjectHeight(RunObject* p0, float p1) {
-	if (!p0) return;
-	const long fixed = Runtime.FixedFromRunObjPtr(p0);
-	lx->engine.setObjectHeight(fixed, p1);
-	auto it = lx->extCasters.find(fixed);       // another extension's object: its cells go to the grid layer of its height
-	if (it != lx->extCasters.end() && it->second.gridLayer != lx->engine.heightLayer(it->second.layer, fixed)) {
-		// (taken out from the grid layer they are on, then read again onto the new one)
-		auto& X = it->second;
-		extClear(*lx, X);
-		X.gridLayer = lx->engine.heightLayer(X.layer, fixed);
-	}
-}
-void Extension::SetBackdropHeight(float p0) { lx->engine.setBackdropHeight(p0); }
-float Extension::LightHeight(int p0) { auto* l = lx->engine.find(p0); return l ? l->height : 0.0f; }
-float Extension::ObjectHeight(int p0) { return lx->engine.objectHeight(p0); }
-float Extension::BackdropHeight() { return lx->engine.backdropHeight(); }
-void Extension::SetLightLumenLayer(int p0, int p1) { if (!lx->engine.setLayer(p0, lumenLayer(p1))) fail(*lx, "Lumen layer: no such light", p0); }
+void Extension::RemoveLight(int p0) { if (!lx->engine.removeLight(p0)) fail(*lx, "Remove light: no such light", p0); }
+void Extension::RemoveAllLights() { lx->engine.clearLights(); }
 void Extension::SetLightShapeCircle(int p0, float p1) { if (!lx->engine.setShape(p0, lumen::SHAPE_CIRCLE, p1)) fail(*lx, "Circle: no such light", p0); }
 void Extension::SetLightShapeEllipse(int p0, float p1, float p2) { if (!lx->engine.setShape(p0, lumen::SHAPE_ELLIPSE, p1, p2)) fail(*lx, "Ellipse: no such light", p0); }
 void Extension::SetLightShapeRectangle(int p0, float p1, float p2) { if (!lx->engine.setShape(p0, lumen::SHAPE_RECTANGLE, p1, p2)) fail(*lx, "Rectangle: no such light", p0); }
 void Extension::SetLightShapeCone(int p0, float p1, float p2) { if (!lx->engine.setShape(p0, lumen::SHAPE_CONE, p1, p2)) fail(*lx, "Cone: no such light", p0); }
+void Extension::SetLightPosition(int p0, float p1, float p2) { if (!lx->engine.setPosition(p0, p1, p2)) fail(*lx, "Move: no such light", p0); }
 void Extension::SetLightRotation(int p0, float p1) { if (!lx->engine.setRotation(p0, p1)) fail(*lx, "Rotation: no such light", p0); }
+void Extension::SetLightEnabled(int p0, int p1) { if (!lx->engine.setEnabled(p0, p1 != 0)) fail(*lx, "Enable: no such light", p0); }
+void Extension::SetLightBrightness(int p0, float p1) { if (!lx->engine.setBrightness(p0, p1 / 100.0f)) fail(*lx, "Brightness: no such light", p0); }
+
+void Extension::SetLightColor(int p0, int p1, int p2, int p3) {
+	if (!lx->engine.setColor(p0, rgbFrom(p1, p2, p3))) fail(*lx, "Color: no such light", p0);
+}
+
+void Extension::SetLightCenterFade(int p0, float p1) { if (!lx->engine.setFalloff(p0, p1)) fail(*lx, "Falloff: no such light", p0); }
 void Extension::SetLightEdgeFade(int p0, float p1) { if (!lx->engine.setSoftness(p0, p1)) fail(*lx, "Softness: no such light", p0); }
+
 // Light images. kind 0 = mask, 1 = projection.
 static void setImageAnimation(Extension& e, LumenState& S, int kind, int id, RunObject* obj, int anim, int dir, float fps, int loop, int startFrame, int slot, int quality) {
 	if (!S.engine.find(id)) { fail(S, kind ? "Projection: no such light" : "Mask: no such light", id); return; }
@@ -256,65 +134,130 @@ static void setImageAnimation(Extension& e, LumenState& S, int kind, int id, Run
 	S.imageNote = "playing " + std::to_string(n) + " frames";
 	updateLightImages(e, S);
 }
+
 void Extension::AddLightMask(int p0, RunObject* p1, int p2, int p3, float p4, int p5, int p6, int p7, int p8) { setImageAnimation(*this, *lx, 0, p0, p1, p2, p3, p4, p5, p6, p7, p8); }
-void Extension::AddLightProjection(int p0, RunObject* p1, int p2, int p3, float p4, int p5, int p6, int p7, int p8) { setImageAnimation(*this, *lx, 1, p0, p1, p2, p3, p4, p5, p6, p7, p8); }
+
+static void removeImage(LumenState& S, int kind, int id, int slot) {
+	for (int k = 0; k < lumen::kLightImageLayers; ++k) if (slot < 0 || slot == k) S.imagePlayers.erase({ id, kind * 2 + k });
+	const int sl = slot < 0 ? -1 : (std::min)(lumen::kLightImageLayers - 1, slot);
+	if (!(kind ? S.engine.setProjection(id, sl, nullptr) : S.engine.setMask(id, sl, nullptr))) fail(S, kind ? "Remove projection: no such light" : "Remove mask: no such light", id);
+}
+
+void Extension::RemoveLightMask(int p0, int p1) { removeImage(*lx, 0, p0, p1); }
+
 // Light image position (pixels from the light's center), rotation, motion and scale (kind 0 = mask, 1 = projection).
 static bool imageSlotOk(LumenState& S, int kind, int slot, const char* what) {
 	if (slot >= 0 && slot < lumen::kLightImageLayers) return true;
 	fail(S, (std::string(kind ? "Projection " : "Mask ") + what + ": the slot is 0 or 1, not").c_str(), slot);
 	return false;
 }
+
 static void noImageNote(LumenState& S, int kind, int id, int slot, const char* what) {   // (kept for when an image is set)
 	const lumen::Light* l = S.engine.find(id);
 	if (l && !(kind ? l->projs[slot] : l->masks[slot]).img)
 		S.lastError = std::string(kind ? "Projection " : "Mask ") + what + ": slot " + std::to_string(slot) + " of light " + std::to_string(id) +
 			" holds no " + (kind ? "projection" : "mask") + " yet (kept for when one is added)";
 }
+
 static void imagePosition(LumenState& S, int kind, int id, int slot, float x, float y) {
 	if (!imageSlotOk(S, kind, slot, "position")) return;
 	if (!S.engine.setImagePosition(id, kind, slot, x, y)) { fail(S, kind ? "Projection position: no such light" : "Mask position: no such light", id); return; }
 	noImageNote(S, kind, id, slot, "position");
 }
+
+void Extension::SetLightMaskPosition(int p0, int p1, float p2, float p3) { imagePosition(*lx, 0, p0, p1, p2, p3); }
+
 static void imageRotation(LumenState& S, int kind, int id, int slot, float angle) {
 	if (!imageSlotOk(S, kind, slot, "rotation")) return;
 	if (!S.engine.setImageRotation(id, kind, slot, angle)) { fail(S, kind ? "Projection rotation: no such light" : "Mask rotation: no such light", id); return; }
 	noImageNote(S, kind, id, slot, "rotation");
 }
-static void imageMotion(LumenState& S, int kind, int id, int slot, float sx, float sy, float turn) {
-	if (!imageSlotOk(S, kind, slot, "motion")) return;
-	if (!S.engine.setImageMotion(id, kind, slot, sx, sy, turn)) { fail(S, kind ? "Projection motion: no such light" : "Mask motion: no such light", id); return; }
-	noImageNote(S, kind, id, slot, "motion");
-}
+
+void Extension::SetLightMaskRotation(int p0, int p1, float p2) { imageRotation(*lx, 0, p0, p1, p2); }
+
 static void imageScale(LumenState& S, int kind, int id, int slot, float sx, float sy, int tile) {
 	if (!imageSlotOk(S, kind, slot, "scale")) return;
 	if (!S.engine.setImageScale(id, kind, slot, sx, sy, tile != 0)) { fail(S, kind ? "Projection scale: no such light" : "Mask scale: no such light", id); return; }
 	noImageNote(S, kind, id, slot, "scale");
 }
-void Extension::SetLightMaskPosition(int p0, int p1, float p2, float p3) { imagePosition(*lx, 0, p0, p1, p2, p3); }
-void Extension::SetLightProjectionPosition(int p0, int p1, float p2, float p3) { imagePosition(*lx, 1, p0, p1, p2, p3); }
-void Extension::SetLightMaskRotation(int p0, int p1, float p2) { imageRotation(*lx, 0, p0, p1, p2); }
-void Extension::SetLightProjectionRotation(int p0, int p1, float p2) { imageRotation(*lx, 1, p0, p1, p2); }
-void Extension::SetLightMaskMotion(int p0, int p1, float p2, float p3, float p4) { imageMotion(*lx, 0, p0, p1, p2, p3, p4); }
-void Extension::SetLightProjectionMotion(int p0, int p1, float p2, float p3, float p4) { imageMotion(*lx, 1, p0, p1, p2, p3, p4); }
+
 void Extension::SetLightMaskScale(int p0, int p1, float p2, float p3, int p4) { imageScale(*lx, 0, p0, p1, p2, p3, p4); }
-void Extension::SetLightProjectionScale(int p0, int p1, float p2, float p3, int p4) { imageScale(*lx, 1, p0, p1, p2, p3, p4); }
-void Extension::SetLightImageMemoryLimit(float p0) {
-	lx->imageCacheLimit = (std::size_t)((std::max)(1.0f, (std::min)(4096.0f, p0)) * 1048576.0f);
-	trimImageCache(*lx);
+
+static void imageMotion(LumenState& S, int kind, int id, int slot, float sx, float sy, float turn) {
+	if (!imageSlotOk(S, kind, slot, "motion")) return;
+	if (!S.engine.setImageMotion(id, kind, slot, sx, sy, turn)) { fail(S, kind ? "Projection motion: no such light" : "Mask motion: no such light", id); return; }
+	noImageNote(S, kind, id, slot, "motion");
 }
-static void removeImage(LumenState& S, int kind, int id, int slot) {
-	for (int k = 0; k < lumen::kLightImageLayers; ++k) if (slot < 0 || slot == k) S.imagePlayers.erase({ id, kind * 2 + k });
-	const int sl = slot < 0 ? -1 : (std::min)(lumen::kLightImageLayers - 1, slot);
-	if (!(kind ? S.engine.setProjection(id, sl, nullptr) : S.engine.setMask(id, sl, nullptr))) fail(S, kind ? "Remove projection: no such light" : "Remove mask: no such light", id);
-}
-void Extension::RemoveLightMask(int p0, int p1) { removeImage(*lx, 0, p0, p1); }
+
+void Extension::SetLightMaskMotion(int p0, int p1, float p2, float p3, float p4) { imageMotion(*lx, 0, p0, p1, p2, p3, p4); }
+void Extension::AddLightProjection(int p0, RunObject* p1, int p2, int p3, float p4, int p5, int p6, int p7, int p8) { setImageAnimation(*this, *lx, 1, p0, p1, p2, p3, p4, p5, p6, p7, p8); }
 void Extension::RemoveLightProjection(int p0, int p1) { removeImage(*lx, 1, p0, p1); }
+void Extension::SetLightProjectionPosition(int p0, int p1, float p2, float p3) { imagePosition(*lx, 1, p0, p1, p2, p3); }
+void Extension::SetLightProjectionRotation(int p0, int p1, float p2) { imageRotation(*lx, 1, p0, p1, p2); }
+void Extension::SetLightProjectionScale(int p0, int p1, float p2, float p3, int p4) { imageScale(*lx, 1, p0, p1, p2, p3, p4); }
+void Extension::SetLightProjectionMotion(int p0, int p1, float p2, float p3, float p4) { imageMotion(*lx, 1, p0, p1, p2, p3, p4); }
+void Extension::SetLightSoftShadow(int p0, float p1) { if (!lx->engine.setShadowSoftness(p0, p1)) fail(*lx, "Soft shadow: no such light", p0); }
 
+void Extension::SetLightHaze(int p0, float p1, float p2) {
+	if (!lx->engine.setHaze(p0, p1 / 100.0f) || !lx->engine.setHazeStreaks(p0, p2 / 100.0f)) fail(*lx, "Haze: no such light", p0);
+}
+
+void Extension::SetLightDust(int p0, float p1, float p2, float p3, float p4, float p5, float p6, float p7) {
+	if (!lx->engine.setDust(p0, p1, p2, p3, p4, p5, p6, p7 / 100.0f)) fail(*lx, "Dust particles: no such light", p0);
+}
+
+void Extension::SetLightArea(int p0, float p1, float p2, int p3, int p4) {
+	if (!lx->engine.setArea(p0, p1 / 100.0f) || !lx->engine.setAreaFill(p0, p2, p3 != 0, p4 != 0)) fail(*lx, "Area light: no such light", p0);
+}
+
+void Extension::SetLightSpill(int p0, float p1) { if (!lx->engine.setSpill(p0, p1 / 100.0f)) fail(*lx, "Light spill: no such light", p0); }
+void Extension::SetLightLensFlare(int p0, float p1, float p2, int p3) { if (!lx->engine.setLensFlare(p0, p1 / 100.0f, p2, p3)) fail(*lx, "Lens flare: no such light", p0); }
 void Extension::SetLightDepthIntoWalls(int p0, float p1) { if (!lx->engine.setEdge(p0, p1)) fail(*lx, "Edge lighting: no such light", p0); }
+void Extension::SetGlobalIllumination(float p0, float p1, float p2) { lx->engine.setGlobalIllumination(p0 / 100.0f, p1 > 0 ? p1 : 160.0f); lx->engine.setGiDepth(p2); }
 
-void Extension::SetFrameSkipping(int p0) { lx->frameSkipMax = (std::max)(0, (std::min)(10, p0)); if (lx->skipLeft > lx->frameSkipMax) lx->skipLeft = lx->frameSkipMax; }
+void Extension::AttachLightToObject(int p0, RunObject* p1, float p2, float p3) {
+	if (!p1) return;
+	if (!lx->engine.attach(p0, Runtime.FixedFromRunObjPtr(p1), p2, p3, true)) fail(*lx, "Attach: no such light", p0);
+}
 
-void Extension::SetColoredLights(int p0) { lx->engine.setTintEnabled(p0 != 0); }
+void Extension::DetachLight(int p0) { if (!lx->engine.detach(p0)) fail(*lx, "Detach: no such light", p0); }
+
+// Another extension's object (a map, for example) casts shadows through its collision mask; anything else as before.
+static bool isOtherExtension(Extension& e, RunObject* ro) {
+	return ro && ro->get_rHo()->hoType >= kKpxBase && ro->get_rHo() != e.rdPtr->get_rHo();   // not Lumen itself
+}
+
+// (Lumen layer: 0 for an object added now; one already casting shadows keeps its own. Set active object Lumen layer
+// changes it.)
+void Extension::AddShadowAtObject(RunObject* p0) {
+	if (!p0) { lx->extLastNote = "the action got no object"; return; }
+	const long fixed = Runtime.FixedFromRunObjPtr(p0);
+	HeaderObject* h = p0->get_rHo();
+	const int type = h->hoType, mine = rdPtr->get_rHo()->hoType;
+	const std::string who = "object type " + std::to_string(type) + " (Lumen " + std::to_string(mine) + "), rectangle " +
+		std::to_string(h->get_ImgWidth()) + "x" + std::to_string(h->get_ImgHeight());
+	if (isOtherExtension(*this, p0)) {
+		std::string why;
+		if (const sMask* m = extensionMask(*this, *lx, p0, why)) {
+			const bool had = lx->extCasters.count(fixed) != 0;
+			auto& X = lx->extCasters[fixed];
+			if (!had) X.layer = 0;
+			if (!had || X.gridLayer != lx->engine.heightLayer(X.layer, fixed)) {
+				extClear(*lx, X); X.gridLayer = lx->engine.heightLayer(X.layer, fixed);
+			}
+			lx->extLastNote = who + ": mask " + std::to_string(m->mkWidth) + "x" + std::to_string(m->mkHeight) + " from the extension";
+			return;
+		}
+		lx->lastError = "Extension mask not used (" + why + "): its rectangle casts the shadow";
+		lx->extLastNote = who + ": " + why + ", using its rectangle";
+	} else lx->extLastNote = who + (type < kKpxBase ? ": a built-in object, not an extension" : ": Lumen itself");
+	const int had = lx->engine.casterLayer(fixed);
+	lx->engine.addCaster(fixed, had >= 0 ? had : 0);
+}
+
+void Extension::AddShadowAtRectangle(int p0, int p1, int p2, int p3, int p4) {
+	lx->engine.addObstacle(lumenLayer(p4), lumen::IRect{ p0, p1, p0 + p2, p1 + p3 });
+}
 
 void Extension::SetBackdropObstacleShadows(int p0, int p1) {
 	LumenState& S = *lx;
@@ -323,12 +266,14 @@ void Extension::SetBackdropObstacleShadows(int p0, int p1) {
 	S.backdropReset = true;
 	if (!S.backdropObstacles) { S.engine.clearBackdrops(); S.backdropStatus = "off"; }
 }
+
 void Extension::SetBackdropPlatformShadows(int p0) {
 	LumenState& S = *lx;
 	if (S.backdropPlatforms == (p0 != 0)) return;
 	S.backdropPlatforms = p0 != 0;
 	S.backdropReset = true;
 }
+
 void Extension::SetBackdropFusionLayer(int p0) {
 	LumenState& S = *lx;
 	const int l = p0 > 0 ? p0 - 1 : -1;                 // Fusion layers are 1-based here; 0 = every layer that scrolls with the frame
@@ -337,7 +282,73 @@ void Extension::SetBackdropFusionLayer(int p0) {
 	S.backdropReset = true;
 }
 
+void Extension::RefreshBackdropShadows() { lx->backdropReset = true; }
 
+void Extension::RemoveShadowAtObject(RunObject* p0) {
+	if (!p0) return;
+	const long fixed = Runtime.FixedFromRunObjPtr(p0);
+	auto it = lx->extCasters.find(fixed);
+	if (it != lx->extCasters.end()) { extClear(*lx, it->second); lx->extCasters.erase(it); }
+	lx->engine.removeCaster(fixed);
+}
+
+void Extension::RemoveShadowAtRectangle(int p0, int p1, int p2, int p3) {
+	if (!lx->engine.removeObstacleAnyLayer(lumen::IRect{ p0, p1, p0 + p2, p1 + p3 }))
+		lx->lastError = "Remove shadow at custom rectangle: no rectangle with exactly that position and size";
+}
+
+void Extension::RemoveShadowsAtAllObjects() {
+	for (auto& kv : lx->extCasters) extClear(*lx, kv.second);
+	lx->extCasters.clear();
+	lx->engine.clearCasters();
+}
+
+void Extension::RemoveShadowsAtAllRectangles(int p0) { if (p0 < 0) lx->engine.clearAllObstacles(); else lx->engine.clearObstacles(lumenLayer(p0)); }   // -1 = every layer
+
+void Extension::SetExactObjectShapes(int p0) {
+	lx->shapeMode = p0 != 0 ? 1 : 0;
+	++lx->shapeVersion;                          // casters are stamped again with or without silhouettes
+}
+
+void Extension::SetObjectHeight(RunObject* p0, float p1) {
+	if (!p0) return;
+	const long fixed = Runtime.FixedFromRunObjPtr(p0);
+	lx->engine.setObjectHeight(fixed, p1);
+	auto it = lx->extCasters.find(fixed);       // another extension's object: its cells go to the grid layer of its height
+	if (it != lx->extCasters.end() && it->second.gridLayer != lx->engine.heightLayer(it->second.layer, fixed)) {
+		// (taken out from the grid layer they are on, then read again onto the new one)
+		auto& X = it->second;
+		extClear(*lx, X);
+		X.gridLayer = lx->engine.heightLayer(X.layer, fixed);
+	}
+}
+
+// ---- Height (z-axis): pixels above the floor. Opt-in: lights have no height, objects and backdrops are full height.
+void Extension::SetLightHeight(int p0, float p1) { if (!lx->engine.setLightHeight(p0, p1)) fail(*lx, "Light height: no such light", p0); }
+
+void Extension::SetBackdropHeight(float p0) { lx->engine.setBackdropHeight(p0); }
+void Extension::SetLightLumenLayer(int p0, int p1) { if (!lx->engine.setLayer(p0, lumenLayer(p1))) fail(*lx, "Lumen layer: no such light", p0); }
+
+// Lumen layers are always a parameter of the action that needs one, never a hidden default: Fusion runs object actions for
+// the second and later instances AFTER the rest of the event's actions, so a default changed around an object action only
+// reached the first instance.
+void Extension::SetObjectLumenLayer(RunObject* p0, int p1) {
+	if (!p0) return;
+	auto it = lx->extCasters.find(Runtime.FixedFromRunObjPtr(p0));
+	if (it != lx->extCasters.end()) {
+		if (it->second.layer != lumenLayer(p1)) {
+			extClear(*lx, it->second); it->second.layer = lumenLayer(p1); it->second.gridLayer = lx->engine.heightLayer(it->second.layer, it->first);
+		}
+		return;
+	}
+	lx->engine.setCasterLayer(Runtime.FixedFromRunObjPtr(p0), lumenLayer(p1));
+}
+
+// Brightness is 0 to 100 in events and properties (the engine works in 0 to 1). Above 100 is allowed: extra-bright lights.
+void Extension::SetAmbientBrightness(float p0) { lx->engine.setAmbient(p0 / 100.0f); }
+
+void Extension::SetAmbientColor(int p0, int p1, int p2) { lx->engine.setAmbientColor(rgbFrom(p0, p1, p2)); }
+void Extension::SetLightmapPixelSize(int p0) { lx->engine.setDivisor(p0); lx->lightmapChanged = true; lx->forceRedraw = true; }
 void Extension::SetShadowRaysPerLight(int p0) { lx->engine.setMaxRays(p0); }
 
 void Extension::SetShadowPrecision(int p0) {
@@ -351,6 +362,14 @@ void Extension::SetShadowPrecision(int p0) {
 	S.backdropReset = true;
 	for (auto& kv : S.extCasters) { kv.second.tiles.clear(); kv.second.tilesX = kv.second.tilesY = 0; kv.second.read = false; kv.second.solidCells = 0; }
 	S.lightmapChanged = true; S.forceRedraw = true;
+}
+
+void Extension::SetColoredLights(int p0) { lx->engine.setTintEnabled(p0 != 0); }
+void Extension::SetFrameSkipping(int p0) { lx->frameSkipMax = (std::max)(0, (std::min)(10, p0)); if (lx->skipLeft > lx->frameSkipMax) lx->skipLeft = lx->frameSkipMax; }
+
+void Extension::SetLightImageMemoryLimit(float p0) {
+	lx->imageCacheLimit = (std::size_t)((std::max)(1.0f, (std::min)(4096.0f, p0)) * 1048576.0f);
+	trimImageCache(*lx);
 }
 
 void Extension::CreateCrashReport(const TCHAR* p0) {
@@ -372,6 +391,7 @@ void Extension::CreateCrashReport(const TCHAR* p0) {
 	crumb("crash report armed: " + path.string());
 	refreshCrashSnapshot(*this, true);
 }
+
 void Extension::CreateLogFile(const TCHAR* p0) {
 	const std::wstring w = p0 ? std::wstring(p0) : std::wstring();
 	if (w.empty()) { lx->lastError = "Create log file: no file path"; return; }
@@ -381,61 +401,16 @@ void Extension::CreateLogFile(const TCHAR* p0) {
 	if (!f) { lx->lastError = "Create log file: cannot write to " + path.string(); return; }
 	f << t; diskWrote(t.size()); ++lx->logFilesWritten;
 }
-void Extension::SetGlobalIllumination(float p0, float p1, float p2) { lx->engine.setGlobalIllumination(p0 / 100.0f, p1 > 0 ? p1 : 160.0f); lx->engine.setGiDepth(p2); }
-float Extension::GlobalIlluminationDepth() { return lx->engine.giDepth(); }
-float Extension::GlobalIllumination() { return lx->engine.giStrength() * 100.0f; }
-float Extension::GlobalIlluminationReach() { return lx->engine.giReach(); }
-void Extension::SetLightSoftShadow(int p0, float p1) { if (!lx->engine.setShadowSoftness(p0, p1)) fail(*lx, "Soft shadow: no such light", p0); }
-void Extension::SetLightSpill(int p0, float p1) { if (!lx->engine.setSpill(p0, p1 / 100.0f)) fail(*lx, "Light spill: no such light", p0); }
-float Extension::LightSpill(int p0) { auto* l = lx->engine.find(p0); return l ? l->spill * 100.0f : 0.0f; }
-void Extension::SetLightLensFlare(int p0, float p1, float p2, int p3) { if (!lx->engine.setLensFlare(p0, p1 / 100.0f, p2, p3)) fail(*lx, "Lens flare: no such light", p0); }
-float Extension::LightLensFlare(int p0) { auto* l = lx->engine.find(p0); return l ? l->flare * 100.0f : 0.0f; }
-void Extension::SetLightArea(int p0, float p1, float p2, int p3, int p4) {
-	if (!lx->engine.setArea(p0, p1 / 100.0f) || !lx->engine.setAreaFill(p0, p2, p3 != 0, p4 != 0)) fail(*lx, "Area light: no such light", p0);
-}
-float Extension::LightArea(int p0) { auto* l = lx->engine.find(p0); return l ? l->area * 100.0f : 0.0f; }
-void Extension::SetLightHaze(int p0, float p1, float p2) {
-	if (!lx->engine.setHaze(p0, p1 / 100.0f) || !lx->engine.setHazeStreaks(p0, p2 / 100.0f)) fail(*lx, "Haze: no such light", p0);
-}
-float Extension::LightHazeStreaks(int p0) { auto* l = lx->engine.find(p0); return l ? l->hazeStreaks * 100.0f : 0.0f; }
-void Extension::SetLightDust(int p0, float p1, float p2, float p3, float p4, float p5, float p6, float p7) {
-	if (!lx->engine.setDust(p0, p1, p2, p3, p4, p5, p6, p7 / 100.0f)) fail(*lx, "Dust particles: no such light", p0);
-}
-float Extension::LightDustDensity(int p0) { auto* l = lx->engine.find(p0); return l ? l->dust : 0.0f; }
-float Extension::LightSoftShadow(int p0) { auto* l = lx->engine.find(p0); return l ? l->shadowSoftness : 0.0f; }
-float Extension::LightHaze(int p0) { auto* l = lx->engine.find(p0); return l ? l->haze * 100.0f : 0.0f; }
 
-void Extension::DebugBackdropMeaning(int p0) {
-	lx->backdropMeaning = (p0 >= 0 && p0 <= 2) ? p0 : 0;
-	lx->backdropReset = true;
-}
-
-void Extension::DebugShadowSource(int p0) {
-	lx->shapeSource = (p0 >= 0 && p0 <= 2) ? p0 : 0;
-	lx->maskCache.clear();
-	++lx->shapeVersion;
-}
-
-// ------------------------------------------------------------------ conditions
-
+// ------------------------------------------------------------------ conditions (in the order of the condition menu)
 bool Extension::OnLightCreated() { return true; }
 bool Extension::LightExists(int p0) { return lx->engine.find(p0) != nullptr; }
+
 // The light's center is in a wall cell that blocks it: its own Lumen layer's walls, or backdrops when they block that layer.
 bool Extension::LightIsInsideObstacle(int p0) {
 	const lumen::Light* l = lx->engine.find(p0);
 	if (!l) return false;
 	return lx->engine.lightCovered(*l);   // as drawn: a covered light gives no light (Engine::lightCovered)
-}
-
-// ------------------------------------------------------------------ light amounts
-// Light amounts: the bounced light and light spill come from the graphics card. In each frame one was asked for, the last
-// pass's grids are copied back if they are not yet (also when nothing is drawn: a still scene is not drawn again), and
-// handed to the engine once they have arrived (a frame later; nothing waits for the card). Called from LumenDisplay.
-void lumenSyncGpuGrids(LumenState& S) {
-	if (!S.gfx || !S.gfx->gpu) return;
-	if (S.engine.takeLevelAsked()) S.gfx->gpu->refreshGridCopies();
-	lumen::GpuGridCopy gi, sp;
-	if (S.gfx->gpu->takeGridCopies(gi, sp)) { S.engine.setGiReadback(std::move(gi)); S.engine.setSpillReadback(std::move(sp)); }
 }
 
 // How lit one instance is, 0 to 100 (where: 0 = hot spot, 1 = the middle of its box, 2 = the most lit of its box's corners
@@ -497,48 +472,67 @@ bool Extension::ObjectIsLit(int p0, float p1, int p2) { return keepInstances(*th
 bool Extension::ObjectIsLitBy(int p0, int p1, float p2, int p3) { return keepInstances(*this, p0, [&](RunObject* ro) { return objectLevel(*this, *lx, ro, p3, p1 < 0 ? 0 : p1) >= p2; }); }
 bool Extension::PointIsLit(float p0, float p1, float p2) { return lx->engine.lightLevel(p0, p1) * 100.0f >= p2; }
 bool Extension::PointIsLitBy(int p0, float p1, float p2, float p3) { return lx->engine.lightLevel(p1, p2, p0 < 0 ? 0 : p0) * 100.0f >= p3; }
-float Extension::LightAmountAtPosition(float p0, float p1) { return lx->engine.lightLevel(p0, p1) * 100.0f; }
-float Extension::LightAmountAtPositionFromLight(int p0, float p1, float p2) { return lx->engine.lightLevel(p1, p2, p0 < 0 ? 0 : p0) * 100.0f; }
-float Extension::LightAmountAtObject(int p0, int p1) {
-	RunObject* ro = Runtime.RunObjPtrFromFixed(p0);
-	return ro ? objectLevel(*this, *lx, ro, p1, -1) : -1.0f;
-}
-float Extension::LightAmountAtObjectFromLight(int p0, int p1, int p2) {
-	RunObject* ro = Runtime.RunObjPtrFromFixed(p1);
-	return ro ? objectLevel(*this, *lx, ro, p2, p0 < 0 ? 0 : p0) : -1.0f;
-}
 
-// ------------------------------------------------------------------ expressions
-
+// ------------------------------------------------------------------ expressions (in the order of the expression menu)
+int Extension::LastCreatedLightID() { return lx->lastLightId; }
 int Extension::NumberOfLights() { return (int)lx->engine.lightCount(); }
+
 // Lights whose circle reaches the window (with the lightmap's small margin), as of the last update.
 int Extension::NumberOfLightsOnScreen() { return lx->engine.stats().lightsVisible; }
+
+float Extension::GlobalIllumination() { return lx->engine.giStrength() * 100.0f; }
+float Extension::GlobalIlluminationReach() { return lx->engine.giReach(); }
+float Extension::GlobalIlluminationDepth() { return lx->engine.giDepth(); }
+
 const TCHAR* Extension::LightShape(int p0) {
 	static const char* names[] = { "circle", "ellipse", "rectangle", "cone", "emissive" };
 	auto* l = lx->engine.find(p0);
 	return text(*lx, l && l->shape >= 0 && l->shape <= 4 ? names[l->shape] : "");
 }
-float Extension::LightRotation(int p0) { auto* l = lx->engine.find(p0); return l ? l->rotation : 0.0f; }
+
+float Extension::LightX(int p0) { auto* l = lx->engine.find(p0); return l ? l->x : 0.0f; }
+float Extension::LightY(int p0) { auto* l = lx->engine.find(p0); return l ? l->y : 0.0f; }
+
+// Reach: the radius of circles, the reach of cones, the radius of emissive lights (from the edge of the object's shape);
+// ellipses: the larger radius; rectangles: the distance from the middle to a corner.
+float Extension::LightReach(int p0) {
+	auto* l = lx->engine.find(p0);
+	return !l ? 0.0f : l->shape == lumen::SHAPE_EMISSIVE ? l->emitRadius : l->radius;
+}
+
 float Extension::LightRadiusX(int p0) {
 	auto* l = lx->engine.find(p0);
 	return !l ? 0.0f : (l->shape == lumen::SHAPE_ELLIPSE || l->shape == lumen::SHAPE_RECTANGLE) ? l->sx : l->shape == lumen::SHAPE_EMISSIVE ? l->emitRadius : l->radius;
 }
+
 float Extension::LightRadiusY(int p0) {
 	auto* l = lx->engine.find(p0);
 	return !l ? 0.0f : (l->shape == lumen::SHAPE_ELLIPSE || l->shape == lumen::SHAPE_RECTANGLE) ? l->sy : l->shape == lumen::SHAPE_EMISSIVE ? l->emitRadius : l->radius;
 }
+
 float Extension::LightConeWidth(int p0) { auto* l = lx->engine.find(p0); return l && l->shape == lumen::SHAPE_CONE ? l->sx : 0.0f; }
+float Extension::LightRotation(int p0) { auto* l = lx->engine.find(p0); return l ? l->rotation : 0.0f; }
+int Extension::LightEnabled(int p0) { auto* l = lx->engine.find(p0); return l && l->enabled ? 1 : 0; }
+float Extension::LightBrightness(int p0) { auto* l = lx->engine.find(p0); return l ? l->brightness * 100.0f : 0.0f; }
+int Extension::LightColor(int p0) { auto* l = lx->engine.find(p0); return l ? (int)toColorRef(l->color) : 0; }
+float Extension::LightCenterFade(int p0) { auto* l = lx->engine.find(p0); return l ? l->falloff : 0.0f; }
+float Extension::LightEdgeFade(int p0) { auto* l = lx->engine.find(p0); return l ? l->softness : 0.0f; }
+
 static const lumen::LightLayer* imageLayer(LumenState& S, int id, int kind, int slot) {
 	const lumen::Light* l = S.engine.find(id);
 	if (!l || slot < 0 || slot >= lumen::kLightImageLayers) return nullptr;
 	const lumen::LightLayer& L = kind ? l->projs[slot] : l->masks[slot];
 	return L.img ? &L : nullptr;
 }
+
 static int imageFrame(LumenState& S, int id, int kind, int slot) {
 	if (!imageLayer(S, id, kind, slot)) return -1;
 	auto it = S.imagePlayers.find({ id, kind * 2 + slot });
 	return (it != S.imagePlayers.end() && !it->second.follow && it->second.current >= 0) ? it->second.current : 0;
 }
+
+int Extension::LightMaskFrame(int p0, int p1) { return imageFrame(*lx, p0, 0, p1); }
+
 // where a light image is now: what 0 = X, 1 = Y (percent of the light's size), 2 = angle (degrees), 3 = scale X, 4 = scale Y
 static float imagePlace(LumenState& S, int id, int kind, int slot, int what) {
 	const lumen::LightLayer* L = imageLayer(S, id, kind, slot);
@@ -547,39 +541,60 @@ static float imagePlace(LumenState& S, int id, int kind, int slot, int what) {
 	return what == 0 ? x : what == 1 ? y : what == 2 ? r : what == 3 ? L->scaleX : what == 4 ? L->scaleY :
 	       what == 5 ? L->speedX : what == 6 ? L->speedY : L->speedRot;
 }
-int Extension::LightMaskFrame(int p0, int p1) { return imageFrame(*lx, p0, 0, p1); }
-int Extension::LightProjectionFrame(int p0, int p1) { return imageFrame(*lx, p0, 1, p1); }
+
 float Extension::LightMaskX(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 0); }
 float Extension::LightMaskY(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 1); }
 float Extension::LightMaskAngle(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 2); }
 float Extension::LightMaskScaleX(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 3); }
 float Extension::LightMaskScaleY(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 4); }
+float Extension::LightMaskSpeedX(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 5); }
+float Extension::LightMaskSpeedY(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 6); }
+float Extension::LightMaskTurnSpeed(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 7); }
+int Extension::LightProjectionFrame(int p0, int p1) { return imageFrame(*lx, p0, 1, p1); }
 float Extension::LightProjectionX(int p0, int p1) { return imagePlace(*lx, p0, 1, p1, 0); }
 float Extension::LightProjectionY(int p0, int p1) { return imagePlace(*lx, p0, 1, p1, 1); }
 float Extension::LightProjectionAngle(int p0, int p1) { return imagePlace(*lx, p0, 1, p1, 2); }
 float Extension::LightProjectionScaleX(int p0, int p1) { return imagePlace(*lx, p0, 1, p1, 3); }
 float Extension::LightProjectionScaleY(int p0, int p1) { return imagePlace(*lx, p0, 1, p1, 4); }
-float Extension::LightMaskSpeedX(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 5); }
-float Extension::LightMaskSpeedY(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 6); }
-float Extension::LightMaskTurnSpeed(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 7); }
 float Extension::LightProjectionSpeedX(int p0, int p1) { return imagePlace(*lx, p0, 1, p1, 5); }
 float Extension::LightProjectionSpeedY(int p0, int p1) { return imagePlace(*lx, p0, 1, p1, 6); }
 float Extension::LightProjectionTurnSpeed(int p0, int p1) { return imagePlace(*lx, p0, 1, p1, 7); }
-float Extension::LightCenterFade(int p0) { auto* l = lx->engine.find(p0); return l ? l->falloff : 0.0f; }
-int Extension::LightEnabled(int p0) { auto* l = lx->engine.find(p0); return l && l->enabled ? 1 : 0; }
+float Extension::LightSoftShadow(int p0) { auto* l = lx->engine.find(p0); return l ? l->shadowSoftness : 0.0f; }
+float Extension::LightHaze(int p0) { auto* l = lx->engine.find(p0); return l ? l->haze * 100.0f : 0.0f; }
+float Extension::LightHazeStreaks(int p0) { auto* l = lx->engine.find(p0); return l ? l->hazeStreaks * 100.0f : 0.0f; }
+float Extension::LightDustDensity(int p0) { auto* l = lx->engine.find(p0); return l ? l->dust : 0.0f; }
+float Extension::LightArea(int p0) { auto* l = lx->engine.find(p0); return l ? l->area * 100.0f : 0.0f; }
+float Extension::LightSpill(int p0) { auto* l = lx->engine.find(p0); return l ? l->spill * 100.0f : 0.0f; }
+float Extension::LightLensFlare(int p0) { auto* l = lx->engine.find(p0); return l ? l->flare * 100.0f : 0.0f; }
+
+// Emissive lights: how bright the object itself shows, 0 to 100 percent (0 for other lights).
+float Extension::LightGlow(int p0) { auto* l = lx->engine.find(p0); return l && l->shape == lumen::SHAPE_EMISSIVE ? l->glow * 100.0f : 0.0f; }
+
 float Extension::LightDepthIntoWalls(int p0) { auto* l = lx->engine.find(p0); return l ? l->edge : 0.0f; }
+float Extension::LightHeight(int p0) { auto* l = lx->engine.find(p0); return l ? l->height : 0.0f; }
+float Extension::ObjectHeight(int p0) { return lx->engine.objectHeight(p0); }
+float Extension::BackdropHeight() { return lx->engine.backdropHeight(); }
 int Extension::LightLumenLayer(int p0) { auto* l = lx->engine.find(p0); return l ? l->layer : 0; }
-float Extension::LightEdgeFade(int p0) { auto* l = lx->engine.find(p0); return l ? l->softness : 0.0f; }
-int Extension::LastCreatedLightID() { return lx->lastLightId; }
-float Extension::LightX(int p0) { auto* l = lx->engine.find(p0); return l ? l->x : 0.0f; }
-float Extension::LightY(int p0) { auto* l = lx->engine.find(p0); return l ? l->y : 0.0f; }
-float Extension::LightReach(int p0) { auto* l = lx->engine.find(p0); return l ? l->radius : 0.0f; }
-float Extension::LightBrightness(int p0) { auto* l = lx->engine.find(p0); return l ? l->brightness * 100.0f : 0.0f; }
+int Extension::ObjectLumenLayer(int p0) { return lx->engine.casterLayer(p0); }
+
+float Extension::LightAmountAtObject(int p0, int p1) {
+	RunObject* ro = Runtime.RunObjPtrFromFixed(p0);
+	return ro ? objectLevel(*this, *lx, ro, p1, -1) : -1.0f;
+}
+
+float Extension::LightAmountAtObjectFromLight(int p0, int p1, int p2) {
+	RunObject* ro = Runtime.RunObjPtrFromFixed(p1);
+	return ro ? objectLevel(*this, *lx, ro, p2, p0 < 0 ? 0 : p0) : -1.0f;
+}
+
+float Extension::LightAmountAtPosition(float p0, float p1) { return lx->engine.lightLevel(p0, p1) * 100.0f; }
+float Extension::LightAmountAtPositionFromLight(int p0, float p1, float p2) { return lx->engine.lightLevel(p1, p2, p0 < 0 ? 0 : p0) * 100.0f; }
 float Extension::AmbientBrightness() { return lx->engine.ambient() * 100.0f; }
 int Extension::AmbientColor() { return (int)toColorRef(lx->engine.ambientColor()); }
-int Extension::LightColor(int p0) { auto* l = lx->engine.find(p0); return l ? (int)toColorRef(l->color) : 0; }
+
 // What Lumen holds in memory, by part: processor memory first, then the graphics card's.
 struct MemoryParts { lumen::Engine::Memory m; std::size_t images = 0, ext = 0, gpu = 0, cpu = 0; };
+
 static MemoryParts memoryParts(LumenState& S) {
 	MemoryParts r; r.m = S.engine.memory();
 	r.images = S.imageCacheBytes;
@@ -591,29 +606,19 @@ static MemoryParts memoryParts(LumenState& S) {
 	r.cpu = r.m.wallGrids + r.m.lightCaches + r.images + r.ext;
 	return r;
 }
+
 // Everything Lumen holds, processor and graphics card, in MB.
 float Extension::TotalMemoryUse() { const MemoryParts p = memoryParts(*lx); return (float)((p.cpu + p.gpu) / 1048576.0); }
+
 // The light images (masks and projections) as read from the animations, in MB: grows with every frame used, up to the
 // "Light image memory limit" property.
 float Extension::LightImageMemoryUse() { return (float)(lx->imageCacheBytes / 1048576.0); }
+
 // What Lumen took of the processor in the last frame (its update and its drawing), in milliseconds. The graphics card's
 // time is in DebugInformation.
 float Extension::ProcessingTimePerFrame() { return (float)(lx->handleMs + lx->drawMs); }
-int Extension::ObjectLumenLayer(int p0) { return lx->engine.casterLayer(p0); }
 
-const TCHAR* Extension::MemoryReport() {
-	LumenState& S = *lx;
-	const MemoryParts p = memoryParts(S);
-	const auto& m = p.m;
-	const double MB = 1048576.0;
-	char b[640];
-	std::snprintf(b, sizeof b,
-		"Lumen memory: %.1f MB in total. Processor: wall grids %.1f MB (%d layers, %d px cells; %s), light data %.1f MB, "
-		"light images %.1f MB (%d pictures), extension masks %.1f MB. Graphics card: %.1f MB.",
-		(p.cpu + p.gpu) / MB, m.wallGrids / MB, m.wallLayers, S.engine.grid().cell(), S.precisionNote.c_str(), m.lightCaches / MB,
-		p.images / MB, (int)S.imageCache.size(), p.ext / MB, p.gpu / MB);
-	return text(S, b);
-}
+const TCHAR* Extension::LastErrorMessage() { return text(*lx, lx->lastError); }
 
 // printf into a std::string (DebugInformation)
 template <class... A> static std::string fmt(const char* f, A... a) {
@@ -695,4 +700,42 @@ const TCHAR* Extension::DebugInformation() {
 	return text(S, t);
 }
 
-const TCHAR* Extension::LastErrorMessage() { return text(*lx, lx->lastError); }
+// ------------------------------------------------------------------ not in the menus: diagnostics and reports
+void Extension::DebugShadowMask(int p0, int p1) {
+	// 0 = measure (default); 1 = low bit first; 2 = high bit of a little-endian 16-bit word; 3 = high bit of each byte
+	LumenState& S = *lx;
+	S.maskLayoutSetting = (p0 >= 0 && p0 <= 3) ? p0 : 0;
+	if (S.maskLayoutSetting == 0) { S.maskCalibrated = false; S.maskLayout = lumen::MASK_BYTE_MSB; S.maskInvert = false; }
+	else {
+		S.maskLayout = S.maskLayoutSetting == 1 ? lumen::MASK_LSB : S.maskLayoutSetting == 2 ? lumen::MASK_WORD_MSB : lumen::MASK_BYTE_MSB;
+		S.maskInvert = p1 != 0;
+		S.maskLayoutNote = "set by Debug: shadow mask bit layout";
+	}
+	lx->maskCache.clear();                       // masks are read again with the new layout
+	++lx->shapeVersion;
+}
+
+void Extension::DebugBackdropMeaning(int p0) {
+	lx->backdropMeaning = (p0 >= 0 && p0 <= 2) ? p0 : 0;
+	lx->backdropReset = true;
+}
+
+void Extension::DebugShadowSource(int p0) {
+	lx->shapeSource = (p0 >= 0 && p0 <= 2) ? p0 : 0;
+	lx->maskCache.clear();
+	++lx->shapeVersion;
+}
+
+const TCHAR* Extension::MemoryReport() {
+	LumenState& S = *lx;
+	const MemoryParts p = memoryParts(S);
+	const auto& m = p.m;
+	const double MB = 1048576.0;
+	char b[640];
+	std::snprintf(b, sizeof b,
+		"Lumen memory: %.1f MB in total. Processor: wall grids %.1f MB (%d layers, %d px cells; %s), light data %.1f MB, "
+		"light images %.1f MB (%d pictures), extension masks %.1f MB. Graphics card: %.1f MB.",
+		(p.cpu + p.gpu) / MB, m.wallGrids / MB, m.wallLayers, S.engine.grid().cell(), S.precisionNote.c_str(), m.lightCaches / MB,
+		p.images / MB, (int)S.imageCache.size(), p.ext / MB, p.gpu / MB);
+	return text(S, b);
+}

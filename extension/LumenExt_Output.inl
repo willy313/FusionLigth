@@ -171,3 +171,14 @@ static void showLightmap(Extension& e, LumenState& S, Surface& D) {
 	const ULONG flags = (ULONG)(BlitOptions::CopyAlpha | BlitOptions::AntiAliasing);
 	G.target->Stretch(*D.surf, tx, ty, G.mw * d, G.mh * d, 0, 0, G.mw, G.mh, BMODE_TRANSP, BOP_COPY, 0, flags);
 }
+
+// ------------------------------------------------------------------ light amounts from the graphics card
+// Light amounts: the bounced light and light spill come from the graphics card. In each frame one was asked for, the last
+// pass's grids are copied back if they are not yet (also when nothing is drawn: a still scene is not drawn again), and
+// handed to the engine once they have arrived (a frame later; nothing waits for the card). Called from LumenDisplay.
+void lumenSyncGpuGrids(LumenState& S) {
+	if (!S.gfx || !S.gfx->gpu) return;
+	if (S.engine.takeLevelAsked()) S.gfx->gpu->refreshGridCopies();
+	lumen::GpuGridCopy gi, sp;
+	if (S.gfx->gpu->takeGridCopies(gi, sp)) { S.engine.setGiReadback(std::move(gi)); S.engine.setSpillReadback(std::move(sp)); }
+}

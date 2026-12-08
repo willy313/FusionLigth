@@ -23,13 +23,10 @@
 #include <string>
 #include <utility>
 #include <vector>
-#ifndef _WIN32
-#include <unistd.h>
-#endif
 
 static_assert(sizeof(TCHAR) == sizeof(wchar_t), "Lumen is built for the Unicode configurations only");
 
-// Surface, SurfaceFill, ColorRGB, BlitOptions, Point and Rect live in the DarkEdif namespace in this SDK.
+// Surface and BlitOptions live in the DarkEdif namespace in this SDK.
 using namespace DarkEdif;
 
 // The parts, in order (one source file; see each part's first line):

@@ -1,28 +1,29 @@
 # Lumen: a lighting engine for Clickteam Fusion 2.5
 NOTE: This extension is made with Claude
 
-Ambient darkness (any colour), many lights (optionally tinted), soft falloff, shadows from obstacles. Built on DarkEdif, Windows only, Direct3D 11
-with a software fallback. The overlay object sits on a high layer; each light has a collision layer, and only
-obstacles on that layer block it.
+Ambient darkness (any color), many lights (optionally tinted), soft falloff, shadows from obstacles. Built on DarkEdif,
+Windows only, and it needs the Direct3D 11 display mode (in any other mode it draws nothing and LastErrorMessage$( says
+why). The overlay object sits on a high layer; each light has a Lumen layer, and only shadow casters on that layer block
+it.
 
 ## How it works
 
-Lights are rasterised on the CPU into a small **lightmap** (1, 1/2, 1/4 or 1/8 of window resolution) stored as a
-single black surface with per-pixel alpha, which is drawn over the window in one GPU blit with smoothed stretching. DarkEdif's Surface API has no way to draw into a GPU texture or to
-run shaders, so this is the efficient design it allows. Cost control:
+The processor keeps a coarse **obstacle grid** (walls from objects, backdrops, rectangles and other extensions' masks)
+and works out what changed each frame. The graphics card casts the shadow rays over a whole-frame copy of that grid
+(patched where it changes) and a Direct3D 11 pixel shader shades the **lightmap** (1, 1/2, 1/4 ... of window
+resolution) into a render target, which is stretched over the window with its alpha. Cost control:
 
-* lights outside the window are skipped; each light's lightmap is cached and only rebuilt if it or an obstacle in
-  its range changed; scrolling reuses the caches (the lightmap is aligned to the world, not the screen)
-* shadows come from angular ray casting over a coarse obstacle grid, so cost does not grow with obstacle count
-* in Direct3D 11 the GPU casts the shadow rays (a ray pass over a whole-frame obstacle map, patched where it changes) and
-  shades the lightmap; in other display
-  modes the visible part of the lightmap is written into memory and copied to the GPU as one texture, and only when it
-  changed
+* lights outside the window are skipped; a light's rays are cast again only when it or a wall in its reach changed;
+  scrolling casts nothing again (the rays do not depend on the view); a scene that did not change is not drawn again
+* shadows come from angular ray casting over the obstacle grid, so cost does not grow with obstacle count
+* every effect (soft shadows, haze, dust, area light, light spill, lens flare, global illumination) costs nothing while
+  no light uses it
 * shadow casters: Active objects follow their image's transparency (read from Fusion's image bank); backdrops with
   obstacle type Obstacle or Platform are read from Fusion's background collision mask
 
-The light calculation is split over the CPU's cores (worker threads owned by each Lumen object). Benchmark (core only, 1280x720, pixel size 4, 100 lights of radius 200, 300 obstacles): full rebuild about 21 ms
-(was 38 ms), one moving light about 0.8 ms per frame, scrolling about 0.5 ms per frame.
+When the graphics card cannot cast the rays (a frame too large for one texture) the processor casts them, split over
+its cores. Benchmark of the processor path (core only, 1280x720, pixel size 4, 100 lights of radius 200, 300 obstacles):
+full rebuild about 6 ms, one moving light about 0.07 ms per frame, scrolling about 0.01 ms per frame.
 
 ## Repository layout
 
@@ -50,56 +51,43 @@ The light calculation is split over the CPU's cores (worker threads owned by eac
 
 ## What is verified and what is not
 
-Verified here: the core (227 checks), the extension layer against a mock that enforces the real SDK's rules for
-`Point`, `Rect`, `SetPixel` and `CopySection` and mirrors the image-bank, `sMask` and collision-mask-test declarations (229 checks), that the generated declarations match the C++ signatures,
+Verified here (`run_tests.sh`): the core, the extension layer against a mock of the DarkEdif API and of the Direct3D 11
+renderer (its pictures checked with `gpuReferencePixel`, the shader's maths in C++), that the generated declarations
+match the C++ signatures, that the shader and the Direct3D 11 renderer agree on their data (`ci/check_gpu_interface.py`),
 and the assembly script against the real template's `Extension.hpp/.cpp`, `Edittime.cpp` and `DarkExt.json`.
-Verified by a real CI build and a first run in Fusion: assembly, compile, link, `DarkEdifPreBuildTool`, loading in Fusion.
+Verified by real CI builds and runs in Fusion: assembly, compile, link, `DarkEdifPreBuildTool`, loading and drawing in
+Fusion.
 
-Checked against the SDK headers (written from the real declarations, not run in Fusion yet): per-pixel-alpha
-rendering (`Surface(..., alpha = true)`, darkness written into the alpha plane (`GetAlphaBytes()` or `GetAlphaSurface()`; `SetPixel` moves colour only and `SetAlpha()` crashed in testing), `CopySection` with `BlitOptions::AntiAliasing`),
-`Runtime.RunObjPtrFromFixed` / `FixedFromRunObjPtr`, `HeaderObject::get_X/get_Y/get_ImgWidth/...`, and Object action
-parameters (`Params::Object`, delivered as `RunObject*`, once per selected instance).
+Worth knowing (found in Fusion):
 
-Not verified:
-
-1. Whether stretching a small alpha surface over the window works on the Direct3D frame (pixel size 2 and above).
-2. Whether `DarkExt.json` accepts the parameter type spelled `"Object"` (the SDK's pre-build tool will say).
-3. Backdrop shadows use the run header's `rh4ColMaskTestRect` (Fusion's background collision mask test). The first
+1. Backdrop shadows use the run header's `rh4ColMaskTestRect` (Fusion's background collision mask test). The first
    Fusion run showed it answers TRUE for FREE space; Lumen detects the meaning from the monotonic answers (a window
-   versus points inside it) (the tests can force it with DebugBackdropMeaning, no longer an action). Layer -1 = all and plane
-   0 = obstacle / 1 = platform are from the Fusion SDK documentation. Without "Total collision mask" only what has been
-   in the window is read.
-4. Shadow shapes lock the bank image with `LockImageSurface`, copy it into a memory surface (alpha copied with
-   `BLTF_COPYALPHA`, or the transparent colour set) and decode Fusion's `CreateMask` output of that copy. The bit order is measured at
-   first use from a 32x2 probe surface with two known dots (the first guess, high bit of a little-endian 16-bit word,
-   split shapes into strips in Fusion). In Direct3D 11 the bank image is a texture and
-   its own `CreateMask` gave a near-empty mask (first Fusion run).
-   DarkEdif's own `CreateFromImageBankID` + `GetCollisionMask` is not used: it loses the alpha (its copy starts with
-   an opaque alpha plane and is blitted without copy-alpha) and its `CollisionMask::get_width/get_height` return the
-   height and the byte size.
-5. Scroll actions apply at the end of the tick, so a light may lag one tick behind a scroll.
-
-Also from pull request 1 (verified against the SDK source): "On light created" is queued with `Runtime.PushEvent`
-(generating it inside `Create light` crashed the runtime at random), and the editor build has no DarkEdif update check
-(`ci/assemble.py` removes the template's `RunUpdateNotifs` call; `FusionSDK.props` then builds with
-`USE_DARKEDIF_UPDATE_CHECKER=0`), which removes the "not added to DarkEdif version database" message.
+   versus points inside it). Without "Total collision mask" only what has been in the window is read.
+2. Shadow shapes lock the bank image with `LockImageSurface`, copy it into a memory surface (alpha copied with
+   `BLTF_COPYALPHA`, or the transparent color set) and decode Fusion's `CreateMask` output of that copy. The bit order is
+   measured at first use from a 32x2 probe surface with two known dots. In Direct3D 11 the bank image is a texture and
+   its own `CreateMask` gave a near-empty mask. DarkEdif's own `CreateFromImageBankID` + `GetCollisionMask` is not used:
+   it loses the alpha and its `CollisionMask::get_width/get_height` return the height and the byte size.
+3. Scroll actions apply at the end of the tick; the lightmap is placed at draw time, so it does not lag behind.
+4. "On light created" is queued with `Runtime.PushEvent` (generating it inside `Create light` crashed the runtime at
+   random), and the editor build has no DarkEdif update check (`ci/assemble.py` removes the template's `RunUpdateNotifs`
+   call; `FusionSDK.props` then builds with `USE_DARKEDIF_UPDATE_CHECKER=0`).
 
 ## Diagnosing a crash
 
-Lumen writes no files by default. "Create crash report" (Performance) arms an unhandled-exception filter that writes a
+Lumen writes no files by default. "Create crash report" (Light debug) arms an unhandled-exception filter that writes a
 text report and a minidump to the game's chosen path at a crash; the report text is kept ready in memory (refreshed once
 a second) so the handler only calls CreateFile/WriteFile and MiniDumpWriteDump. "Create log file" writes the same state
-once. The older %TEMP% files (method memory for crash fallback, breadcrumb log) are off and have no properties. See
-`docs/INSTALL.txt`.
+once. See `docs/INSTALL.txt`.
 
-## Stages
+## Notes for changes
 
-1. **Done:** overlay, ambient, lights, obstacle rectangles, object-attached lights, object shadow casters.
-2. **Now:** shapes from the image bank, backdrop shadows, GPU drawing in Direct3D 11 and performance work.
-3. Tune from real numbers (`DebugInformation$(`). Colored and spot lights if wanted.
+Editor properties are grouped under Fusion "Group" rows (the blue section titles). DarkEdif hashes property titles and
+types, so change them rarely and all at once, and raise `EXT_VERSION` in `gen_ext_json.py` when they change (Fusion then
+upgrades placed objects). Combo boxes are read with `GetPropertyStr` (DarkEdif's `GetPropertyNum` rejects them).
 
-Editor properties (three always-visible headings: Ambient light, Shadows, Performance; see
-`docs/API.md`; headings are Fusion "Group" rows, the blue section titles; "Folder" makes collapsible sections) were redone in one release; objects placed with an older build may need inserting again. DarkEdif hashes property titles and types, so
-change them rarely and all at once. Combo boxes are read with `GetPropertyStr` (DarkEdif's `GetPropertyNum` rejects
-them). The action menu is `ACTION_MENU` in `gen_ext_json.py` (nested groups, separators at both ends).
-Identifier `LUMN` and all action, condition and expression IDs are stable from the first release; only append. Event-editor texts stay short; explanations go in the parameter prompts.
+The menus are `ACTION_MENU`, `CONDITION_MENU` and `EXPRESSION_MENU` in `gen_ext_json.py`. An event's ID is its place in
+`ACTIONS`, `CONDITIONS` or `EXPRESSIONS`; until the first release those lists are kept in menu order (the self check
+makes sure), so the IDs count down each menu. From the first release on (`RELEASED`), IDs never move: new entries go at
+the end. In `extension/LumenExt_Events.inl` the events are defined in the same order. Event-editor texts stay short;
+explanations go in the parameter prompts (at most 150 characters, and "percent" instead of the percent sign).

@@ -19,9 +19,9 @@ std::vector<Stretch> g_stretches; int g_renderBegins = 0, g_renderEnds = 0;
 std::map<int, MockBankImage> g_bank; int g_bankLocks = 0, g_bankOpen = 0, g_alphaOpen = 0, g_maskCalls = 0, g_copies = 0;
 int g_maskLayout = 2; bool g_maskInverted = false;
 static const std::map<std::string, std::wstring> kDefaultProps = {
-	{ "Ambient brightness (%)", L"0" }, { "Ambient color", L"0" }, { "Backdrops cast shadows", L"1" },
+	{ "Ambient brightness (percent)", L"0" }, { "Ambient color", L"0" }, { "Backdrops cast shadows", L"1" },
 	{ "Use exact object shapes for shadows", L"1" }, { "Lightmap pixel size", L"2" },
-	{ "Colored lights", L"1" }, { "Light calculation frame skipping", L"0" }, { "Global illumination (DX11)", L"0" }, { "Light image memory limit (MB)", L"32" },
+	{ "Colored lights", L"1" }, { "Light calculation frame skipping", L"0" }, { "Global illumination", L"0" }, { "Light image memory limit (MB)", L"32" },
 	{ "Shadow rays per light", L"1024" }, { "Shadow precision (px)", L"2" } };
 std::map<std::string, std::wstring> g_props = kDefaultProps;
 int g_unknownProps = 0;
@@ -303,7 +303,7 @@ int main() {
 		const lumen::Light* L = x.lx->engine.find(4);
 		CHECK(L && L->shape == lumen::SHAPE_EMISSIVE && L->emitImg && L->glow == 0.5f && L->emitRadius == 40 && L->attachedObj == obj.fixed);
 		CHECK(L && L->emitImg && L->color == L->emitImg->average);            // 0: the object's average colour
-		CHECK(std::wcscmp(x.LightShape(4), L"emissive") == 0 && x.LightRadiusX(4) == 40.0f);
+		CHECK(std::wcscmp(x.LightShape(4), L"emissive") == 0 && x.LightRadiusX(4) == 40.0f && x.LightReach(4) == 40.0f && x.LightGlow(4) == 50.0f);
 		obj.roc.rcAngle = 45; obj.ho.x = 320; x.LumenHandle();
 		CHECK(x.LightX(4) == 320.0f && x.lx->engine.find(4)->rotation == 45.0f);   // follows the object and turns with it
 		x.CreateEmissiveLightAtObject(4, &obj, 60, 100, 100, 1);             // updated: radius, glow, each part its own colour
@@ -315,7 +315,7 @@ int main() {
 		x.SetLightColor(4, 255, 128, 0); x.LumenHandle();
 		CHECK(x.lx->engine.find(4)->color == 0xFF8000);                      // and Set light colour sets it (kept)
 		x.SetLightShapeCircle(4, 30); x.LumenHandle();
-		CHECK(x.lx->engine.find(4)->shape == lumen::SHAPE_CIRCLE && x.lx->emitters.empty());   // a plain light again
+		CHECK(x.lx->engine.find(4)->shape == lumen::SHAPE_CIRCLE && x.lx->emitters.empty() && x.LightGlow(4) == 0 && x.LightReach(4) == 30);   // a plain light again
 		x.CreateEmissiveLightAtObject(-1, nullptr, 60, 100, 100, 0);         // null object: ignored
 		CHECK(x.NumberOfLights() == 1);
 	}
@@ -892,7 +892,7 @@ int main() {
 	// ---- editor properties, colour and the new shadow actions
 	{
 		g_props = kDefaultProps;
-		g_props["Ambient brightness (%)"] = L"25"; g_props["Ambient color"] = std::to_wstring(0x804020);   // COLORREF: B=0x80 G=0x40 R=0x20
+		g_props["Ambient brightness (percent)"] = L"25"; g_props["Ambient color"] = std::to_wstring(0x804020);   // COLORREF: B=0x80 G=0x40 R=0x20
 		g_props["Use exact object shapes for shadows"] = L"0"; g_props["Lightmap pixel size"] = L"4";
 		g_props["Backdrops cast shadows"] = L"0";
 		Frame fr; RunHeader r; r.rhFrame = &fr; EDITDATA edq; RunObject so;
@@ -1113,7 +1113,7 @@ int main() {
 			x.lx->gfx->gpu.reset();
 		}
 		// the property: global illumination on at strength 80, reach 512, depth 0 (the action changes them later)
-		g_props["Global illumination (DX11)"] = L"1";
+		g_props["Global illumination"] = L"1";
 		{ Frame fg; RunHeader rg; rg.rhFrame = &fg; EDITDATA eg; RunObject og; Extension xg(&rg, &og, &eg);
 		  CHECK(std::fabs(xg.GlobalIllumination() - 80) < 0.01f && xg.GlobalIlluminationReach() == 512 && xg.GlobalIlluminationDepth() == 0);
 		  xg.SetGlobalIllumination(30, 200, -1);
