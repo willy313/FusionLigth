@@ -28,7 +28,7 @@ The light calculation is split over the CPU's cores (worker threads owned by eac
 
 | Path | Contents |
 | --- | --- |
-| `core/` | portable C++17, no Fusion dependencies: lighting and backdrop scanning (`lumen.hpp/.cpp`), mask decoding (`lumen_mask.hpp`), direct writers (`lumen_direct.hpp`), GPU data and shader reference (`lumen_gpu.hpp`), Standard-mode compositor (`lumen_soft.hpp`) |
+| `core/` | portable C++17, no Fusion dependencies: lighting and backdrop scanning (`lumen.hpp/.cpp`), mask decoding (`lumen_mask.hpp`), GPU data and the shader's C++ reference (`lumen_gpu.hpp`) |
 | `extension/` | the Fusion layer: `LumenExt.cpp` (with its parts by topic, `LumenExt_*.inl`, included by it), `LumenState.hpp`, `LumenGfx.hpp`, and `gen_ext_json.py`, the single source of truth for actions, conditions, expressions, menus and properties |
 | `ci/assemble.py` | copies the DarkEdif template, overlays our code and patches what the template needs |
 | `.github/workflows/build.yml` | tests on Linux, builds the `.mfx` files on `windows-2022`, uploads them as an artifact |

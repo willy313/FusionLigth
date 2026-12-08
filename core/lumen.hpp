@@ -1,6 +1,7 @@
 // Lumen core: portable 2D lighting math. No Fusion / DarkEdif dependencies.
-// Lights are rasterised on the CPU into a small, world-aligned "lightmap" that the
-// extension layer stretches over the window as one black overlay with per-pixel alpha.
+// The engine keeps the lights, the walls (an obstacle grid per Lumen layer) and each light's shadow rays; every frame it
+// describes the lightmap (a small, world-aligned picture over the window) for the graphics card to shade (gpuFrame and
+// lumen_gpu.hpp), which the extension then stretches over the window as one overlay with per-pixel alpha.
 #pragma once
 #include "lumen_gpu.hpp"
 #include <cstdint>
@@ -184,7 +185,6 @@ public:
 		int cell = 8;          // obstacle grid cell size, world pixels
 		int maxLights = 65536; // lights an object can hold; off-screen lights cost almost nothing (on screen: kGpuMaxLights drawn)
 		int maxRays = 1024;    // most shadow rays per light (small lights cast fewer: about one per lightmap pixel of their edge)
-		int align = 1;         // lightmap origin and size are multiples of this many lightmap pixels (texture tiles)
 	};
 	Engine(int frameW, int frameH, const Settings& s);
 	~Engine();
@@ -194,14 +194,11 @@ public:
 	int threads() const;
 	// runs fn(begin, end) over [0, count) in pieces on the worker threads; serially for small counts
 	void parallelFor(int count, int minPerPiece, const std::function<void(int, int)>& fn);
-	// GPU mode: render() casts the shadow rays of changed lights but leaves the pixels to the GPU (pixels() stays empty);
-	// gpuFrame() then describes everything the shader needs.
-	void setGpuMode(bool on);
-	bool gpuMode() const { return gpuMode_; }
-	// GPU mode only: the graphics card casts the shadow rays too; render() then only notes which lights need new rays
-	// (their hitsVersion changes) and gpuFrame() describes the whole frame's obstacle map.
+	// render() casts the shadow rays of changed lights; gpuFrame() then describes everything the shader needs.
+	// With setGpuRays(true) the graphics card casts the shadow rays too: render() then only notes which lights need new
+	// rays (their hitsVersion changes) and gpuFrame() describes the whole frame's obstacle map.
 	void setGpuRays(bool on);
-	bool gpuRays() const { return gpuMode_ && gpuRays_; }
+	bool gpuRays() const { return gpuRays_; }
 	void gpuFrame(GpuFrame& f);
 	// w x h cells of the graphics card's obstacle mask from (cx, cy) (grid cells) into out, row-major: bit k = Lumen layer k
 	// (above 14 share 14), bit 15 = backdrops.
@@ -317,17 +314,16 @@ public:
 	void setAmbient(float level01);
 	void setAmbientColor(uint32_t rgb);         // 0xRRGGBB: the colour of the darkness (black by default)
 	uint32_t ambientColor() const { return ambientColor_; }
-	void setTintEnabled(bool on);               // false: light colours are ignored (cheaper recompose); ambient colour stays
+	void setTintEnabled(bool on);               // false: light colours are ignored (every light white); ambient colour stays
 	bool tintEnabled() const { return tintEnabled_; }
-	// Global illumination (Direct3D 11 graphics card shading only): strength 0..1 (0 = off), reach in pixels.
+	// Global illumination: strength 0..1 (0 = off), reach in pixels.
 	void setGlobalIllumination(float strength, float reach);
 	float giStrength() const { return giStrength_; }
 	float giReach() const { return giReach_; }
 	void setGiDepth(float px) { px = px < 0 ? -1.0f : std::min(64.0f, px); if (px != giDepth_) { giDepth_ = px; dirty_ = true; } }   // -1 = as deep as the lights
 	float giDepth() const { return giDepth_; }
-	bool colorInUse() const { return colorUsed_; }   // the last composed lightmap has colour (needs an RGBA texture)
+	bool colorInUse() const { return colorUsed_; }   // the last lightmap has colour (some light or the ambient is not plain)
 	void setDivisor(int d);                    // runtime quality change; drops all cached light buffers
-	void setAlign(int a);                      // see Settings::align
 	void setMaxRays(int n);                    // see Settings::maxRays; lights recast their rays
 	float ambient() const { return ambient_; }
 
@@ -374,39 +370,31 @@ public:
 	bool backdropAffects(int layer) const { return backdropTarget_ < 0 || backdropTarget_ == layer; }
 
 	// --- per-frame ---
-	// Returns true if the pixel buffer content changed (not merely the blit offset).
+	// Works out what changed for view v (rays of changed lights, the lightmap's window). True if the lightmap must be drawn
+	// again (gpuFrame), false if the last one still holds.
 	bool render(const View& v);
-	const std::vector<uint32_t>& pixels() const { return out_; }   // ARGB: alpha = how much the overlay covers, rgb = its colour
-	int mapWidth() const { return gw_; }
+	int mapWidth() const { return gw_; }                 // the lightmap's size in lightmap pixels
 	int mapHeight() const { return gh_; }
-	int blitX() const { return blitX_; }   // screen position to draw the lightmap at
-	int blitY() const { return blitY_; }
 	int originPxX() const { return ox_ * s_.divisor; }   // frame x of the lightmap's left edge
 	int originPxY() const { return oy_ * s_.divisor; }
-	int blitWidth() const { return gw_ * s_.divisor; }
-	int blitHeight() const { return gh_ * s_.divisor; }
 	// The last lightmap has no light in it (ambient only, one colour everywhere). While that holds, scrolling does not
-	// recompose it: render() returns false and the old picture may be drawn at any position that covers the window.
+	// draw it again: render() returns false and the old picture may be drawn at any position that covers the window.
 	bool uniformOutput() const { return uniform_; }
 	// Memory the engine holds, by part (bytes)
-	struct Memory { std::size_t wallGrids = 0, lightCaches = 0, lightmap = 0; int wallLayers = 0; };
+	struct Memory { std::size_t wallGrids = 0, lightCaches = 0; int wallLayers = 0; };
 	Memory memory() const;
 	// Calls f(light) for every enabled light.
 	template <class F> void forEachEnabledLight(F f) const { for (const auto& kv : lights_) if (kv.second.enabled) f(kv.second); }
-	int darknessAtWorld(float wx, float wy) const;   // 0..255, 255 outside the map (tests/debug)
+	int darknessAtWorld(float wx, float wy);   // tests and debugging only (see lumen.cpp): 0 = lit .. 255 = dark
 	const Stats& stats() const { return stats_; }
 	const Settings& settings() const { return s_; }
 
 private:
-	struct Cache {
+	struct Cache {                               // a light's shadow rays, and the light as they were cast for it
 		bool valid = false;
-		int gx0 = 0, gy0 = 0, w = 0, h = 0;
-		std::vector<uint8_t> data;
 		float x = 0, y = 0, radius = 0, brightness = 0, falloff = 0, edge = 0;
 		int shape = 0; float sx = 0, sy = 0, rotation = 0, softness = 0;
-		ImageLayerState layers[kLightImageSlots];  // the images the pixels were made with, as they were placed
-		std::vector<std::uint32_t> rgb;          // with a projection: each pixel's colour (0xRRGGBB), like data
-		std::vector<float> hits;                 // ray hit distances (GPU mode reads them)
+		std::vector<float> hits;                 // ray hit distances (empty: the graphics card casts them)
 		int rays = 0;
 		std::uint64_t hitsVersion = 0;
 		int layer = 0;
@@ -432,7 +420,7 @@ private:
 	};
 	void unstamp(Caster& c);
 	void stamp(Caster& c, const CasterInfo& ci, long obj);
-	void computeLight(const Light& L, Cache& c, const IRect& region, bool pixels = true, bool castRays = true);
+	void computeLight(const Light& L, Cache& c, bool castRays);
 	// What a ray of light L meets in the wall grid (walkRay's cell function, see RayCell in lumen_gpu.hpp), the cells of
 	// one caster left out if `ignore` is set (Engine::lightLevel).
 	struct RayGrids {
@@ -452,18 +440,10 @@ private:
 	static bool sameShape(const Light& a, const Light& b);
 	// images: also compare the light images (the processor bakes them into the pixels; the GPU applies them while shading,
 	// so a new animation frame there needs no new rays)
-	bool sameImages(const Cache& c, const Light& L) const {   // the images where the pixels have them (a moving one: never)
-		ImageLayerState now[kLightImageSlots]; imageLayers(L, (float)s_.divisor, now);
-		for (int k = 0; k < kLightImageSlots; ++k) {
-			const ImageLayerState &a = c.layers[k], &b = now[k];
-			if (a.img != b.img || (b.img && (a.u0 != b.u0 || a.v0 != b.v0 || a.cosA != b.cosA || a.sinA != b.sinA || a.wrap != b.wrap || a.scaleX != b.scaleX || a.scaleY != b.scaleY))) return false;
-		}
-		return true;
-	}
-	bool cacheMatches(const Cache& c, const Light& L, bool images) const {
+	bool cacheMatches(const Cache& c, const Light& L) const {   // the rays still fit the light (images do not change them)
 		return c.valid && c.x == L.x && c.y == L.y && c.radius == L.radius && c.brightness == L.brightness && c.falloff == L.falloff &&
 			c.edge == L.edge && c.layer == L.layer && c.shape == L.shape && c.sx == L.sx && c.sy == L.sy && c.rotation == L.rotation &&
-			c.softness == L.softness && c.own == ownObjectCells(L) && c.height == L.height && (!images || sameImages(c, L));
+			c.softness == L.softness && c.own == ownObjectCells(L) && c.height == L.height;
 	}
 
 	Settings s_;
@@ -471,7 +451,6 @@ private:
 	std::map<int, Light> lights_;
 	std::unordered_map<int, Cache> caches_;
 	std::map<long, Caster> casters_;
-	std::vector<uint32_t> out_, accum_, tint_;
 	std::vector<std::pair<int, IRect>> rects_;   // obstacle rectangles added by the user (layer, rect)
 	float ambient_ = 0;
 	uint32_t ambientColor_ = 0;
@@ -547,15 +526,13 @@ private:
 	RayHit levelRay(const Light& L, float dx, float dy, float maxDist, const Caster* ignore) const;
 	std::string regionParams_;                       // the lights' settings the cached fill was made with
 	void fillAreaRegions(GpuFrame& f);
-	bool moved_ = false;       // the lightmap's window moved (scrolling); recomposed unless the picture is uniform
-	bool uniform_ = false;     // the last composition had no visible light
-	int ox_ = 0, oy_ = 0, gw_ = 0, gh_ = 0, blitX_ = 0, blitY_ = 0;
-	int lastW_ = -1, lastH_ = -1;
+	bool moved_ = false;       // the lightmap's window moved (scrolling); drawn again unless the picture is uniform
+	bool uniform_ = false;     // the last lightmap had no visible light
+	int ox_ = 0, oy_ = 0, gw_ = 0, gh_ = 0;
 	Stats stats_;
 	std::unique_ptr<WorkerPool> pool_;
-	bool gpuMode_ = false;
 	std::vector<int> visibleIds_;
-	bool gpuRays_ = false;                 // GPU mode: the graphics card casts the rays (see setGpuRays)
+	bool gpuRays_ = false;                 // the graphics card casts the rays (see setGpuRays)
 	IRect gpuMaskRect_{ 0, 0, 0, 0 };
 	bool gpuMaskStale_ = true;
 	std::vector<IRect> gpuDirty_;          // obstacle changes (world pixels) not yet sent to the graphics card

@@ -297,12 +297,6 @@ inline std::shared_ptr<LightImage> makeEmissiveImage(const std::uint32_t* argb, 
 	if (m > 0) out->average = ((std::uint32_t)(ar / m * 255 + 0.5) << 16) | ((std::uint32_t)(ag / m * 255 + 0.5) << 8) | (std::uint32_t)(ab / m * 255 + 0.5);
 	return out;
 }
-// A light's colour (0xRRGGBB) times a projection colour (0..1 per channel).
-inline std::uint32_t tintColor(std::uint32_t color, const float rgb[3]) {
-	auto ch = [](std::uint32_t c, float k) { return (std::uint32_t)(std::min)(255.0f, (std::max)(0.0f, c * k + 0.5f)); };
-	return (ch((color >> 16) & 0xFF, rgb[0]) << 16) | (ch((color >> 8) & 0xFF, rgb[1]) << 8) | ch(color & 0xFF, rgb[2]);
-}
-
 // Rays that can matter for a cone: within its width plus a margin of a few rays (the rest are not cast).
 inline bool rayInShape(const ShapeParams& p, float rdx, float rdy, int rays) {
 	if (p.shape != SHAPE_CONE || p.p1 <= -0.9999f) return true;
@@ -382,7 +376,6 @@ struct GpuFrame {
 	float ambient = 0;                   // 0..1
 	std::uint32_t ambientColor = 0;      // 0xRRGGBB, the colour of the darkness
 	bool tint = true;                    // coloured lights tint
-	bool premultiply = false;            // output colour multiplied by coverage (Direct3D 11 surfaces may expect it)
 	// Global illumination: light that hits walls lights the open space around them, up to giReach pixels, never through a
 	// wall. Worked out on a coarse grid of giCell pixels over the output plus a margin of giReach (see gpuReferenceGi).
 	float giStrength = 0;                // 0 = off, 1 = bounced light as bright as the light hitting the wall
@@ -1310,7 +1303,6 @@ inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const Gp
 	// Dither against banding in the soft bounced light, only where something is drawn (none where the scene shows as it is).
 	if (giHere && cov > 2 / 255.0f) cov = (std::min)(1.0f, cov + gpuDither(i, j) / 255.0f);
 	if (cov < 0.5f / 255) cr = cg = cb = 0;   // nothing drawn: no colour either, whatever way it is composed
-	if (f.premultiply) { cr *= cov; cg *= cov; cb *= cov; }
 	auto q = [](float x) { return (std::uint32_t)(std::min)(255.0f, (std::max)(0.0f, x * 255.0f + 0.5f)); };
 	return (q(cov) << 24) | (q(cr) << 16) | (q(cg) << 8) | q(cb);
 }

@@ -178,8 +178,6 @@ ACTIONS = [
      [(I, "On (1) or off (0). Off: every light is white, which makes updating the lighting several times cheaper")], "Performance"),
  Act("SetFrameSkipping", "Set light calculation frame skipping", "Set light calculation frame skipping to %0",
      [(I, "Most frames the lighting may skip after an expensive update (0 = never, 3 = default). Never skipped while shadow objects or attached lights move")], "Performance"),
- Act("SetMaxLightmapUpdates", "Set maximum lightmap updates per second", "Set maximum lightmap updates per second to %0",
-     [(I, "Most lightmap updates per second (0 = no limit). Only for Direct3D 8/9 and Standard display modes; no effect in Direct3D 11")], "Performance"),
  Act("SetLightImageMemoryLimit", "Set light image memory limit", "Set light image memory limit to %0 MB",
      [(F, "Memory for light images (masks and projections) in MB. The images used least recently are let go above it (images in use are kept)")], "Performance"),
  Act("CreateCrashReport", "Create crash report", "Create crash report at %0",
@@ -243,7 +241,7 @@ ACTION_MENU = [
    "SetLightLumenLayer", "SetObjectLumenLayer",
  ]),
  ("Ambient light", ["SetAmbientBrightness", "SetAmbientColor"]),
- ("Performance", ["SetLightmapPixelSize", "SetShadowRaysPerLight", "SetShadowPrecision", "SetColoredLights", "SetFrameSkipping", "SetMaxLightmapUpdates", "SetLightImageMemoryLimit"]),
+ ("Performance", ["SetLightmapPixelSize", "SetShadowRaysPerLight", "SetShadowPrecision", "SetColoredLights", "SetFrameSkipping", "SetLightImageMemoryLimit"]),
  ("Light debug", ["CreateCrashReport", "CreateLogFile"]),
  "---",
 ]
@@ -340,7 +338,6 @@ EXPRESSIONS = [
      [(I, "Light ID"), (F, "X position"), (F, "Y position")], "Measure light amount"),
  Exp("AmbientBrightness", "Ambient brightness", "AmbientBrightness(", F, [], "Ambient light"),
  Exp("AmbientColor", "Ambient color", "AmbientColor(", I, [], "Ambient light"),
- Exp("RenderMethod", "Render method", "RenderMethod$(", T, [], "Performance"),
  Exp("TotalMemoryUse", "Total memory use (MB)", "TotalMemoryUse(", F, [], "Performance"),
  Exp("LightImageMemoryUse", "Light mask and projection memory use (MB)", "LightImageMemoryUse(", F, [], "Performance"),
  Exp("ProcessingTimePerFrame", "Lumen processing time per frame (ms)", "ProcessingTimePerFrame(", F, [], "Performance"),
@@ -373,7 +370,7 @@ EXPRESSION_MENU = [
  ("Height and layers", ["(Height / Z-axis)", "LightHeight", "ObjectHeight", "BackdropHeight", "---", "(Lumen layer)", "LightLumenLayer", "ObjectLumenLayer"]),
  ("Measure light amount", ["LightAmountAtObject", "LightAmountAtObjectFromLight", "---", "LightAmountAtPosition", "LightAmountAtPositionFromLight"]),
  ("Ambient light", ["AmbientBrightness", "AmbientColor"]),
- ("Performance", ["RenderMethod", "---", "TotalMemoryUse", "LightImageMemoryUse", "ProcessingTimePerFrame"]),
+ ("Performance", ["TotalMemoryUse", "LightImageMemoryUse", "ProcessingTimePerFrame"]),
  ("Light debug", ["(Troubleshooting)", "LastErrorMessage", "DebugInformation"]),
  "---",
 ]
@@ -699,8 +696,7 @@ def members_inc():
           "               int objW, int objH);",
           "REFLAG LumenHandle();", "REFLAG LumenDisplay();",
           "const TCHAR* MemoryReport();   // the memory by part, as text (crash reports, logs)",
-          "// Diagnostics: not in Fusion's menus (the tests use them to force a drawing method or mask reading)",
-          "void SetRenderOptions(int p0, int p1, int p2, int p3, int p4, int p5);",
+          "// Diagnostics: not in Fusion's menus (the tests use them to force how masks and backdrops are read)",
           "void DebugShadowMask(int p0, int p1);", "void DebugShadowSource(int p0);", "void DebugBackdropMeaning(int p0);", ""]
     L += ["// Actions"] + [decl("void", a.fn, a.params) for a in ACTIONS]
     L += ["// Conditions"] + [decl("bool", c.fn, c.params, cond=True) for c in CONDITIONS]

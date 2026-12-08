@@ -13,19 +13,6 @@ namespace lumen {
 static const float kPi = 3.14159265358979f;
 static const float kInf = 1e30f;
 
-// atan2 to about 1e-5 radians (a minimax polynomial for atan on [0, 1] plus octant folding); a light rebuild calls it for
-// every pixel, and the library atan2 dominated the cost.
-static inline float fastAtan2(float y, float x) {
-	const float ax = std::fabs(x), ay = std::fabs(y);
-	const float mx = std::max(ax, ay), mn = std::min(ax, ay);
-	if (mx == 0) return 0;
-	const float z = mn / mx, z2 = z * z;
-	float r = z * (0.99997726f + z2 * (-0.33262347f + z2 * (0.19354346f + z2 * (-0.11643287f + z2 * (0.05265332f + z2 * -0.01172120f)))));
-	if (ay > ax) r = 1.57079632679f - r;
-	if (x < 0) r = kPi - r;
-	return y < 0 ? -r : r;
-}
-
 static int floorDiv(int a, int b) { int q = a / b; return (a % b != 0 && ((a < 0) != (b < 0))) ? q - 1 : q; }
 static int ceilDiv(int a, int b) { return -floorDiv(-a, b); }
 
@@ -194,7 +181,6 @@ void Engine::parallelFor(int count, int minPerPiece, const std::function<void(in
 Engine::Engine(int frameW, int frameH, const Settings& s) : s_(s), grid_(frameW, frameH, s.cell) {
 	if (s_.divisor < 1) s_.divisor = 1;
 	if (s_.maxLights < 1) s_.maxLights = 1;
-	if (s_.align < 1) s_.align = 1;
 	s_.maxRays = std::max(32, std::min(kGpuMaxRays, s_.maxRays));
 	const unsigned hw = std::thread::hardware_concurrency();
 	setThreads(hw > 1 ? (int)std::min(7u, hw - 1) : 0);   // the light calculation is split over the CPU's cores
@@ -381,7 +367,7 @@ void Engine::advanceTime(double seconds) {
 	time_ += std::max(0.0, seconds);
 	if (time_ < fadeUntil_ + 0.1) dirty_ = true;      // cells fading: draw again (the card blends; nothing is sent)
 	if (!dirty_) for (const auto& kv : lights_) if (kv.second.enabled && kv.second.imagesMove()) { dirty_ = true; break; }   // moving images
-	if (!dirty_ && gpuMode_) for (const auto& kv : lights_) if (kv.second.enabled && kv.second.effectsMove()) { dirty_ = true; break; }   // streaks, dust
+	if (!dirty_) for (const auto& kv : lights_) if (kv.second.enabled && kv.second.effectsMove()) { dirty_ = true; break; }   // streaks, dust
 }
 bool Engine::setArea(int id, float amount) { LUMEN_EDIT(id, n.area = std::max(0.0f, std::min(1.0f, amount))) }
 bool Engine::setHaze(int id, float amount) { LUMEN_EDIT(id, n.haze = std::max(0.0f, std::min(1.0f, amount))) }
@@ -452,14 +438,6 @@ void Engine::setGpuRays(bool on) {
 	gpuRays_ = on;
 	for (auto& kv : caches_) kv.second.valid = false;
 	gpuMaskStale_ = true;
-	dirty_ = true;
-}
-
-void Engine::setGpuMode(bool on) {
-	if (on == gpuMode_) return;
-	gpuMode_ = on;
-	for (auto& kv : caches_) kv.second.valid = false;
-	out_.clear(); gpuMaskStale_ = true;
 	dirty_ = true;
 }
 
@@ -1045,9 +1023,8 @@ Engine::Memory Engine::memory() const {
 	m.wallGrids = grid_.bytes(); m.wallLayers = grid_.layerCount();
 	for (const auto& kv : caches_) {
 		const Cache& c = kv.second;
-		m.lightCaches += c.data.capacity() + (c.hits.capacity() + c.shortHits.capacity()) * sizeof(float) + c.rgb.capacity() * sizeof(std::uint32_t);
+		m.lightCaches += (c.hits.capacity() + c.shortHits.capacity()) * sizeof(float);
 	}
-	m.lightmap = (out_.capacity() + accum_.capacity() + tint_.capacity()) * sizeof(std::uint32_t);
 	return m;
 }
 
@@ -1069,14 +1046,6 @@ void Engine::setDivisor(int d) {
 	s_.divisor = d;
 	caches_.clear();
 	gw_ = gh_ = 0;           // forces the lightmap window to be rebuilt on next render
-	dirty_ = true;
-}
-
-void Engine::setAlign(int a) {
-	a = std::max(1, std::min(4096, a));
-	if (a == s_.align) return;
-	s_.align = a;
-	gw_ = gh_ = 0;           // the lightmap window is rebuilt on the next render; light caches are world-aligned and stay
 	dirty_ = true;
 }
 
@@ -1335,13 +1304,13 @@ float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) con
 	for (const auto& kv : lights_) {
 		const Light& L = kv.second;
 		if (!L.enabled || (onlyLight >= 0 && kv.first != onlyLight) || lightCovered(L)) continue;
-		if (gpuMode_ && L.area > 0 && !L.areaShadows) continue;   // an area light without shadows: only its fill shows
+		if (L.area > 0 && !L.areaShadows) continue;   // an area light without shadows: only its fill shows
 		const float dx = x - L.x, dy = y - L.y, dist = std::sqrt(dx * dx + dy * dy);
 		if (dist >= L.radius) continue;
 		const ShapeParams sp = makeShapeParams(L.shape, L.radius, L.sx, L.sy, L.rotation, L.softness, L.falloff);
 		ImageLayerState lay[kLightImageSlots]; imageLayers(L, (float)s_.divisor, lay);
 		float erg[3], on;
-		const float shape = gpuMode_ && L.shape == SHAPE_EMISSIVE ? emissiveFactor(sp, lay[0], dx, dy, erg, on) : lightShapeFactor(sp, dx, dy, dist);
+		const float shape = L.shape == SHAPE_EMISSIVE ? emissiveFactor(sp, lay[0], dx, dy, erg, on) : lightShapeFactor(sp, dx, dy, dist);
 		if (shape <= 0) continue;
 		// shadow: rays from the light towards the point (as the ray table, without its spacing), the same edge tolerances
 		const float maxDist = L.radius + C + L.edge;
@@ -1350,7 +1319,7 @@ float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) con
 		auto ray = [&](float ang) { return levelRay(L, std::cos(ang), std::sin(ang), maxDist, ignore).full; };
 		const float ang = std::atan2(dy, dx);
 		float vis;
-		const float shadowSoft = gpuMode_ ? std::round(std::min(255.0f, std::max(0.0f, L.shadowSoftness))) : 0.0f;
+		const float shadowSoft = std::round(std::min(255.0f, std::max(0.0f, L.shadowSoftness)));
 		if (shadowSoft > 0) {                         // soft shadow: as gpuLightValue, rays across the penumbra
 			const float W = std::min(0.6f, 2 * shadowSoft / std::max(dist, 1.0f));
 			float hb = kInf;
@@ -1382,38 +1351,36 @@ float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) con
 		const float img = lightImageFactor(sp, lay, dx, dy, prgb);
 		lit += std::min(1.0f, std::max(0.0f, L.brightness * shape * vis * img));
 	}
-	if (gpuMode_) {
-		auto inWall = [&](float px, float py) { return levelSolidAt(px, py, nullptr, ignore); };
-		auto deepest = [&](float depth, const std::function<float(float, float)>& at) {   // inside a wall: from open space within depth
-			if (!inWall(x, y)) return at(x, y);
-			float v = 0;
-			static const float dir[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
-			if (depth > 0) for (const auto& d : dir) { const float px = x + d[0] * depth, py = y + d[1] * depth; if (!inWall(px, py)) v = std::max(v, at(px, py)); }
-			return v;
-		};
-		GpuFrame q = levelArea_; q.arNow = (float)time_;
-		if (onlyLight < 0) {
-			// area lights' fill and light spill (as the shader's fillAt), then bounced light
-			const bool region = q.arRegion && !q.arRegion->empty() && q.arW > 0;
-			const bool spill = !spillCopy_.data.empty();
-			if (region || spill) {
-				GpuFrame sf; sf.arX = spillCopy_.x; sf.arY = spillCopy_.y; sf.arW = spillCopy_.w; sf.arH = spillCopy_.h; sf.arCell = spillCopy_.cell; sf.arFade = spillCopy_.fade;
-				lit += deepest(q.arDepth, [&](float px, float py) {
-					float c[3];
-					const float v1 = spill ? gpuAreaValue(sf, spillCopy_.data, px, py, c) : 0.0f, v2 = region ? gpuRegionValue(q, px, py, c) : 0.0f;
-					return std::min(1.0f, v1 + v2);
-				});
-			}
-			if (!giCopy_.data.empty() && giCopy_.strength > 0) {
-				GpuFrame gf; gf.giX = giCopy_.x; gf.giY = giCopy_.y; gf.giW = giCopy_.w; gf.giH = giCopy_.h; gf.giCell = giCopy_.cell;
-				lit += deepest(giCopy_.depth, [&](float px, float py) {
-					float s4[4]; gpuGiSample(gf, giCopy_.data, px, py, s4);
-					return s4[3] > 0 ? std::min(1.0f, giCopy_.strength * s4[3]) : 0.0f;
-				});
-			}
+	auto inWall = [&](float px, float py) { return levelSolidAt(px, py, nullptr, ignore); };
+	auto deepest = [&](float depth, const std::function<float(float, float)>& at) {   // inside a wall: from open space within depth
+		if (!inWall(x, y)) return at(x, y);
+		float v = 0;
+		static const float dir[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+		if (depth > 0) for (const auto& d : dir) { const float px = x + d[0] * depth, py = y + d[1] * depth; if (!inWall(px, py)) v = std::max(v, at(px, py)); }
+		return v;
+	};
+	GpuFrame q = levelArea_; q.arNow = (float)time_;
+	if (onlyLight < 0) {
+		// area lights' fill and light spill (as the shader's fillAt), then bounced light
+		const bool region = q.arRegion && !q.arRegion->empty() && q.arW > 0;
+		const bool spill = !spillCopy_.data.empty();
+		if (region || spill) {
+			GpuFrame sf; sf.arX = spillCopy_.x; sf.arY = spillCopy_.y; sf.arW = spillCopy_.w; sf.arH = spillCopy_.h; sf.arCell = spillCopy_.cell; sf.arFade = spillCopy_.fade;
+			lit += deepest(q.arDepth, [&](float px, float py) {
+				float c[3];
+				const float v1 = spill ? gpuAreaValue(sf, spillCopy_.data, px, py, c) : 0.0f, v2 = region ? gpuRegionValue(q, px, py, c) : 0.0f;
+				return std::min(1.0f, v1 + v2);
+			});
 		}
-		if (q.arHide && q.arRegion && !q.arRegion->empty()) lit *= gpuRegionCover(q, x, y);   // hidden outside the fill
+		if (!giCopy_.data.empty() && giCopy_.strength > 0) {
+			GpuFrame gf; gf.giX = giCopy_.x; gf.giY = giCopy_.y; gf.giW = giCopy_.w; gf.giH = giCopy_.h; gf.giCell = giCopy_.cell;
+			lit += deepest(giCopy_.depth, [&](float px, float py) {
+				float s4[4]; gpuGiSample(gf, giCopy_.data, px, py, s4);
+				return s4[3] > 0 ? std::min(1.0f, giCopy_.strength * s4[3]) : 0.0f;
+			});
+		}
 	}
+	if (q.arHide && q.arRegion && !q.arRegion->empty()) lit *= gpuRegionCover(q, x, y);   // hidden outside the fill
 	return std::min(1.0f, (onlyLight < 0 ? ambient_ : 0.0f) + lit);
 }
 
@@ -1519,123 +1486,44 @@ RayHit Engine::castRay(const RayGrids& g, const Light& L, float dx, float dy, fl
 	return walkRay([&](int x, int y, float& h) { return g.cell(x, y, h); }, (float)grid_.cell(), L.x, L.y, dx, dy, maxDist, own, L.height);
 }
 
-void Engine::computeLight(const Light& L, Cache& c, const IRect& region, bool pixels, bool castRays) {
-	const int d = s_.divisor;
+// The shadow rays of light L: N rays round it, each to the first wall (and its short shadows, with heights), for the
+// graphics card to shade with (gpuFrame). castRays false: the card casts them itself, only their number is set.
+void Engine::computeLight(const Light& L, Cache& c, bool castRays) {
 	const float C = (float)grid_.cell();
 	c.x = L.x; c.y = L.y; c.radius = L.radius; c.brightness = L.brightness; c.falloff = L.falloff; c.edge = L.edge; c.layer = L.layer;
 	c.shape = L.shape; c.sx = L.sx; c.sy = L.sy; c.rotation = L.rotation; c.softness = L.softness; c.height = L.height;
-	imageLayers(L, (float)d, c.layers);
-	c.rgb.clear();
-	const ShapeParams sp = makeShapeParams(L.shape, L.radius, L.sx, L.sy, L.rotation, L.softness, L.falloff);
-	// Only the cells of `region` (the light's box clipped to the view plus a margin) are computed, so a huge radius costs
-	// about as much as a window-sized one.
-	c.gx0 = region.l;
-	c.gy0 = region.t;
-	c.w = region.r - region.l;
-	c.h = region.b - region.t;
-	c.data.assign((size_t)c.w * c.h, 0);
 	c.valid = true;
-
-	int N = 0;
-	std::vector<float> hit, shortHit;
+	c.own = ownObjectCells(L);
+	c.hits.clear(); c.shortHits.clear(); c.rays = 0;
 	const RayGrids grids = rayGrids(L);
-	const ObstacleGrid::Count *la = grids.a, *lb = grids.b;
-	const OwnCells own = c.own = ownObjectCells(L);
-	// short shadows only from a light with a height, over short casters or backdrops (else they are full height for it)
-	const bool shorts = L.height > 0 && (!grids.shorts.empty() || (lb && grids.backdropHeight > 0));
-	c.shortHits.clear();
 	if (grids.any()) {
-		N = std::min(s_.maxRays, std::max(32, (int)std::ceil(2 * kPi * L.radius / d)));
-		if (!castRays) {                                 // the graphics card casts them (GPU rays): only their number
-			c.hits.clear(); c.rays = N; c.hitsVersion = ++hitsCounter_; stats_.raysGpu += N;
-			c.data.clear(); c.w = c.h = 0;
-			return;
-		}
-		hit.resize(N);
-		if (shorts) shortHit.assign((size_t)N * kShortFloats, kInf);
-		parallelFor(N, 64, [&](int k0, int k1) {
-			for (int k = k0; k < k1; ++k) {
-				const float a = -kPi + (2 * kPi) * k / N;
-				const float rdx = std::cos(a), rdy = std::sin(a);
-				if (!rayInShape(sp, rdx, rdy, N)) { hit[k] = kInf; continue; }   // cones: only rays inside
-				const RayHit r = castRay(grids, L, rdx, rdy, L.radius + C + L.edge, own);
-				hit[k] = r.full;
-				if (shorts) for (int q = 0; q < kShortShadows; ++q) { shortHit[(size_t)k * kShortFloats + q * 2] = r.shortExit[q]; shortHit[(size_t)k * kShortFloats + q * 2 + 1] = r.shortEnd[q]; }
-			}
-		});
-		stats_.raysCast += N;
-	}
-	c.hits = hit; c.shortHits = shortHit; c.rays = N; c.hitsVersion = ++hitsCounter_;
-	if (!pixels) { c.data.clear(); c.w = c.h = 0; return; }   // GPU mode: the shader does the rest
-	// Edge lighting: inside a blocking cell the light counts as visible up to `edge` pixels past the first blocking cell
-	// along its ray, so the side of a wall or object facing the light is lit that deep. Pixels in EMPTY space are lit only
-	// up to the blocking cell: otherwise a large edge value let light pass straight through a thin object and the shadow
-	// started `edge` pixels behind it instead of at it. The last `soft` pixels fade out.
-	const float soft = C * 0.5f, r = L.radius;
-	const float tolEmpty = soft, tolSolid = std::max(soft, L.edge);
-	const int gcw = grid_.cellsWide(), gch = grid_.cellsHigh();
-	auto solidAt = [&](float wxw, float wyw) {
-		const int cx = (int)std::floor(wxw / C), cy = (int)std::floor(wyw / C);
-		if (cx < 0 || cy < 0 || cx >= gcw || cy >= gch) return false;
-		const size_t k = (size_t)cy * gcw + cx;
-		return (la && la[k]) || (lb && lb[k]);
-	};
-	const float scale = N / (2 * kPi);
-	const float tallest = shorts ? shortMax() : 0;
-	const ImageLayerState* lay = c.layers;
-	bool images = false;
-	for (int k = 0; k < kLightImageSlots; ++k) if (lay[k].img) images = true;
-	const bool proj = L.hasProjection();
-	if (proj) c.rgb.assign((size_t)c.w * c.h, L.color);
-	// Rows are independent (each writes only its own row of c.data), so they are split over the worker threads.
-	parallelFor(c.h, 8, [&](int j0, int j1) {
-	for (int j = j0; j < j1; ++j) {
-		const float wy = (c.gy0 + j + 0.5f) * d - L.y;
-		if (std::fabs(wy) >= r) continue;
-		// only the pixels whose centre is inside the circle: |wx| < sqrt(r^2 - wy^2)
-		const float half = std::sqrt(r * r - wy * wy);
-		const int i0 = std::max(0, (int)std::floor((L.x - half) / d - 0.5f) - c.gx0);
-		const int i1 = std::min(c.w, (int)std::ceil((L.x + half) / d - 0.5f) - c.gx0 + 1);
-		uint8_t* row = &c.data[(size_t)j * c.w];
-		for (int i = i0; i < i1; ++i) {
-			const float wx = (c.gx0 + i + 0.5f) * d - L.x;
-			const float dist = std::sqrt(wx * wx + wy * wy);
-			if (dist >= r) continue;
-			const float shape = lightShapeFactor(sp, wx, wy, dist);
-			if (shape <= 0) continue;                                  // outside the light's shape
-			float vis = 1;
-			if (N) {
-				const float f = (fastAtan2(wy, wx) + kPi) * scale;    // 0..N
-				int k0 = (int)f;
-				const float fr = f - (float)k0;
-				if (k0 >= N) k0 -= N; else if (k0 < 0) k0 += N;      // no integer division in this loop
-				const int k1 = k0 + 1 == N ? 0 : k0 + 1;
-				const float h0 = hit[k0], h1 = hit[k1];
-				const float hmin = std::min(h0, h1), hmax = std::max(h0, h1);
-				if (dist <= hmin + tolEmpty - soft) vis = 1;            // plainly in front of anything: lit, no lookup needed
-				else if (dist >= hmax + tolSolid) vis = 0;              // past even the edge lighting: shadow
-				else {
-					const float tol = solidAt(L.x + wx, L.y + wy) ? tolSolid : tolEmpty;
-					const float v0 = std::min(1.0f, std::max(0.0f, (h0 + tol - dist) / soft));
-					const float v1 = std::min(1.0f, std::max(0.0f, (h1 + tol - dist) / soft));
-					vis = v0 + (v1 - v0) * fr;
+		const int N = std::min(s_.maxRays, std::max(32, (int)std::ceil(2 * kPi * L.radius / s_.divisor)));
+		c.rays = N;
+		if (!castRays) stats_.raysGpu += N;
+		else {
+			const ShapeParams sp = makeShapeParams(L.shape, L.radius, L.sx, L.sy, L.rotation, L.softness, L.falloff);
+			// short shadows only from a light with a height, over short casters or backdrops (else they are full height for it)
+			const bool shorts = L.height > 0 && (!grids.shorts.empty() || (grids.b && grids.backdropHeight > 0));
+			c.hits.resize(N);
+			if (shorts) c.shortHits.assign((size_t)N * kShortFloats, kInf);
+			const OwnCells own = c.own;
+			parallelFor(N, 64, [&](int k0, int k1) {
+				for (int k = k0; k < k1; ++k) {
+					const float a = -kPi + (2 * kPi) * k / N;
+					const float rdx = std::cos(a), rdy = std::sin(a);
+					if (!rayInShape(sp, rdx, rdy, N)) { c.hits[k] = kInf; continue; }   // cones: only rays inside
+					const RayHit r = castRay(grids, L, rdx, rdy, L.radius + C + L.edge, own);
+					c.hits[k] = r.full;
+					if (shorts) for (int q = 0; q < kShortShadows; ++q) {
+						c.shortHits[(size_t)k * kShortFloats + q * 2] = r.shortExit[q];
+						c.shortHits[(size_t)k * kShortFloats + q * 2 + 1] = r.shortEnd[q];
+					}
 				}
-				if (shorts && vis > 0) {
-					float ph = 0;                                       // on top of a short object: shortTopVis
-					const int kind = grids.cell((int)std::floor((L.x + wx) / C), (int)std::floor((L.y + wy) / C), ph);
-					if ((kind == kRayShortObject || kind == kRayShortWall) && L.height > ph)
-						vis *= shortTopVis([&](int cx, int cy, float& h) { return grids.cell(cx, cy, h); }, C, L.x + wx, L.y + wy, L.x, L.y, L.height, ph, tallest, soft, own);
-					else vis *= gpuShortVis(shortHit.data(), N, f, dist, soft, C);
-				}
-			}
-			float prgb[3];
-			const float img = images ? lightImageFactor(sp, lay, wx, wy, prgb) : 1.0f;
-			const float v = L.brightness * shape * vis * img * 255.0f + 0.5f;
-			row[i] = (uint8_t)std::min(255.0f, std::max(0.0f, v));
-			if (proj) c.rgb[(size_t)j * c.w + i] = tintColor(L.color, prgb);
+			});
+			stats_.raysCast += N;
 		}
 	}
-	});
+	c.hitsVersion = ++hitsCounter_;
 }
 
 bool Engine::render(const View& v) {
@@ -1649,14 +1537,8 @@ bool Engine::render(const View& v) {
 	// step, and Fusion applies scrolling after the update step, so a margin on one side only showed a bright strip at the
 	// left edge while scrolling left.
 	const int m = std::max(1, ceilDiv(32, d));
-	int nox = floorDiv(v.camX, d) - m, noy = floorDiv(v.camY, d) - m;
-	int ngw = ceilDiv(std::max(1, v.width), d) + 2 * m + 2, ngh = ceilDiv(std::max(1, v.height), d) + 2 * m + 2;
-	if (s_.align > 1) {      // tile-aligned window: scrolling keeps whole tiles unchanged, so only new tiles need uploading
-		const int A = s_.align;
-		const int x1 = ceilDiv(v.camX + std::max(1, v.width), d) + 1, y1 = ceilDiv(v.camY + std::max(1, v.height), d) + 1;
-		nox = floorDiv(floorDiv(v.camX, d) - m, A) * A; noy = floorDiv(floorDiv(v.camY, d) - m, A) * A;
-		ngw = ceilDiv(x1 - nox, A) * A; ngh = ceilDiv(y1 - noy, A) * A;
-	}
+	const int nox = floorDiv(v.camX, d) - m, noy = floorDiv(v.camY, d) - m;
+	const int ngw = ceilDiv(std::max(1, v.width), d) + 2 * m + 2, ngh = ceilDiv(std::max(1, v.height), d) + 2 * m + 2;
 	if (nox != ox_ || noy != oy_ || ngw != gw_ || ngh != gh_) {
 		if (ngw != gw_ || ngh != gh_) dirty_ = true; else moved_ = true;
 		ox_ = nox; oy_ = noy; gw_ = ngw; gh_ = ngh;
@@ -1665,16 +1547,14 @@ bool Engine::render(const View& v) {
 		// only shifted, and the ghosts stayed where they were)
 		const float cx = v.camX + v.width * 0.5f, cy = v.camY + v.height * 0.5f;
 		if (cx != viewCX_ || cy != viewCY_ || (float)v.width != viewW_ || (float)v.height != viewH_) {
-			if (gpuMode_) for (const auto& kv : lights_) if (kv.second.enabled && kv.second.flare > 0) { dirty_ = true; break; }
+			for (const auto& kv : lights_) if (kv.second.enabled && kv.second.flare > 0) { dirty_ = true; break; }
 			viewCX_ = cx; viewCY_ = cy; viewW_ = (float)v.width; viewH_ = (float)v.height;
 		}
 	}
-	blitX_ = ox_ * d - v.camX;
-	blitY_ = oy_ * d - v.camY;
 
 	// Obstacle changes invalidate only the lights whose box they touch (same layer).
 	const auto dirtyRects = grid_.takeDirty();
-	if (gpuMode_) for (auto& dr : dirtyRects) gpuDirty_.push_back(dr.rect);   // patched into the GPU mask in gpuFrame
+	for (auto& dr : dirtyRects) gpuDirty_.push_back(dr.rect);   // patched into the GPU mask in gpuFrame
 	if (!dirtyRects.empty()) {
 		++wallsVersion_;
 		// area lights fill the whole enclosed space: any wall change is drawn, not only those near a light
@@ -1721,24 +1601,10 @@ bool Engine::render(const View& v) {
 			shownIds_.insert(L.id); waitedFor_.erase(L.id);
 		}
 		visible.push_back(&L);
+		if ((int)visible.size() > kGpuMaxLights) continue;   // not drawn (the card draws the first kGpuMaxLights)
 		Cache& c = caches_[L.id];
-		if (gpuMode_) {                                      // rays only; they do not depend on the view
-			if ((int)visible.size() > kGpuMaxLights) continue;   // not drawn (the card draws the first kGpuMaxLights)
-			if (!cacheMatches(c, L, false)) {
-				computeLight(L, c, IRect{}, false, !gpuRays_);
-				++stats_.lightsRecomputed;
-				dirty_ = true;
-			}
-			continue;
-		}
-		// The part of the light that is on screen must be inside the cached region; otherwise (first draw, a move, or a
-		// scroll past the margin) the region is recomputed around the current view.
-		const IRect need{ std::max(gx0, ox_), std::max(gy0, oy_), std::min(gx1 + 1, ox_ + gw_), std::min(gy1 + 1, oy_ + gh_) };
-		const bool covered = c.valid && c.gx0 <= need.l && c.gy0 <= need.t && c.gx0 + c.w >= need.r && c.gy0 + c.h >= need.b;
-		if (!covered || !cacheMatches(c, L, true)) {
-			const int m = (256 + d - 1) / d;               // margin: 256 pixels around the view
-			const IRect region{ std::max(gx0, ox_ - m), std::max(gy0, oy_ - m), std::min(gx1 + 1, ox_ + gw_ + m), std::min(gy1 + 1, oy_ + gh_ + m) };
-			computeLight(L, c, region);
+		if (!cacheMatches(c, L)) {                           // new rays; they do not depend on the view
+			computeLight(L, c, !gpuRays_);
 			++stats_.lightsRecomputed;
 			dirty_ = true;
 		}
@@ -1748,92 +1614,28 @@ bool Engine::render(const View& v) {
 	visibleIds_.clear();
 	for (const Light* L : visible) visibleIds_.push_back(L->id);
 	// Ambient only, before and now: the picture is one colour everywhere, so a scroll changes nothing in it.
-	if (!dirty_ && moved_ && uniform_ && visible.empty() && (gpuMode_ || out_.size() == (size_t)gw_ * gh_)) moved_ = false;
+	if (!dirty_ && moved_ && uniform_ && visible.empty()) moved_ = false;
 	if (moved_) { dirty_ = true; moved_ = false; }
 	if (!dirty_) return false;
 	uniform_ = visible.empty();
-	if (gpuMode_) {
-		// the shader draws the colour; noted here too, for DebugInformation ("color on")
-		bool tint = false;
-		if (tintEnabled_) for (const Light* L : visible) if ((L->color & 0xFFFFFF) != 0xFFFFFF || L->hasProjection()) { tint = true; break; }
-		colorUsed_ = tint || ambientColor_ != 0;
-		out_.clear(); dirty_ = false; ++stats_.composes; return true;
-	}
-
-	// Colour. The overlay can only blend a colour over the scene: result = scene * (1 - a) + C * a. Darkness uses the ambient
-	// colour. A coloured light tints what it lights: on top of the darkness it adds coverage s in the light's colour, where s
-	// is half its contribution scaled by how far the colour is from white (white lights never tint). So a red light at full
-	// strength covers its centre with red at about 50%, fading out with the light.
-	const size_t n = (size_t)gw_ * gh_;
-	bool anyTint = false;
-	if (tintEnabled_) for (const Light* L : visible) if ((L->color & 0xFFFFFF) != 0xFFFFFF || L->hasProjection()) { anyTint = true; break; }
-	accum_.assign(n, 0);
-	if (anyTint) tint_.assign(n * 4, 0);                               // per pixel: weight, r, g, b (together, for the cache)
-	for (const Light* L : visible) {
-		const Cache& c = caches_[L->id];
-		const int x0 = std::max(c.gx0, ox_), x1 = std::min(c.gx0 + c.w, ox_ + gw_);
-		const int y0 = std::max(c.gy0, oy_), y1 = std::min(c.gy0 + c.h, oy_ + gh_);
-		const uint32_t r = (L->color >> 16) & 0xFF, g = (L->color >> 8) & 0xFF, b = L->color & 0xFF;
-		const uint32_t w = 255 - std::min(r, std::min(g, b));          // 0 = white (no tint) .. 255 = fully saturated
-		for (int gy = y0; gy < y1; ++gy) {
-			const size_t o = (size_t)(gy - oy_) * gw_ + (x0 - ox_);
-			const uint8_t* src = &c.data[(size_t)(gy - c.gy0) * c.w + (x0 - c.gx0)];
-			uint32_t* dst = &accum_[o];
-			if (anyTint && !c.rgb.empty()) {                            // a projection: each pixel has its own colour
-				const uint32_t* col = &c.rgb[(size_t)(gy - c.gy0) * c.w + (x0 - c.gx0)];
-				uint32_t* t = &tint_[o * 4];
-				for (int gx = x0, k = 0; gx < x1; ++gx, ++k, t += 4) {
-					const uint32_t v = src[k];
-					if (!v) continue;
-					const uint32_t pr = (col[k] >> 16) & 0xFF, pg = (col[k] >> 8) & 0xFF, pb = col[k] & 0xFF;
-					const uint32_t pw = 255 - std::min(pr, std::min(pg, pb));
-					dst[k] += v;
-					if (!pw) continue;
-					const uint32_t vw = v * pw, q = vw >> 8;
-					t[0] += vw; t[1] += q * pr; t[2] += q * pg; t[3] += q * pb;
-				}
-				continue;
-			}
-			if (!anyTint || w == 0) { for (int gx = x0; gx < x1; ++gx) *dst++ += *src++; continue; }
-			uint32_t* t = &tint_[o * 4];
-			for (int gx = x0, k = 0; gx < x1; ++gx, ++k, t += 4) {
-				const uint32_t v = src[k];
-				if (!v) continue;                                          // outside the light's circle or in shadow
-				const uint32_t vw = v * w, q = vw >> 8;                    // contribution x tint weight, up to 65025
-				dst[k] += v;
-				t[0] += vw; t[1] += q * r; t[2] += q * g; t[3] += q * b;
-			}
-		}
-	}
-	out_.resize(n);
-	const uint32_t amb = (uint32_t)(ambient_ * 255.0f + 0.5f);
-	const uint32_t ar = (ambientColor_ >> 16) & 0xFF, ag = (ambientColor_ >> 8) & 0xFF, ab = ambientColor_ & 0xFF;
-	colorUsed_ = anyTint || ambientColor_ != 0;
-	for (size_t i = 0; i < n; ++i) {
-		const uint32_t lit = std::min<uint32_t>(255, amb + accum_[i]);
-		const uint32_t a = 255 - lit;
-		if (!anyTint || tint_[i * 4] == 0) { out_[i] = (a << 24) | ambientColor_; continue; }
-		const uint32_t tw = tint_[i * 4];
-		const uint32_t s = std::min<uint32_t>(255 - a, tw / 510);         // half the tinting contribution, in 0..255
-		const uint32_t cov = a + s;
-		if (cov == 0) { out_[i] = 0; continue; }
-		// colour = (a * ambient + s * tint) / cov, tint = tint sums / their weight: one reciprocal each, no integer division
-		const float inv = 1.0f / (float)cov;
-		const float ts = (float)s / (float)((tw >> 8) ? (tw >> 8) : 1);   // the tint sums carry (v * w) >> 8 per light
-		const uint32_t cr = std::min<uint32_t>(255, (uint32_t)(((float)(a * ar) + ts * (float)tint_[i * 4 + 1]) * inv));
-		const uint32_t cg = std::min<uint32_t>(255, (uint32_t)(((float)(a * ag) + ts * (float)tint_[i * 4 + 2]) * inv));
-		const uint32_t cb = std::min<uint32_t>(255, (uint32_t)(((float)(a * ab) + ts * (float)tint_[i * 4 + 3]) * inv));
-		out_[i] = (cov << 24) | (cr << 16) | (cg << 8) | cb;
-	}
+	// the shader draws the colour; noted here for DebugInformation ("color on")
+	bool tint = false;
+	if (tintEnabled_) for (const Light* L : visible) if ((L->color & 0xFFFFFF) != 0xFFFFFF || L->hasProjection()) { tint = true; break; }
+	colorUsed_ = tint || ambientColor_ != 0;
 	dirty_ = false;
 	++stats_.composes;
 	return true;
 }
 
-int Engine::darknessAtWorld(float wx, float wy) const {
+// Tests and debugging: the overlay's cover at a frame point (0 = lit, 255 = full darkness, also outside the lightmap) as
+// the graphics card shades it (gpuReferencePixel), without bounced light. It describes a whole frame (gpuFrame) each
+// time: slow, and the renderer then sends its whole obstacle mask again. Never called while a game runs.
+int Engine::darknessAtWorld(float wx, float wy) {
 	const int gx = (int)std::floor(wx / s_.divisor) - ox_, gy = (int)std::floor(wy / s_.divisor) - oy_;
-	if (gx < 0 || gy < 0 || gx >= gw_ || gy >= gh_ || out_.size() != (size_t)gw_ * gh_) return 255;
-	return (int)(out_[(size_t)gy * gw_ + gx] >> 24);
+	if (gx < 0 || gy < 0 || gx >= gw_ || gy >= gh_) return 255;
+	GpuFrame f;
+	gpuFrame(f);
+	return (int)(gpuReferencePixel(f, gx, gy) >> 24);
 }
 
 // ------------------------------------------------------------------------ BackdropScanner

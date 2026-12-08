@@ -12,7 +12,7 @@ cbuffer Frame : register(b0)
 	uint gLightCount;
 	uint gTint;            // 1 = coloured lights tint
 	float3 gAmbientColor;  // colour of the darkness, 0..1
-	float gPremultiply;    // 1 = output colour multiplied by coverage
+	float gPad0;           // (padding)
 	int4 gMask;            // obstacle mask: x, y (first cell), width, height (cells)
 	float gBackdropHeight; // heights: backdrop walls' height in pixels (0 = full height)
 	uint gHeights;         // 1 = heights in use: gShortTex and gShortHits hold the short casters and their shadows
@@ -797,7 +797,6 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 	// dither against banding in the soft bounced light, only where something is drawn
 	if (giHere && cov > 2 / 255.0) cov = saturate(cov + Dither(floor(pos.xy)) / 255.0);
 	if (cov < 0.5 / 255) col = float3(0, 0, 0);   // nothing drawn: no colour either
-	if (gPremultiply != 0) col *= cov;
 	return float4(col, cov);
 }
 

@@ -15,9 +15,7 @@
 #include <iterator>
 #include <string>
 
-bool g_mockDirect = false;
-namespace DarkEdif { std::vector<Blit> g_blits; int g_negViolations = 0; bool g_blitWhileLocked = false; int g_pngLoads = 0; std::wstring g_lastPngPath;
-	bool g_failPngLoad = false; const Surface* g_lastBlitSource = nullptr; }
+std::vector<Stretch> g_stretches; int g_renderBegins = 0, g_renderEnds = 0;
 std::map<int, MockBankImage> g_bank; int g_bankLocks = 0, g_bankOpen = 0, g_alphaOpen = 0, g_maskCalls = 0, g_copies = 0;
 int g_maskLayout = 2; bool g_maskInverted = false;
 static const std::map<std::string, std::wstring> kDefaultProps = {
@@ -27,12 +25,37 @@ static const std::map<std::string, std::wstring> kDefaultProps = {
 	{ "Shadow rays per light", L"1024" }, { "Shadow precision (px)", L"2" } };
 std::map<std::string, std::wstring> g_props = kDefaultProps;
 int g_unknownProps = 0;
-using DarkEdif::g_blits;
-using DarkEdif::BlitOperation;
 using DarkEdif::BlitOptions;
 static int g_checks = 0, g_fail = 0;
 static const int CELL = 2;   // obstacle grid cell of the test frames (2000 x 1500 and smaller)
 #define CHECK(c) do { ++g_checks; if (!(c)) { ++g_fail; std::printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
+
+// The Direct3D 11 renderer as the tests see it (what LumenExt_Output.inl starts through lumenTestRenderer): keeps the last
+// frame it was given, so a test reads the picture it shades with gpuReferencePixel (the shader's maths).
+struct MockGpu;
+static MockGpu* g_gpu = nullptr;                 // the renderer of the newest Extension
+static bool g_noD3D11 = false;                   // true: the display mode is not Direct3D 11 (no renderer)
+static int g_rendererStarts = 0;
+struct MockGpu : lumen::GpuRenderer {
+	lumen::GpuFrame last; int renders = 0; bool fail = false;
+	MockGpu() { g_gpu = this; }
+	~MockGpu() override { if (g_gpu == this) g_gpu = nullptr; }
+	bool render(const lumen::GpuFrame& f, std::string& err) override {
+		if (fail) { err = "device lost (test)"; return false; }
+		last = f; ++renders; return true;
+	}
+	std::string describe() const override { return "mock Direct3D 11"; }
+	// the drawn lightmap at frame point (x, y): ARGB, alpha = darkness
+	std::uint32_t at(float x, float y) const {
+		return lumen::gpuReferencePixel(last, (int)std::floor((x - last.originX) / last.pixel), (int)std::floor((y - last.originY) / last.pixel));
+	}
+	int alphaAt(float x, float y) const { return (int)(at(x, y) >> 24); }
+};
+std::unique_ptr<lumen::GpuRenderer> lumenTestRenderer(std::string& why) {
+	++g_rendererStarts;
+	if (g_noD3D11) { why = "Direct3D 9 display mode"; return nullptr; }
+	return std::make_unique<MockGpu>();
+}
 
 // A stand-in for the Direct3D 11 renderer: counts the light amount copies asked for and hands back a bounced light grid.
 struct FakeGpu : lumen::GpuRenderer {
@@ -94,35 +117,12 @@ static RunObject makeActive(int fixed, int x, int y, int w, int h, int image) {
 	o.ho.hoType = (short)OBJ::ACTIVE; o.hasRoc = true; o.roc.image = image; return o;
 }
 
-// The full-texture upload holds the visible part of the lightmap: compare it with that part, pixel by pixel.
-// The direct method's texture holds the whole lightmap; the visible part (G.mw x G.mh at G.directSrcX/Y) is what was written.
-static bool texMatchesLightmap(const Extension& x, const DarkEdif::Surface* tex, bool colour = false) {
-	if (!tex || !x.lx->gfx) return false;
-	const LumenGfx& G = *x.lx->gfx;
-	const int d = x.lx->engine.settings().divisor, mw = x.lx->engine.mapWidth();
-	const int x0 = (G.texOriginX - x.lx->engine.originPxX()) / d, y0 = (G.texOriginY - x.lx->engine.originPxY()) / d;
-	if (x0 != G.directSrcX || y0 != G.directSrcY || x0 < 0 || y0 < 0 || tex->w < (size_t)(x0 + G.mw) || tex->h < (size_t)(y0 + G.mh)) return false;
-	const auto& px = x.lx->engine.pixels();
-	for (int y = 0; y < G.mh; ++y)
-		for (int xx = 0; xx < G.mw; ++xx) {
-			const std::uint32_t v = px[(size_t)(y0 + y) * mw + x0 + xx];
-			if (tex->alphaPlane[(size_t)(y0 + y) * tex->alphaPitch + x0 + xx] != (v >> 24)) return false;
-			if (colour && tex->pix[(size_t)(y0 + y) * tex->w + x0 + xx] != (v & 0xFFFFFF)) return false;
-		}
-	return true;
-}
-
-void lumenTestFiles(bool on);
 int main() {
-	lumenTestFiles(true);                // most tests below check the old always-on files: switched on for them
-	const std::string dir1 = makeDir("lumen_t1");
-	setenv("TMPDIR", dir1.c_str(), 1);
 	Frame frame; RunHeader rh; rh.rhFrame = &frame;
 	EDITDATA ed;
 	RunObject self; HeaderObject& ho = self.ho;
 	Extension e(&rh, &self, &ed);
 
-	e.SetRenderOptions(0, 16, 0, -1, -1, -1);                  // this flow checks the alpha-lock method; auto-selection is tested below
 	// constructed from properties: "Pixel size" = 2
 	CHECK(e.lx && e.lx->engine.settings().divisor == 2 && e.lx->winW == 640);
 	// manual display: the object is sized to the window (not the editor size) so Fusion calls Display()
@@ -140,45 +140,35 @@ int main() {
 
 	CHECK(e.LumenHandle() == REFLAG::DISPLAY);
 	CHECK(e.Runtime.posCalls == 1 && e.Runtime.posX == 0 && e.Runtime.posY == 0);   // object moved to the window origin
-	g_blits.clear();
+	g_stretches.clear();
 	CHECK(e.LumenDisplay() == REFLAG(0));
 
-	// one blit of one per-pixel-alpha surface; alpha is applied (not copied) and edges are smoothed
-	CHECK(g_blits.size() == 1);
-	const auto& b0 = g_blits[0];
-	CHECK(b0.op == BlitOperation::Copy);
-	CHECK(b0.flags == BlitOptions::AntiAliasing);
-	CHECK(b0.srcW == e.lx->engine.mapWidth() && b0.srcH == e.lx->engine.mapHeight());
-	CHECK(b0.dr - b0.dl == e.lx->engine.blitWidth() && b0.db - b0.dt == e.lx->engine.blitHeight());
-	CHECK(e.lx->strategy == 0 && e.lx->strategyConfirmed);     // forced methods are not written to the method file
-	const DarkEdif::Surface* mask = DarkEdif::g_lastBlitSource;
-	CHECK(mask && mask->hasAlpha && mask->w == (size_t)e.lx->engine.mapWidth());
-	CHECK(!mask->transparencyFromAlpha && mask->setAlphaCalls == 0);   // neither SetTransparencyToAlpha nor SetAlpha (SetAlpha crashed)
-	CHECK(mask->alphaLocks >= 1);                              // alpha plane written through the lock
-	CHECK(mask->pixelsSet == 0);                               // SetPixel moves colour only, so it is never used
-	CHECK(!DarkEdif::g_blitWhileLocked && !mask->lockedAlpha); // alpha plane unlocked before the blit
-	CHECK(mask->lastFill == DarkEdif::ColorRGB(0, 0, 0));      // RGB is black
-	// the ALPHA PLANE holds the darkness (rows are padded: index with the pitch, not the width)
-	CHECK(mask->alphaPitch % 4 == 0);
-	auto A = [&](int wx, int wy) {
-		const int gx = wx / 2 - e.lx->engine.originPxX() / 2, gy = wy / 2 - e.lx->engine.originPxY() / 2;
-		return (unsigned)mask->alphaPlane[(size_t)gy * mask->alphaPitch + gx];
-	};
-	CHECK(A(210, 150) < 20);                                   // bright at the light
-	CHECK(A(0, 0) == 255);                                     // fully dark far away
-	CHECK((int)A(210, 150) == e.lx->engine.darknessAtWorld(210, 150));
-	for (std::size_t y = 0; y < mask->h; ++y)                  // padding bytes after each row are never written
-		for (int x = (int)mask->w; x < mask->alphaPitch; ++x) CHECK(mask->alphaPlane[y * mask->alphaPitch + x] == 255);
-	CHECK(e.LumenHandle() == REFLAG(0));                       // nothing changed
+	// the graphics card shades the lightmap into a render target (between BeginRendering and EndRendering), which is
+	// stretched over the window with its alpha, edges smoothed
+	CHECK(g_gpu && g_gpu->renders == 1 && g_renderBegins == 1 && g_renderEnds == 1 && g_rendererStarts == 1);
+	CHECK(g_stretches.size() == 1);
+	{
+		const Stretch& s0 = g_stretches[0]; const LumenGfx& G = *e.lx->gfx;
+		CHECK(s0.mode == BMODE_TRANSP && s0.flags == (ULONG)(BlitOptions::CopyAlpha | BlitOptions::AntiAliasing));
+		CHECK(s0.sw == G.mw && s0.sh == G.mh && G.mw == e.lx->engine.mapWidth() && G.targetW == G.mw && G.targetH == G.mh);
+		CHECK(s0.dw == G.mw * 2 && s0.dh == G.mh * 2 && s0.dx == G.texOriginX && s0.dx <= 0 && s0.dx + s0.dw >= 640);
+	}
+	CHECK(g_gpu->alphaAt(210, 150) < 20);                       // bright at the light
+	CHECK(g_gpu->alphaAt(0, 0) == 255);                         // fully dark far away
+	CHECK(g_gpu->alphaAt(210, 150) == e.lx->engine.darknessAtWorld(210, 150));
+	CHECK(std::wcsstr(e.DebugInformation(), L"mock Direct3D 11") != nullptr);
+	CHECK(e.LumenHandle() == REFLAG::DISPLAY);                 // nothing changed, still drawn: lights may move in the events
+	g_stretches.clear(); e.LumenDisplay();
+	CHECK(g_stretches.size() == 1 && g_gpu->renders == 1);      // the same picture, no new pass
 
 	rh.winX = 3;                                               // camera moved: redraw requested
 	CHECK(e.LumenHandle() == REFLAG::DISPLAY);
 	CHECK(e.Runtime.posCalls == 2 && e.Runtime.posX == 3);
-	g_blits.clear(); e.LumenDisplay();
-	CHECK(g_blits.size() == 1 && g_blits[0].dl == e.lx->engine.originPxX() - 3);   // camera read at draw time
+	g_stretches.clear(); e.LumenDisplay();
+	CHECK(g_stretches.size() == 1 && g_stretches[0].dx == e.lx->gfx->texOriginX - 3);   // camera read at draw time
 	rh.winX = 5;                                               // scrolled again before drawing: no lag
-	g_blits.clear(); e.LumenDisplay();
-	CHECK(g_blits.size() == 1 && g_blits[0].dl == e.lx->engine.originPxX() - 5);
+	g_stretches.clear(); e.LumenDisplay();
+	CHECK(g_stretches.size() == 1 && g_stretches[0].dx == e.lx->gfx->texOriginX - 5);
 	rh.winX = 3;
 	rh.rh3.rh3WindowSx = 800;                                  // window resized: object follows
 	CHECK(e.LumenHandle() == REFLAG::DISPLAY && ho.sizeW == 800 && ho.setSizeCalls == 2);
@@ -187,8 +177,8 @@ int main() {
 	// ambient lifts darkness
 	e.SetAmbientBrightness(100);
 	CHECK(e.LumenHandle() == REFLAG::DISPLAY);
-	g_blits.clear(); e.LumenDisplay();
-	CHECK(DarkEdif::g_lastBlitSource->alphaPlane[0] == 0);     // fully lit: transparent mask
+	e.LumenDisplay();
+	CHECK(g_gpu->alphaAt(10, 10) == 0);                        // fully lit: transparent
 	e.SetAmbientBrightness(0); e.LumenHandle();
 
 	// obstacle rectangles and layers
@@ -197,11 +187,7 @@ int main() {
 	e.RemoveShadowsAtAllRectangles(0);
 	CHECK(e.LumenHandle() == REFLAG::DISPLAY);
 
-	// render options + quality + errors
-	e.SetRenderOptions(0, 16, 0, -1, 1, -1); g_blits.clear(); e.LumenDisplay();
-	CHECK(g_blits.size() == 1 && g_blits[0].flags == (BlitOptions::AntiAliasing | BlitOptions::CopyAlpha));
-	e.SetRenderOptions(0, 16, 0, -1, 0, -1); g_blits.clear(); e.LumenDisplay();
-	CHECK(g_blits[0].flags == BlitOptions::AntiAliasing);
+	// lightmap pixel size + errors
 	e.SetLightmapPixelSize(4); CHECK(e.LumenHandle() == REFLAG::DISPLAY && e.lx->engine.settings().divisor == 4);
 	e.LumenDisplay();
 	e.SetLightShapeCircle(999, 10);
@@ -281,122 +267,30 @@ int main() {
 	e.DetachLight(6); player.ho.x = 500; e.LumenHandle();
 	CHECK(e.LightX(6) == 105.0f);                              // detached lights stay where they are
 
-	// ---- method 1: grey pixels of the alpha surface
+	// ---- not Direct3D 11: nothing drawn, and the reason in LastErrorMessage and DebugInformation; asked once only
 	{
-		e.CreateLightAtPosition(30, 200, 150, 100, 100); e.LumenHandle();
-		e.SetRenderOptions(1, 16, 0, -1, -1, -1); g_blits.clear(); e.LumenHandle(); e.LumenDisplay();
-		const DarkEdif::Surface* m = DarkEdif::g_lastBlitSource;
-		CHECK(g_blits.size() == 1 && g_blits[0].op == BlitOperation::Copy && m->alphaView);
-		const int gx = 200 / 2 - e.lx->engine.originPxX() / 2, gy = 150 / 2 - e.lx->engine.originPxY() / 2;
-		CHECK(m->alphaPlane[(size_t)gy * m->alphaPitch + gx] < 20 && m->alphaPlane[0] == 255);
-		CHECK(e.lx->strategy == 1 && e.lx->strategyConfirmed);
+		g_noD3D11 = true; const int starts = g_rendererStarts;
+		Frame fr; RunHeader r; r.rhFrame = &fr; EDITDATA edn; RunObject so;
+		Extension x(&r, &so, &edn);
+		x.CreateLightAtPosition(1, 100, 100, 60, 100);
+		g_stretches.clear();
+		for (int i = 0; i < 3; ++i) { x.SetLightPosition(1, 100.0f + i, 100); x.LumenHandle(); x.LumenDisplay(); }
+		CHECK(g_stretches.empty() && g_rendererStarts == starts + 1);
+		CHECK(std::wcsstr(x.LastErrorMessage(), L"Lumen draws no lighting: Direct3D 9 display mode. Set the application's display mode to Direct3D 11") != nullptr);
+		CHECK(std::wcsstr(x.DebugInformation(), L"not drawing: Direct3D 9 display mode") != nullptr);
+		CHECK(x.NumberOfLights() == 1 && x.LightAmountAtPosition(100, 100) > 50);   // the rest still works (light amounts on the processor)
+		g_noD3D11 = false;
 	}
-	// ---- method 2: rectangles, each lit cell covered exactly once, coefficient follows Fusion's convention
-	for (int levels : { 16, 32 }) for (int invert = 0; invert < 2; ++invert) {
-		e.SetRenderOptions(2, levels, invert, -1, -1, -1); g_blits.clear(); e.LumenHandle(); e.LumenDisplay();
-		CHECK(!g_blits.empty() && (int)g_blits.size() == e.lx->runCount);
-		const int d = e.lx->engine.settings().divisor, mw = e.lx->engine.mapWidth(), mh = e.lx->engine.mapHeight();
-		const int ox = e.lx->engine.originPxX() - rh.get_WindowX(), oy = e.lx->engine.originPxY() - rh.get_WindowY();
-		std::vector<int> cover((size_t)mw * mh, 0), level((size_t)mw * mh, 0);
-		bool shape = true;
-		for (auto& b : g_blits) {
-			if (b.op != BlitOperation::Blend || b.srcW != 1 || b.srcH != 1 || b.flags != BlitOptions::None) shape = false;
-			const int q = (int)std::lround(32.0 * (invert ? (b.coef / 128.0) : (1.0 - b.coef / 128.0)) * levels / 32.0);
-			for (int cy = (b.dt - oy) / d; cy < (b.db - oy) / d; ++cy)
-				for (int cx = (b.dl - ox) / d; cx < (b.dr - ox) / d; ++cx) { ++cover[(size_t)cy * mw + cx]; level[(size_t)cy * mw + cx] = q; }
-		}
-		CHECK(shape);
-		bool exact = true;
-		for (int y = 0; y < mh; ++y) for (int x = 0; x < mw; ++x) {
-			const int a = (int)(e.lx->engine.pixels()[(size_t)y * mw + x] >> 24);
-			const int q = (a * levels + 127) / 255;
-			if (cover[(size_t)y * mw + x] != (q > 0 ? 1 : 0) || (q > 0 && level[(size_t)y * mw + x] != q)) exact = false;
-		}
-		CHECK(exact);
-	}
-	e.SetRenderOptions(0, 16, 0, -1, -1, -1);
-
-	// ---- self-healing method choice: a method that was tried but never confirmed (the app died) is skipped next launch
+	// ---- a failed graphics card pass: the last picture stays, the reason is reported
 	{
-		auto launch = [&](const char* name, const std::string& content) {
-			const std::string d = makeDir(name);
-			std::ofstream(d + "/Lumen-method.txt") << content;
-			setenv("TMPDIR", d.c_str(), 1);
-			Frame fr; RunHeader r2; r2.rhFrame = &fr; EDITDATA ed2; RunObject so;
-			Extension x(&r2, &so, &ed2);
-			x.CreateLightAtPosition(1, 100, 100, 60, 100); x.LumenHandle(); x.LumenDisplay();
-			const int m = x.lx->strategy;
-			return std::make_pair(m, slurp(d + "/Lumen-method.txt"));
-		};
-		{ Frame f0; RunHeader r0; r0.rhFrame = &f0; EDITDATA e0; RunObject s0; Extension x0(&r0, &s0, &e0); CHECK(std::wcscmp(x0.RenderMethod(), L"none") == 0); }
-		auto first = launch("lumen_t0", "");                                           // fresh launch creates the file
-		CHECK(first.first == 2);                                                       // GPU and direct are not in this build: rectangles
-		const std::string header = first.second.substr(0, first.second.find('\n') + 1);   // "build <id>\n"
-		CHECK(header.rfind("build ", 0) == 0 && first.second.find("tried 2\n") != std::string::npos && first.second.find("ok 2\n") != std::string::npos);
-		CHECK(first.second.find("tried 5\n") < first.second.find("tried 4\n") && first.second.find("tried 4\n") < first.second.find("tried 2\n"));   // GPU, direct, rectangles
-		CHECK(first.second.find("direct failed: not available in this build\nclean 4\n") != std::string::npos);   // reported, not a crash
-		CHECK(first.second.find("png") == std::string::npos && first.second.find("tried 3") == std::string::npos);   // no PNG method any more
-		CHECK(launch("lumen_t2", header + "tried 2\n").first == 0);                    // rectangles died -> alpha lock
-		CHECK(launch("lumen_t3", header + "tried 2\ntried 0\n").first == 1);           // ... then alpha surface
-		CHECK(launch("lumen_t3b", header + "tried 2\ntried 0\ntried 1\n").first == 2); // all died: most conservative
-		CHECK(launch("lumen_t5", header + "tried 2\ntried 0\nok 0\n").first == 0);    // a confirmed method wins
-		CHECK(launch("lumen_t6", header + "tried 2\nok 2\n").first == 2);
-		CHECK(launch("lumen_t7", "build some other build\ntried 2\ntried 0\n").first == 2);     // old build's verdicts are forgotten
-		CHECK(launch("lumen_t4", header + "tried 3\nok 3\n").first == 2);             // the removed PNG method is never chosen
-		{   // the file is compacted at the first access of a run: one verdict per method, so it does not grow from run to run
-			const auto c = launch("lumen_t13", header + "tried 2\nok 2\ntried 0\nclean 0\ntried 1\nshape tried\nshape clean\ndirect failed: x\nclean 4\n");
-			CHECK(c.second.find("ok 2\n") != std::string::npos && c.second.find("tried 1\n") != std::string::npos);
-			CHECK(c.second.find("tried 0") == std::string::npos && c.second.find("shape") == std::string::npos && c.second.find("failed: x") == std::string::npos);
-		}
-		{   // a method confirmed in an earlier run (GPU in Direct3D 11) that fails now (another display mode) is not chosen
-			// again and again: the run moves on to a method that can draw
-			const std::string d10 = makeDir("lumen_t10");
-			std::ofstream(d10 + "/Lumen-method.txt") << header << "tried 5\nok 5\n";
-			setenv("TMPDIR", d10.c_str(), 1);
-			Frame fr10; RunHeader r10; r10.rhFrame = &fr10; EDITDATA e10; RunObject s10;
-			Extension x10(&r10, &s10, &e10);
-			x10.CreateLightAtPosition(1, 100, 100, 60, 100); x10.LumenHandle(); g_blits.clear(); x10.LumenDisplay();
-			CHECK(x10.lx->strategy == 2 && !g_blits.empty() && (x10.lx->failedMethods & (1u << 5)));
-			x10.SetLightPosition(1, 120, 100); x10.LumenHandle(); g_blits.clear(); x10.LumenDisplay();
-			CHECK(x10.lx->strategy == 2 && !g_blits.empty());                      // and stays there
-		}
-		{   // a later run says why the direct method is skipped: it crashed (tried, never confirmed or reported)
-			const std::string d9 = makeDir("lumen_t9");
-			std::ofstream(d9 + "/Lumen-method.txt") << header << "tried 4\ntried 2\nok 2\n";
-			setenv("TMPDIR", d9.c_str(), 1);
-			Frame fr9; RunHeader r9; r9.rhFrame = &fr9; EDITDATA e9; RunObject s9;
-			Extension x9(&r9, &s9, &e9);
-			x9.CreateLightAtPosition(1, 100, 100, 60, 100); x9.LumenHandle(); x9.LumenDisplay();
-			CHECK(x9.lx->strategy == 2 && std::wcsstr(x9.DebugInformation(), L"direct: skipped: an earlier run stopped while using it") != nullptr);
-		}
-		{   // every run tries the best method again if it only fell back cleanly before (GPU outside Direct3D 11), even when a
-			// slower method was confirmed since
-			const std::string d11 = makeDir("lumen_t11");
-			std::ofstream(d11 + "/Lumen-method.txt") << header << "tried 5\ngpu failed: not a Direct3D display mode (driver 0)\nclean 5\ntried 4\nok 4\n";
-			setenv("TMPDIR", d11.c_str(), 1);
-			Frame fr11; RunHeader r11; r11.rhFrame = &fr11; EDITDATA e11; RunObject s11;
-			Extension x11(&r11, &s11, &e11);
-			x11.CreateLightAtPosition(1, 100, 100, 60, 100); x11.LumenHandle(); x11.LumenDisplay();
-			const std::string st = slurp(d11 + "/Lumen-method.txt");
-			CHECK((x11.lx->failedMethods & (1u << 5)) != 0);                   // GPU was tried in this run
-			CHECK(st.find("tried 5", st.find("ok 4")) != std::string::npos);    // after direct had been confirmed
-		}
-		{   // closed before the first complete draw: a normal end, not a crash, so the next start tries the same again
-			const std::string d12 = makeDir("lumen_t12");
-			std::ofstream(d12 + "/Lumen-method.txt") << header << "tried 2\nshape tried\n";
-			setenv("TMPDIR", d12.c_str(), 1);
-			{
-				Frame fr12; RunHeader r12; r12.rhFrame = &fr12; EDITDATA e12; RunObject s12;
-				Extension x12(&r12, &s12, &e12);
-				x12.lx->strategy = 2; x12.lx->strategyConfirmed = false; x12.lx->shapeState = 1;
-			}                                                                  // Fusion destroys the object: the run ends
-			const std::string st = slurp(d12 + "/Lumen-method.txt");
-			CHECK(st.find("clean 2\n") != std::string::npos && st.find("shape clean\n") != std::string::npos);
-			CHECK(launch("lumen_t12b", st).first == 2);                       // rectangles chosen again, not skipped
-		}
-		auto r = launch("lumen_t8", header + "tried 0\n");
-		CHECK(r.second.find("tried 2\n") != std::string::npos && r.second.find("ok 2\n") != std::string::npos);
-		setenv("TMPDIR", dir1.c_str(), 1);
+		Frame fr; RunHeader r; r.rhFrame = &fr; EDITDATA edf; RunObject so;
+		Extension x(&r, &so, &edf);
+		x.CreateLightAtPosition(1, 100, 100, 60, 100); x.LumenHandle(); x.LumenDisplay();
+		MockGpu* gpu = g_gpu; CHECK(gpu && gpu->renders == 1);
+		gpu->fail = true; x.SetLightPosition(1, 120, 100); x.LumenHandle(); g_stretches.clear(); x.LumenDisplay();
+		CHECK(g_stretches.size() == 1 && std::wcsstr(x.LastErrorMessage(), L"the graphics card pass failed: device lost (test)") != nullptr);
+		gpu->fail = false; x.SetLightPosition(1, 130, 100); x.LumenHandle(); x.LumenDisplay();
+		CHECK(gpu->renders == 2);
 	}
 	// ---- emissive light: the light comes from an object's whole shape (its image, size and angle followed every frame)
 	{
@@ -427,8 +321,6 @@ int main() {
 	}
 	// ---- shadow shapes: casters follow the object's transparency
 	{
-		const std::string dirS = makeDir("lumen_shape");
-		setenv("TMPDIR", dirS.c_str(), 1);
 		Frame fr; RunHeader r3; r3.rhFrame = &fr; EDITDATA ed3; RunObject self3;
 		Extension x(&r3, &self3, &ed3);
 		CHECK(x.lx->engine.grid().cell() == 2);
@@ -444,16 +336,12 @@ int main() {
 		CHECK(g.solid(0, 300 / CELL, 200 / CELL));                                   // centre
 		CHECK(!g.solid(0, 291 / CELL, 191 / CELL) && !g.solid(0, 309 / CELL, 209 / CELL)); // corners of the bounding box are see-through
 		CHECK(g.solid(0, 300 / CELL, 192 / CELL) && g.solid(0, 292 / CELL, 200 / CELL));   // the diamond's tips
-		CHECK(g_bankLocks == loads0 + 1 && x.lx->shapeState == 1);
+		CHECK(g_bankLocks == loads0 + 1);
 		CHECK(g_maskCalls == maskCalls0 + 2 && x.lx->shapeFrom[2] == 1);     // layout measured once, then the copy's collision mask
 		CHECK(g_bankOpen == 0 && g_alphaOpen == 0);                            // bank image and alpha plane unlocked again
 		x.LumenHandle(); x.LumenHandle();
 		CHECK(g_bankLocks == loads0 + 1);                       // the mask is cached per image
 		x.LumenDisplay();
-		{
-			const std::string st = slurp(dirS + "/Lumen-method.txt");
-			CHECK(st.find("shape tried\n") != std::string::npos && st.find("shape ok\n") != std::string::npos && x.lx->shapeState == 2);
-		}
 		// box mode and back
 		x.SetExactObjectShapes(0); x.LumenHandle();
 		CHECK(g.solid(0, 291 / CELL, 191 / CELL));
@@ -504,7 +392,7 @@ int main() {
 		x.DebugShadowMask(3, 0); x.LumenHandle(); CHECK(!isTriangleOk());  // ...forced the wrong way: the shape breaks up
 		x.DebugShadowMask(2, 0); x.LumenHandle(); CHECK(isTriangleOk());   // forced right
 		g_maskLayout = 2; x.DebugShadowMask(0, 0); x.LumenHandle();
-		CHECK(isTriangleOk() && std::wcsstr(x.DebugInformation(), L"shadow shape mode 1 state 2") != nullptr);
+		CHECK(isTriangleOk() && std::wcsstr(x.DebugInformation(), L"shadow shape mode 1,") != nullptr);
 
 		// a bank image that is a texture (Direct3D modes): its own collision mask is near-empty (first Fusion run), the memory
 		// copy gives the real silhouette
@@ -527,32 +415,9 @@ int main() {
 		x.Runtime.objects.erase(obj.fixed); x.LumenHandle();
 		CHECK(!g.solid(0, 300 / CELL, 200 / CELL));
 
-		// a crash while shapes were in use (tried, never confirmed) turns shapes off on the next launch
-		const std::string header = slurp(dirS + "/Lumen-method.txt").substr(0, slurp(dirS + "/Lumen-method.txt").find('\n') + 1);
-		const std::string dirC = makeDir("lumen_shape_crash");
-		std::ofstream(dirC + "/Lumen-method.txt") << header << "shape tried\n";
-		setenv("TMPDIR", dirC.c_str(), 1);
-		Frame fr2; RunHeader r4; r4.rhFrame = &fr2; EDITDATA ed4; RunObject self4;
-		Extension y(&r4, &self4, &ed4);
-		RunObject obj2 = makeActive(0x20003, 300, 200, 21, 21, 5);
-		y.Runtime.objects[obj2.fixed] = &obj2; y.AddShadowAtObject(&obj2);
-		const int loads1 = g_bankLocks;
-		y.LumenHandle();
-		CHECK(y.lx->shapeState == 3 && g_bankLocks == loads1);   // no image-bank access at all
-		CHECK(y.lx->engine.grid().solid(0, 291 / CELL, 191 / CELL));                  // box instead
-		// ...and once shapes were confirmed ("shape ok") they stay on
-		const std::string dirK = makeDir("lumen_shape_ok");
-		std::ofstream(dirK + "/Lumen-method.txt") << header << "shape tried\nshape ok\n";
-		setenv("TMPDIR", dirK.c_str(), 1);
-		Frame fr3; RunHeader r5; r5.rhFrame = &fr3; EDITDATA ed5; RunObject self5;
-		Extension z(&r5, &self5, &ed5);
-		z.Runtime.objects[obj2.fixed] = &obj2; z.AddShadowAtObject(&obj2); z.LumenHandle();
-		CHECK(z.lx->shapeState != 3 && !z.lx->engine.grid().solid(0, 291 / CELL, 191 / CELL));
-		setenv("TMPDIR", dir1.c_str(), 1);
 	}
 	// ---- backdrops: read from Fusion's background collision mask through rh4ColMaskTestRect
 	{
-		const std::string dirB = makeDir("lumen_backdrops"); setenv("TMPDIR", dirB.c_str(), 1);
 		Frame fr; RunHeader r; r.rhFrame = &fr; EDITDATA ed6; RunObject so;
 		g_backdrops = { { 300, 200, 340, 260, 0, 0 }, { 1200, 900, 1240, 960, 0, 0 }, { 500, 100, 520, 140, 0, 1 }, { 100, 300, 120, 340, 2, 0 } };
 		g_maskL = 0; g_maskT = 0; g_maskR = 640; g_maskB = 480; g_colMaskOutside = 0;
@@ -659,64 +524,47 @@ int main() {
 		g_colMaskFree = true; x.RefreshBackdropShadows(); x.LumenHandle();
 		CHECK(std::wcsstr(x.DebugInformation(), L"TRUE = free (assumed)") != nullptr && x.lx->scanner.cellsFound() == 0);
 		g_colMaskFree = false; r.winX = r.winY = 0; g_maskL = g_maskT = 0; g_maskR = 640; g_maskB = 480;
-		setenv("TMPDIR", dir1.c_str(), 1);
 	}
-	// ---- direct method (mock texture): visible part only, unchanged pictures skipped, capped updates
+	// ---- a large frame: the lightmap covers the window (and a margin), not the frame; a scene that did not change is not
+	// drawn again
 	{
-		const std::string dirP = makeDir("lumen_direct"); setenv("TMPDIR", dirP.c_str(), 1);
-		g_mockDirect = true;
 		Frame fr; fr.hdr.Width = 4000; fr.hdr.Height = 4000; RunHeader r; r.rhFrame = &fr; EDITDATA ed7; RunObject so;
 		Extension x(&r, &so, &ed7);
 		x.SetAmbientBrightness(20);
 		x.CreateLightAtPosition(1, 300, 200, 60, 100);
-		x.LumenHandle(); g_blits.clear(); x.LumenDisplay();
-		CHECK(x.lx->strategy == 4 && x.lx->strategyConfirmed);       // GPU not in this build: direct is next
-		CHECK(std::wcscmp(x.RenderMethod(), L"direct") == 0);
+		x.LumenHandle(); g_stretches.clear(); x.LumenDisplay();
 		const int d = x.lx->engine.settings().divisor;
 		const LumenGfx& G = *x.lx->gfx;
-		CHECK(g_blits.size() == 1 && g_blits[0].op == BlitOperation::Copy && g_blits[0].srcW == G.mw && g_blits[0].dr - g_blits[0].dl == G.mw * d);
+		CHECK(g_stretches.size() == 1 && g_stretches[0].sw == G.mw && g_stretches[0].dw == G.mw * d);
 		CHECK(G.mw <= x.lx->engine.mapWidth() && G.texOriginX <= r.get_WindowX() && G.texOriginX + G.mw * d >= r.get_WindowX() + 640);   // the visible part
 		CHECK(G.texOriginY <= r.get_WindowY() && G.texOriginY + G.mh * d >= r.get_WindowY() + 480);
-		CHECK(texMatchesLightmap(x, DarkEdif::g_lastBlitSource));
-		const long skipped0 = x.lx->uploadsSkipped, up2 = x.lx->uploads;
-		x.CreateLightAtPosition(2, 3000, 3000, 50, 100); x.LumenHandle(); x.LumenDisplay();   // far off screen: same picture
-		CHECK(x.lx->uploads == up2);
-		x.CreateLightAtPosition(3, 200, 150, 40, 100); x.RemoveLight(3); x.LumenHandle(); x.LumenDisplay();   // recomposed, identical
-		CHECK(x.lx->uploads == up2 && x.lx->uploadsSkipped > skipped0);
-		// cap on updates per second: a second change right after an upload is deferred, and a redraw is requested again
-		x.SetMaxLightmapUpdates(1);
-		x.SetLightPosition(1, 350, 200); x.LumenHandle(); x.LumenDisplay();
-		const long up3 = x.lx->uploads, def0 = x.lx->uploadsDeferred;
-		x.SetLightPosition(1, 352, 200); x.LumenHandle(); x.LumenDisplay();
-		CHECK(x.lx->uploads == up3 && x.lx->uploadsDeferred == def0 + 1 && x.lx->maskDirty);
-		CHECK(x.LumenHandle() == REFLAG::DISPLAY);                    // asks to be drawn again so the update happens later
-		r.winX = 300; x.LumenHandle(); x.LumenDisplay();              // the window moved: never deferred
-		CHECK(x.lx->uploads > up3 && !x.lx->maskDirty);
-		x.SetMaxLightmapUpdates(0);
+		CHECK(G.mw * d < 1500 && G.mh * d < 1500);
+		const long passes = x.lx->gpuPasses;
+		x.LumenHandle(); g_stretches.clear(); x.LumenDisplay();
+		CHECK(x.lx->gpuPasses == passes && g_stretches.size() == 1);   // the same picture shown again, no new pass
 		// light calculation frame skipping: after an expensive update (here: as if 2 frames were earned) the next frames
 		// neither recalculate nor upload while the last upload still covers the window; a camera move past it never skips
 		x.SetFrameSkipping(3); r.winX = 0; x.LumenHandle(); x.LumenDisplay();
 		{
-			x.lx->measureCosts = false;
-			const long up = x.lx->uploads, sk = x.lx->framesSkipped;
+			const long up = x.lx->gpuPasses, sk = x.lx->framesSkipped;
 			x.lx->skipLeft = 2;
 			x.SetLightPosition(1, 360, 200);
 			const int comp0 = x.lx->engine.stats().composes;
 			x.LumenHandle(); x.LumenDisplay();
-			CHECK(x.lx->uploads == up && x.lx->framesSkipped == sk + 1 && x.lx->engine.stats().composes == comp0);   // nothing recalculated
+			CHECK(x.lx->gpuPasses == up && x.lx->framesSkipped == sk + 1 && x.lx->engine.stats().composes == comp0);   // nothing recalculated
 			x.LumenHandle(); x.LumenDisplay();
-			CHECK(x.lx->uploads == up && x.lx->framesSkipped == sk + 2);
+			CHECK(x.lx->gpuPasses == up && x.lx->framesSkipped == sk + 2);
 			CHECK(x.LumenHandle() == REFLAG::DISPLAY); x.LumenDisplay();              // the kept change shows at the next frame
-			CHECK(x.lx->uploads == up + 1 && x.lx->engine.stats().composes > comp0);
+			CHECK(x.lx->gpuPasses == up + 1 && x.lx->engine.stats().composes > comp0);
 			x.lx->skipLeft = 0;
 			x.lx->skipLeft = 2; x.SetLightPosition(1, 362, 200);
 			r.winX = 900; x.LumenHandle(); x.LumenDisplay();                           // the window moved past the texture: no skip
-			CHECK(x.lx->uploads == up + 2);
+			CHECK(x.lx->gpuPasses == up + 2);
 			r.winX = 0; x.LumenHandle(); x.LumenDisplay();
 			x.lx->skipLeft = 2; x.SetFrameSkipping(0);                                 // 0 = never skip
 			CHECK(x.lx->skipLeft == 0);
 			x.SetLightPosition(1, 364, 200); x.LumenHandle(); x.LumenDisplay();
-			CHECK(x.lx->uploads == up + 4 && std::wcsstr(x.DebugInformation(), L"frame skipping up to 0") != nullptr);
+			CHECK(x.lx->gpuPasses == up + 4 && std::wcsstr(x.DebugInformation(), L"frame skipping up to 0") != nullptr);
 			x.SetFrameSkipping(25); CHECK(x.lx->frameSkipMax == 10);                   // clamped to 0..10
 			x.SetFrameSkipping(3); CHECK(std::wcsstr(x.DebugInformation(), L"frame skipping up to 3") != nullptr);
 			// an object that moves after Handle (the events, its movement) on a skipped frame: its shadow moves with it
@@ -725,30 +573,27 @@ int main() {
 			x.Runtime.objects[crate.fixed] = &crate;
 			x.AddShadowAtObject(&crate); x.LumenHandle(); x.LumenDisplay();
 			CHECK(x.lx->engine.grid().solid(0, 330 / x.lx->engine.grid().cell(), 200 / x.lx->engine.grid().cell()));
-			const long up5 = x.lx->uploads, sk5 = x.lx->framesSkipped;
+			const long up5 = x.lx->gpuPasses, sk5 = x.lx->framesSkipped;
 			x.lx->skipLeft = 2;
 			CHECK(x.LumenHandle() == REFLAG::DISPLAY);                                 // skipped, still drawn (objects may move)
 			crate.ho.y = 230;                                                          // the events move it
 			x.LumenDisplay();
 			const int gc = x.lx->engine.grid().cell();
-			CHECK(x.lx->framesSkipped == sk5 + 1 && x.lx->uploads == up5 + 1);
+			CHECK(x.lx->framesSkipped == sk5 + 1 && x.lx->gpuPasses == up5 + 1);
 			CHECK(!x.lx->engine.grid().solid(0, 330 / gc, 200 / gc) && x.lx->engine.grid().solid(0, 330 / gc, 230 / gc));
 			x.lx->skipLeft = 1; x.LumenHandle(); x.LumenDisplay();                     // skipped, nothing moved: nothing done
-			CHECK(x.lx->framesSkipped == sk5 + 2 && x.lx->uploads == up5 + 1);
+			CHECK(x.lx->framesSkipped == sk5 + 2 && x.lx->gpuPasses == up5 + 1);
 			// moved before Handle (Fusion moves objects there too): not skipped, its shadow moves at once
 			x.lx->skipLeft = 2; crate.ho.y = 260;
 			x.LumenHandle(); x.LumenDisplay();
-			CHECK(x.lx->framesSkipped == sk5 + 2 && x.lx->uploads == up5 + 2);
+			CHECK(x.lx->framesSkipped == sk5 + 2 && x.lx->gpuPasses == up5 + 2);
 			CHECK(!x.lx->engine.grid().solid(0, 330 / gc, 230 / gc) && x.lx->engine.grid().solid(0, 330 / gc, 260 / gc));
 			x.RemoveShadowAtObject(&crate); x.Runtime.objects.erase(crate.fixed); x.lx->skipLeft = 0; x.LumenHandle(); x.LumenDisplay();
 		}
 		CHECK(std::wcsstr(x.DebugInformation(), L"frame surface changes 0") != nullptr);
-		g_mockDirect = false;
-		setenv("TMPDIR", dir1.c_str(), 1);
 	}
 	// ---- global illumination: backdrops are read out to the light's radius plus the bounced light's reach
 	{
-		const std::string dirG2 = makeDir("lumen_gi"); setenv("TMPDIR", dirG2.c_str(), 1);
 		Frame fr; fr.hdr.Flags = LEF_TOTALCOLMASK; RunHeader r; r.rhFrame = &fr; r.rh4.rh4ColMaskTestRect = &mockColMask; EDITDATA e; RunObject so;
 		const auto savedBd = g_backdrops; const int sl = g_maskL, st = g_maskT, sr = g_maskR, sb = g_maskB; const bool sf = g_colMaskFree;
 		g_backdrops = { { 700, 200, 740, 240, 0, 0 } }; g_maskL = 0; g_maskT = 0; g_maskR = 2000; g_maskB = 1500; g_colMaskFree = false;
@@ -761,11 +606,9 @@ int main() {
 		for (int i = 0; i < 400 && !x.lx->engine.grid().solid(Bd, 710 / CELL, 220 / CELL); ++i) x.LumenHandle();
 		CHECK(x.lx->engine.grid().solid(Bd, 710 / CELL, 220 / CELL));      // within radius + reach: read
 		g_backdrops = savedBd; g_maskL = sl; g_maskT = st; g_maskR = sr; g_maskB = sb; g_colMaskFree = sf;
-		setenv("TMPDIR", dir1.c_str(), 1);
 	}
 	// ---- area light: backdrops are read over the whole fill area (window and margin), not only within the light's radius
 	{
-		const std::string dirA = makeDir("lumen_area"); setenv("TMPDIR", dirA.c_str(), 1);
 		Frame fr; fr.hdr.Flags = LEF_TOTALCOLMASK; RunHeader r; r.rhFrame = &fr; r.rh4.rh4ColMaskTestRect = &mockColMask; EDITDATA e; RunObject so;
 		const auto savedBd = g_backdrops; const int sl = g_maskL, st = g_maskT, sr = g_maskR, sb = g_maskB; const bool sf = g_colMaskFree;
 		g_backdrops = { { 800, 300, 840, 340, 0, 0 } }; g_maskL = 0; g_maskT = 0; g_maskR = 2000; g_maskB = 1500; g_colMaskFree = false;
@@ -778,17 +621,15 @@ int main() {
 		for (int i = 0; i < 400 && !x.lx->engine.grid().solid(Bd, 810 / CELL, 320 / CELL); ++i) x.LumenHandle();
 		CHECK(x.lx->engine.grid().solid(Bd, 810 / CELL, 320 / CELL));      // within the window + 256: read
 		g_backdrops = savedBd; g_maskL = sl; g_maskT = st; g_maskR = sr; g_maskB = sb; g_colMaskFree = sf;
-		setenv("TMPDIR", dir1.c_str(), 1);
 	}
-	// ---- files: by default Lumen writes nothing; the hidden debug actions still turn the old files on
+	// ---- files: Lumen writes nothing unless asked (Create log file, Create crash report)
 	{
-		lumenTestFiles(false);
 		const std::string dirN = makeDir("lumen_nofiles"); setenv("TMPDIR", dirN.c_str(), 1);
 		{
 			Frame fr; RunHeader r; r.rhFrame = &fr; EDITDATA edn; RunObject so;
 			Extension x(&r, &so, &edn);
-			x.CreateLightAtPosition(1, 200, 150, 100, 100); x.LumenHandle(); g_blits.clear(); x.LumenDisplay();
-			CHECK(!g_blits.empty() && std::wcsstr(x.DebugInformation(), L"files: crash report not set up, log files written 0, crash fallback off, always-on log off") != nullptr);
+			x.CreateLightAtPosition(1, 200, 150, 100, 100); x.LumenHandle(); g_stretches.clear(); x.LumenDisplay();
+			CHECK(!g_stretches.empty() && std::wcsstr(x.DebugInformation(), L"files: crash report not set up, log files written 0") != nullptr);
 		}
 		CHECK(std::filesystem::is_empty(dirN));                         // nothing at all
 		{
@@ -814,9 +655,7 @@ int main() {
 			x.SetLightPosition(1, 210, 150); x.LumenHandle(); x.LumenDisplay();
 			CHECK(!std::filesystem::exists(good));                       // still nothing written
 		}
-		lumenTestFiles(true);
 		g_props = kDefaultProps;
-		setenv("TMPDIR", dir1.c_str(), 1);
 	}
 	// ---- light counts: no practical limit on lights created; NumberOfLightsOnScreen counts those reaching the window
 	{
@@ -1034,26 +873,6 @@ int main() {
 		CHECK(x.lx->engine.grid().solid(0, 0, 4) && x.lx->engine.grid().solid(0, 1, 4) && !x.lx->engine.grid().solid(0, 3, 4));   // pixels 0..3 = cells 0, 1
 		g_maskLayout = savedLayout;
 	}
-	{   // crash guard: a run that stopped while reading an extension mask -> the next one uses the rectangle and says why
-		const std::string dirG = makeDir("lumen_extguard"); setenv("TMPDIR", dirG.c_str(), 1);
-		Frame fr; RunHeader r; r.rhFrame = &fr; EDITDATA edg; RunObject so;
-		RunObject map = makeObj(0x30003, 100, 100, 8, 8, 0, 0); map.ho.hoType = 40; map.extMask.assign(64, 0);
-		{ sMask* m = reinterpret_cast<sMask*>(map.extMask.data()); m->mkWidth = 8; m->mkHeight = 8; m->mkWidthBytes = 1; }
-		{
-			Extension a(&r, &so, &edg); a.Runtime.objects[map.fixed] = &map;
-			a.AddShadowAtObject(&map); a.LumenHandle();
-			const std::string st = slurp(dirG + "/Lumen-method.txt");
-			CHECK(st.find("ext tried\n") != std::string::npos && st.find("ext ok\n") != std::string::npos);
-		}
-		{ std::ofstream f(dirG + "/Lumen-method.txt", std::ios::app); f << "ext tried\n"; }   // as if the next run died in there
-		std::string st = slurp(dirG + "/Lumen-method.txt");
-		const std::string hdr = st.substr(0, st.find('\n') + 1);
-		{ std::ofstream f(dirG + "/Lumen-method.txt", std::ios::trunc); f << hdr << "ext tried\n"; }
-		Extension b(&r, &so, &edg); b.Runtime.objects[map.fixed] = &map;
-		b.AddShadowAtObject(&map);
-		CHECK(std::wcsstr(b.LastErrorMessage(), L"an earlier run stopped while reading an extension mask") != nullptr && b.lx->extCasters.empty());
-		setenv("TMPDIR", dir1.c_str(), 1);
-	}
 	// ---- hardware report and warnings
 	{
 		Frame fr; RunHeader r; r.rhFrame = &fr; EDITDATA edh; RunObject so;
@@ -1062,17 +881,16 @@ int main() {
 		CHECK(std::wcsstr(x.DebugInformation(), L"hardware: processor") != nullptr && std::wcsstr(x.DebugInformation(), L"WARNING") == nullptr);
 		auto& H = x.lx->hw;
 		H.windows = 5; H.windowStart = std::chrono::steady_clock::now() - std::chrono::seconds(2);
-		x.lx->lastRenderMs = 9.0; x.lx->drawMs = 1.0;             // as if the last frame cost 10 ms
+		x.lx->handleMs = 9.0; x.lx->drawMs = 1.0;             // as if the last frame cost 10 ms
 		x.LumenHandle();
 		{ const std::wstring info = x.DebugInformation(); CHECK(H.cpuAvg >= 9.9 && info.rfind(L"WARNING processor", 0) == 0); }   // first in the text
 		CHECK(std::wcsstr(x.LastErrorMessage(), L"WARNING processor") != nullptr);
 		H.windowStart = std::chrono::steady_clock::now() - std::chrono::seconds(2);
-		x.lx->lastRenderMs = 0.1; x.lx->drawMs = 0.0; x.LumenHandle();
+		x.lx->handleMs = 0.1; x.lx->drawMs = 0.0; x.LumenHandle();
 		CHECK(std::wcsstr(x.DebugInformation(), L"WARNING") == nullptr);   // gone when it is fine again
 	}
 	// ---- editor properties, colour and the new shadow actions
 	{
-		const std::string dirQ = makeDir("lumen_props"); setenv("TMPDIR", dirQ.c_str(), 1);
 		g_props = kDefaultProps;
 		g_props["Ambient brightness (%)"] = L"25"; g_props["Ambient color"] = std::to_wstring(0x804020);   // COLORREF: B=0x80 G=0x40 R=0x20
 		g_props["Use exact object shapes for shadows"] = L"0"; g_props["Lightmap pixel size"] = L"4";
@@ -1082,7 +900,7 @@ int main() {
 		Extension x(&r, &so, &edq);
 		CHECK(g_unknownProps == unknown0);                                // every name read exists
 		CHECK(std::fabs(x.AmbientBrightness() - 25.0f) < 1e-4f && x.lx->engine.ambientColor() == 0x204080 && x.AmbientColor() == 0x804020);
-		CHECK(x.lx->shapeMode == 0 && x.lx->engine.settings().divisor == 4 && x.lx->engine.settings().align == 1);
+		CHECK(x.lx->shapeMode == 0 && x.lx->engine.settings().divisor == 4);
 		CHECK(!x.lx->backdropObstacles && x.lx->engine.tintEnabled());
 		g_props["Colored lights"] = L"0"; g_props["Light calculation frame skipping"] = L"7";
 		{ Extension x3(&r, &so, &edq); CHECK(!x3.lx->engine.tintEnabled() && x3.lx->frameSkipMax == 7); }
@@ -1106,25 +924,22 @@ int main() {
 		{ Extension x6(&r, &so, &edq); CHECK(x6.lx->engine.settings().divisor == 2); }   // out of range: the default
 		g_props = kDefaultProps;
 
-		// colour: the texture carries the darkness colour and the light's tint
-		g_mockDirect = true; x.SetRenderOptions(4, 16, 0, -1, -1, -1);   // the direct method's texture carries the colour
+		// colour: the lightmap carries the darkness colour and the light's tint
 		x.SetAmbientBrightness(0); x.SetAmbientColor(0, 0, 80);
 		x.CreateLightAtPosition(1, 300, 200, 120, 100);
 		x.SetLightColor(1, 255, 0, 0);
 		CHECK(x.LightColor(1) == 0x0000FF);                              // Fusion colour value of red
 		x.SetLightColor(77, 1, 2, 3); CHECK(std::wcsstr(x.LastErrorMessage(), L"no such light") != nullptr);
-		x.LumenHandle(); g_blits.clear(); x.LumenDisplay();
+		x.LumenHandle(); x.LumenDisplay();
 		CHECK(x.lx->engine.colorInUse() && std::wcsstr(x.DebugInformation(), L"color on") != nullptr);
 		{
-			CHECK(texMatchesLightmap(x, DarkEdif::g_lastBlitSource, true));   // colour and coverage survive encode + decode
-			const auto& px = x.lx->engine.pixels(); const int mw = x.lx->engine.mapWidth();
-			const int d = x.lx->engine.settings().divisor;
-			const std::uint32_t far = px[0], mid = px[(size_t)(200 / d - x.lx->engine.originPxY() / d) * mw + (301 / d - x.lx->engine.originPxX() / d)];
+			const std::uint32_t far = g_gpu->at(5, 5), mid = g_gpu->at(301, 200);
 			CHECK((far & 0xFFFFFF) == 0x000050 && (far >> 24) == 255);       // darkness in the ambient colour
 			CHECK(((mid >> 16) & 0xFF) > 200 && (mid >> 24) > 60);           // red tint at the light
 		}
 		x.SetColoredLights(0); x.LumenHandle(); x.LumenDisplay();
-		CHECK(std::wcsstr(x.DebugInformation(), L"color on (ambient only, colored lights off)") != nullptr && (x.lx->engine.pixels()[0] & 0xFFFFFF) == 0x000050);
+		CHECK(std::wcsstr(x.DebugInformation(), L"color on (ambient only, colored lights off)") != nullptr && (g_gpu->at(5, 5) & 0xFFFFFF) == 0x000050);
+		CHECK((g_gpu->at(301, 200) & 0xFFFFFF) == 0x000050);               // the light is white now: only the ambient colour
 		x.SetColoredLights(1);
 		x.SetLightColor(1, 255, 255, 255); x.SetAmbientColor(0, 0, 0); x.LumenHandle(); x.LumenDisplay();
 		CHECK(!x.lx->engine.colorInUse() && std::wcsstr(x.DebugInformation(), L"color off") != nullptr);
@@ -1220,12 +1035,11 @@ int main() {
 		// global illumination: 0 to 100 and a reach, read back by the expressions
 		CHECK(x.GlobalIllumination() == 0 && std::wcsstr(x.DebugInformation(), L"global illumination off") != nullptr);
 		x.SetGlobalIllumination(40, 240, -1);
-		CHECK(std::fabs(x.GlobalIllumination() - 40) < 1e-3f && x.GlobalIlluminationReach() == 240 && x.GlobalIlluminationDepth() == -1 && std::wcsstr(x.DebugInformation(), L"global illumination 40%, reach 240 px, depth -1") != nullptr);
+		CHECK(std::fabs(x.GlobalIllumination() - 40) < 1e-3f && x.GlobalIlluminationReach() == 240 && x.GlobalIlluminationDepth() == -1 && std::wcsstr(x.DebugInformation(), L"global illumination 40 percent, reach 240 px, depth -1") != nullptr);
 		x.SetGlobalIllumination(40, 240, 6); CHECK(x.GlobalIlluminationDepth() == 6);
 		x.SetGlobalIllumination(40, 240, -7); CHECK(x.GlobalIlluminationDepth() == -1);
 		x.SetGlobalIllumination(0, 240, -1);
 		x.RemoveLight(77);
-		setenv("TMPDIR", dir1.c_str(), 1);
 	}
 	// ---- review fixes
 	{
@@ -1259,7 +1073,6 @@ int main() {
 		  CHECK(std::wcsstr(x1.MemoryReport(), L"4 px cells") != nullptr); }
 		g_props = kDefaultProps;
 
-		setenv("TMPDIR", dir1.c_str(), 1);
 	}
 	{   // light amounts: conditions and expressions; the object's own shadow; the global illumination property
 		Frame fl; RunHeader rl; rl.rhFrame = &fl; fl.hdr.Width = 800; fl.hdr.Height = 600; EDITDATA el; RunObject ol;
@@ -1291,14 +1104,13 @@ int main() {
 		{
 			if (!x.lx->gfx) x.lx->gfx = new LumenGfx();
 			auto fake = std::make_unique<FakeGpu>(); FakeGpu* fg = fake.get(); x.lx->gfx->gpu = std::move(fake);
-			x.lx->engine.setGpuMode(true);
 			const float before = x.LightAmountAtPosition(300, 200);              // (asks: the next Display gets the grids)
 			lumenSyncGpuGrids(*x.lx);                                   // (what LumenDisplay does each frame)
 			CHECK(fg->refreshes == 1);
 			CHECK(x.LightAmountAtPosition(300, 200) > before + 30);             // the bounced light counts now
 			lumenSyncGpuGrids(*x.lx); lumenSyncGpuGrids(*x.lx);         // (asked once more above: one more copy, then none)
 			CHECK(fg->refreshes == 2);
-			x.lx->gfx->gpu.reset(); x.lx->engine.setGpuMode(false);
+			x.lx->gfx->gpu.reset();
 		}
 		// the property: global illumination on at strength 80, reach 512, depth 0 (the action changes them later)
 		g_props["Global illumination (DX11)"] = L"1";
@@ -1313,12 +1125,6 @@ int main() {
 		g_props = kDefaultProps;
 		CHECK(g_unknownProps == 0);
 	}
-	{   // breadcrumb log written for diagnosing hard crashes
-		std::string all = slurp(dir1 + "/Lumen-debug.log");
-		CHECK(all.find("init: begin") != std::string::npos && all.find("alpha lock: written") != std::string::npos && all.find("display: draw done") != std::string::npos);
-		CHECK(std::count(all.begin(), all.end(), '\n') <= 80);
-	}
-	CHECK(DarkEdif::g_negViolations == 0);                     // negative rect origins are always passed with allowNeg
 	std::printf("%d checks, %d failed\n", g_checks, g_fail);
 	return g_fail ? 1 : 0;
 }

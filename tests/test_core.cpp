@@ -1,7 +1,5 @@
 #include "../core/lumen.hpp"
 #include "../core/lumen_mask.hpp"
-#include "../core/lumen_direct.hpp"
-#include "../core/lumen_soft.hpp"
 #include <array>
 #include <cstring>
 #include <functional>
@@ -22,6 +20,12 @@ static Light mk(int id, float x, float y, float r, int layer = 0, float b = 1) {
 static const View V{ 0, 0, 400, 400 };
 
 static Engine::Settings S(int div = 2) { Engine::Settings s; s.divisor = div; s.cell = 8; return s; }
+// The lightmap pixel at frame point (x, y) as the graphics card shades it (gpuReferencePixel: the shader's maths): ARGB,
+// alpha = how much the overlay covers, rgb = its colour.
+static std::uint32_t pixelAt(Engine& e, float x, float y) {
+	GpuFrame f; e.gpuFrame(f);
+	return gpuReferencePixel(f, (int)std::floor((x - f.originX) / f.pixel), (int)std::floor((y - f.originY) / f.pixel));
+}
 
 static void test_grid_counting() {
 	ObstacleGrid g(100, 100, 8);
@@ -167,7 +171,7 @@ static void test_two_short_shadows() {
 		e.updateCasters([&](long o, CasterInfo& ci) {
 			ci.rect = o == 5 ? IRect{ 150, 180, 160, 220 } : IRect{ 250, 180, 260, 220 }; ci.mask = m; ci.shapeKey = 1; return true; });
 		Light l = mk(1, 100, 200, 600); l.height = 50; l.edge = 0; l.falloff = 0.1f; e.setLight(l);
-		e.setGpuMode(true); e.setGpuRays(gpu != 0); e.render(View{ 0, 0, 800, 400 });
+ e.setGpuRays(gpu != 0); e.render(View{ 0, 0, 800, 400 });
 		GpuFrame f; e.gpuFrame(f);
 		std::vector<float> hits, sh;
 		if (gpu) {   // the card's rays: the reference ray pass
@@ -197,7 +201,7 @@ static void test_short_shadow_gaps() {
 		e.addCaster(5, 0); e.setObjectHeight(5, 1);
 		e.updateCasters([&](long, CasterInfo& ci) { ci.rect = IRect{ 104, 190, 140, 210 }; ci.mask = m; ci.shapeKey = 1; return true; });
 		Light l = mk(1, 100, 200, 300); l.height = 5; l.edge = 0; l.falloff = 0.1f; e.setLight(l);
-		e.setGpuMode(true); e.setGpuRays(gpu != 0); e.render(View{ 0, 0, 400, 400 });
+ e.setGpuRays(gpu != 0); e.render(View{ 0, 0, 400, 400 });
 		GpuFrame f; e.gpuFrame(f);
 		std::vector<float> hits, sh;
 		if (gpu) {
@@ -230,7 +234,7 @@ static void test_short_shadow_on_top() {
 				else { ci.rect = IRect{ 210, 190, 236, 210 }; ci.mask = nullptr; }            // a box 1 high beyond it
 				ci.shapeKey = (std::uint64_t)o; return true; });
 			Light l = mk(1, 100, 200, 300); l.height = scene == 0 ? 5.0f : 10.0f; l.edge = 0; l.falloff = 0.1f; e.setLight(l);
-			e.setGpuMode(true); e.setGpuRays(gpu != 0); e.render(View{ 0, 0, 400, 400 });
+ e.setGpuRays(gpu != 0); e.render(View{ 0, 0, 400, 400 });
 			GpuFrame f; e.gpuFrame(f);
 			std::vector<float> hits, sh;
 			if (gpu) {
@@ -303,7 +307,7 @@ static void test_heights() {
 	}
 	{   // the graphics card's rays (gpuReferenceRay over the short map) match the processor's, short shadows too
 		Engine cpu(1200, 600, S(2)), gpu(1200, 600, S(2));
-		cpu.setGpuMode(true); gpu.setGpuMode(true); gpu.setGpuRays(true);
+ gpu.setGpuRays(true);
 		build(cpu, 100, 50); build(gpu, 100, 50);
 		GpuFrame fc, fg; cpu.gpuFrame(fc); gpu.gpuFrame(fg);
 		CHECK(fc.heights && fg.heights && fg.fillShort && fc.lights.size() == 1 && fg.lights.size() == 1);
@@ -343,7 +347,7 @@ static void test_heights() {
 		e.addCaster(5, 0); e.setObjectHeight(5, 32);
 		e.updateCasters([&](long, CasterInfo& ci) { ci.rect = { 460, 380, 492, 412 }; ci.mask = m; ci.shapeKey = 1; return true; });
 		Light l = mk(1, 540, 400, 500); l.height = 60; e.setLight(l);
-		e.setGpuMode(true); e.render(View{ 0, 0, 1200, 800 });
+ e.render(View{ 0, 0, 1200, 800 });
 		GpuFrame f; e.gpuFrame(f);
 		CHECK(f.lights.size() == 1 && f.lights[0].shortHits);
 		if (f.lights.size() == 1 && f.lights[0].shortHits) {
@@ -372,7 +376,7 @@ static void test_heights() {
 				Engine e(800, 600, s1); e.addCaster(5, 0); e.setObjectHeight(5, 32);
 				e.updateCasters([&](long, CasterInfo& ci) { ci.rect = { 460, 380, 492, 412 }; ci.mask = m; ci.shapeKey = 1; return true; });
 				Light l = mk(1, (float)lx, (float)ly, 160); l.height = H; e.setLight(l);
-				e.setGpuMode(true); e.setGpuRays(true); e.render(View{ 0, 0, 800, 600 });
+ e.setGpuRays(true); e.render(View{ 0, 0, 800, 600 });
 				GpuFrame f; e.gpuFrame(f);
 				const GpuLight& L = f.lights[0];
 				for (int k = 0; k < L.rays; ++k) { float sh[2] = { kGpuNoHit, kGpuNoHit }; gpuReferenceRay(f, L, k, sh); if (sh[0] < 1e29f && !(sh[1] > sh[0])) ++bad; }
@@ -399,7 +403,7 @@ static void test_heights() {
 		CHECK(shortShadowVis(-0.0f, -0.0f, 50, 2) == 1 && shortShadowVis(0, 0, 50, 2) == 1);
 	}
 	{   // nothing about heights reaches the graphics card when none are used
-		Engine e(1200, 600, S(2)); e.setGpuMode(true); build(e, 100, 0);
+		Engine e(1200, 600, S(2)); build(e, 100, 0);
 		GpuFrame f; e.gpuFrame(f);
 		CHECK(!f.heights && !f.fillShort && f.lights.size() == 1 && f.lights[0].shortHits == nullptr);
 	}
@@ -413,11 +417,11 @@ static void test_culling_and_cache() {
 	CHECK(e.stats().lightsTotal == 2 && e.stats().lightsVisible == 1 && e.stats().lightsRecomputed == 1);
 	CHECK(!e.render(V));                                     // nothing changed
 	CHECK(e.stats().lightsRecomputed == 0);
-	// sub-cell camera move: same pixels, new blit offset, no work
+	// sub-cell camera move: same lightmap window, no work
 	View v1 = V; v1.camX = 1;
 	CHECK(!e.render(v1));
-	CHECK(e.stats().lightsRecomputed == 0 && e.blitX() == e.originPxX() - 1 && e.originPxX() <= -32);   // margin on the left too
-	// whole-cell scroll: pixel buffer shifts but the light is NOT recomputed
+	CHECK(e.stats().lightsRecomputed == 0 && e.originPxX() <= -32);   // margin on the left too
+	// whole-cell scroll: the lightmap window moves but the light's rays are NOT recast
 	View v2 = V; v2.camX = 20;
 	CHECK(e.render(v2));
 	CHECK(e.stats().lightsRecomputed == 0);
@@ -472,7 +476,7 @@ static void test_upsert_and_limits() {
 	e.clearLights();
 	CHECK(e.lightCount() == 0);
 	{   // graphics card: lights on screen past the ones it draws are not prepared either
-		Engine g(400, 400, S()); g.setGpuMode(true);
+		Engine g(400, 400, S());
 		for (int k = 0; k < kGpuMaxLights + 50; ++k) g.setLight(mk(k, 50.0f + k % 300, 50.0f + k / 300 * 20, 20));
 		g.render(V);
 		GpuFrame f; g.gpuFrame(f);
@@ -557,7 +561,7 @@ static void test_covered_light() {
 			e.updateCasters([&](long, CasterInfo& ci) { ci.rect = { l, t, l + 32, t + 32 }; ci.mask = m5; ci.shapeKey = 1; return true; });
 			Light L = mk(1, 500, 300, 700); if (mode == 1) L.height = 32; e.setLight(L);
 			if (mode > 0) { e.attach(1, 5, mx - 16.0f, my - 16.0f, false); e.updateAttachments([&](long, float& x, float& y) { x = l + 16.0f; y = t + 16.0f; return true; }); }
-			e.setGpuMode(true); e.setGpuRays(true); e.render(View{ 0, 0, 1000, 600 });
+ e.setGpuRays(true); e.render(View{ 0, 0, 1000, 600 });
 			GpuFrame f; e.gpuFrame(f);
 			if (f.lights.size() != 1) { ++blocked; continue; }
 			++tried;
@@ -677,8 +681,8 @@ static void test_colour() {
 	Engine e(400, 400, S());
 	e.setLight(mk(1, 200, 200, 150));
 	e.render(V);
-	CHECK(!e.colorInUse() && (e.pixels()[0] & 0xFFFFFF) == 0);   // white light, black darkness: alpha only
-	auto at = [&](float x, float y) { const int gx = (int)x / 2 - e.originPxX() / 2, gy = (int)y / 2 - e.originPxY() / 2; return e.pixels()[(size_t)gy * e.mapWidth() + gx]; };
+	auto at = [&](float x, float y) { return pixelAt(e, x, y); };
+	CHECK(!e.colorInUse() && (at(10, 10) & 0xFFFFFF) == 0);   // white light, black darkness: alpha only
 	e.setAmbientColor(0x102040);                            // dark blue night
 	CHECK(e.render(V) && e.colorInUse());
 	CHECK((at(10, 10) & 0xFFFFFF) == 0x102040 && (at(10, 10) >> 24) == 255);
@@ -711,7 +715,6 @@ static void test_divisors() {
 		CHECK(e.darknessAtWorld(300, 200) == 255);
 		const int m = std::max(1, (32 + d - 1) / d);                 // at least 32 px of margin on every side
 		CHECK(e.mapWidth() == (400 + d - 1) / d + 2 * m + 2 && e.originPxX() == -m * d);
-		CHECK(e.blitWidth() == e.mapWidth() * d);
 	}
 }
 
@@ -743,10 +746,10 @@ static void test_huge_radius() {
 	CHECK(e.darknessAtWorld(200, 200) <= 4);
 	const float lit = 0.5f + 0.5f * (1 - 150.0f / 4000) * (1 - 150.0f / 4000);
 	CHECK(std::abs(e.darknessAtWorld(350, 200) - (255 - (int)(lit * 255))) <= 3);
-	// scrolling far beyond the cached margin recomputes once and stays correct
+	// scrolling far away keeps the rays (they do not depend on the view) and stays correct
 	View far{ 1500, 1000, 400, 400 };
 	e.render(far);
-	CHECK(e.stats().lightsRecomputed == 1);
+	CHECK(e.stats().lightsRecomputed == 0);
 	const float lit2 = 0.5f + 0.5f * std::pow(1 - std::sqrt(1600.0f * 1600 + 1000.0f * 1000) / 4000, 2.0f);
 	CHECK(std::abs(e.darknessAtWorld(1800, 1200) - (255 - (int)(lit2 * 255))) <= 3);
 	// a small scroll inside the margin does not recompute
@@ -999,46 +1002,6 @@ static void test_backdrop_layer_blocks_lights() {
 	CHECK(e.darknessAtWorld(300, 200) == 255);
 }
 
-static void test_align() {
-	Engine::Settings st = S(2); st.align = 64;
-	Engine e(5000, 5000, st);
-	for (int camX : { 0, 1, 127, 128, 129, 1000 }) {
-		View v{ camX, 37, 640, 480 };
-		e.render(v);
-		CHECK(e.mapWidth() % 64 == 0 && e.mapHeight() % 64 == 0);
-		CHECK((e.originPxX() / 2) % 64 == 0 && (e.originPxY() / 2) % 64 == 0);
-		CHECK(e.originPxX() <= camX && e.originPxX() + e.blitWidth() >= camX + 640 + 2);   // the view is covered
-		CHECK(e.originPxY() <= 37 && e.originPxY() + e.blitHeight() >= 37 + 480 + 2);
-	}
-	View a{ 0, 0, 640, 480 }, b{ 10, 0, 640, 480 };
-	e.render(a); const int ox = e.originPxX(), w = e.mapWidth();
-	e.render(b); CHECK(e.originPxX() == ox && e.mapWidth() == w);   // a small scroll keeps the same tile-aligned window
-}
-
-static void test_direct_writers() {
-	// a 3 x 2 block written at (1, 1) into a 5 x 4 surface, in both row orders
-	const uint32_t src[6] = { 0x11A0B0C0, 0x22A1B1C1, 0x33A2B2C2, 0x44A3B3C3, 0x55A4B4C4, 0x66A5B5C5 };
-	for (int td = 0; td < 2; ++td) {
-		RowLayout a; a.topDown = td != 0; a.pitch = 8; a.bytesPerPixel = 1;
-		std::vector<uint8_t> plane(8 * 4, 0xEE);
-		writeAlphaBlock(plane.data(), a, 4, 1, 1, src, 3, 3, 2);
-		const int r1 = td ? 1 : 2, r2 = td ? 2 : 1;            // picture rows 1 and 2 in buffer rows
-		CHECK(plane[r1 * 8 + 1] == 0x11 && plane[r1 * 8 + 3] == 0x33 && plane[r2 * 8 + 2] == 0x55);
-		CHECK(plane[r1 * 8 + 0] == 0xEE && plane[r1 * 8 + 4] == 0xEE && plane[0] == 0xEE);   // nothing outside the block
-		RowLayout c; c.topDown = td != 0; c.pitch = 16; c.bytesPerPixel = 3;        // 24-bit BGR
-		std::vector<uint8_t> buf(16 * 4, 0);
-		writeColourBlock(buf.data(), c, 4, 1, 1, src, 3, 3, 2);
-		const uint8_t* p = &buf[r1 * 16 + 1 * 3];               // picture (1, 1) = src[0] = A0 B0 C0
-		CHECK(p[0] == 0xC0 && p[1] == 0xB0 && p[2] == 0xA0);
-		const uint8_t* q = &buf[r2 * 16 + 3 * 3];               // picture (3, 2) = src[5]
-		CHECK(q[0] == 0xC5 && q[1] == 0xB5 && q[2] == 0xA5);
-		RowLayout c4 = c; c4.bytesPerPixel = 4; c4.pitch = 20; c4.r = 0; c4.g = 1; c4.b = 2;   // 32-bit RGB
-		std::vector<uint8_t> b4(20 * 4, 0);
-		writeColourBlock(b4.data(), c4, 4, 1, 1, src, 3, 3, 2);
-		CHECK(b4[r1 * 20 + 4] == 0xA0 && b4[r1 * 20 + 6] == 0xC0 && b4[r1 * 20 + 7] == 0);   // alpha byte of 32-bit left alone
-	}
-}
-
 // The GPU path (rays from the engine in GPU mode + the shader's maths in gpuReferencePixel) must match the CPU picture.
 // Tiles at the edges of the output (partial tiles) and lights far outside it, with many lights.
 static void test_gpu_tiles_edges() {
@@ -1070,8 +1033,8 @@ static void test_gpu_rays() {
 	};
 	Engine cpu(1000, 1000, S(2)), gpu(1000, 1000, S(2));
 	build(cpu); build(gpu);
-	cpu.setGpuMode(true);                                          // processor rays, GPU shading: the reference rays
-	gpu.setGpuMode(true); gpu.setGpuRays(true);
+                                          // processor rays, GPU shading: the reference rays
+ gpu.setGpuRays(true);
 	cpu.render(V); gpu.render(V);
 	GpuFrame fc, fg; cpu.gpuFrame(fc); gpu.gpuFrame(fg);
 	CHECK(fg.raysOnGpu && !fc.raysOnGpu && gpu.stats().raysCast == 0 && gpu.stats().raysGpu > 0);
@@ -1159,28 +1122,21 @@ static void test_light_shapes() {
 		CHECK(soft.darknessAtWorld(210, 200) == hard.darknessAtWorld(210, 200));  // near the centre: the same
 		soft.setShape(1, SHAPE_CIRCLE, 150); CHECK(soft.find(1)->shape == SHAPE_CIRCLE && soft.find(1)->softness == 60);
 	}
-	{   // a cone casts only the rays inside it; the shader's C++ copy matches the processor for every shape
-		Engine cpu(400, 400, S(2)), gpu(400, 400, S(2));
+	{   // a cone casts only the rays inside it, and the graphics card's ray copy skips the same rays
+		Engine gpu(400, 400, S(2));
 		auto build = [](Engine& e) {
 			e.addObstacle(0, { 260, 150, 270, 260 });
 			e.setLight(mk(1, 200, 200, 150)); e.setShape(1, SHAPE_CONE, 150, 70); e.setRotation(1, 10); e.setSoftness(1, 12);
 			e.setLight(mk(2, 120, 120, 10)); e.setShape(2, SHAPE_ELLIPSE, 90, 40); e.setRotation(2, 30);
 			e.setLight(mk(3, 300, 320, 10)); e.setShape(3, SHAPE_RECTANGLE, 70, 30); e.setSoftness(3, 8);
 		};
-		build(cpu); build(gpu);
-		gpu.setGpuMode(true);
-		cpu.render(W); gpu.render(W);
+		build(gpu);
+		gpu.render(W);
 		GpuFrame f; gpu.gpuFrame(f);
 		int skipped = 0; for (int k = 0; k < f.lights[0].rays; ++k) if (f.lights[0].hits[k] >= 1e29f && !rayInShape(f.lights[0].sp, std::cos(-3.14159265f + 6.2831853f * k / f.lights[0].rays), std::sin(-3.14159265f + 6.2831853f * k / f.lights[0].rays), f.lights[0].rays)) ++skipped;
 		CHECK(skipped > f.lights[0].rays / 2);                   // a 70 degree cone leaves most rays out
-		int worst = 0;
-		for (int j = 0; j < f.height; ++j)
-			for (int i = 0; i < f.width; ++i)
-				worst = std::max(worst, std::abs((int)(cpu.pixels()[(size_t)j * f.width + i] >> 24) - (int)(gpuReferencePixel(f, i, j) >> 24)));
-		CHECK(worst <= 4);
-		if (worst > 4) std::printf("shapes gpu vs cpu: worst %d\n", worst);
 		// with the card casting the rays, the ray copy skips the same rays
-		Engine g2(400, 400, S(2)); build(g2); g2.setGpuMode(true); g2.setGpuRays(true); g2.render(W);
+		Engine g2(400, 400, S(2)); build(g2); g2.setGpuRays(true); g2.render(W);
 		GpuFrame fr; g2.gpuFrame(fr);
 		int differ = 0;
 		for (int k = 0; k < fr.lights[0].rays; ++k) if (std::fabs(gpuReferenceRay(fr, fr.lights[0], k) - f.lights[0].hits[k]) > 1e-3f * std::max(1.0f, f.lights[0].hits[k])) ++differ;
@@ -1197,7 +1153,7 @@ static void test_area_light() {
 		else e.addObstacle(0, { 292, 100, 300, 300 });
 		e.addObstacle(0, { 210, 190, 240, 220 });          // the pillar
 		Light L = mk(1, 150, 200, 260); L.edge = 0; L.falloff = 0.5f; e.setLight(L);
-		e.setSpill(1, area); e.setGpuMode(true); e.render(V);
+		e.setSpill(1, area); e.render(V);
 	};
 	auto cov = [](const GpuFrame& f, const std::vector<float>& ar, float wx, float wy) {
 		const int i = (int)((wx - f.originX) / f.pixel), j = (int)((wy - f.originY) / f.pixel);
@@ -1222,7 +1178,7 @@ static void test_area_light() {
 	// a wall too thick to walk round within the radius keeps it out
 	Engine far(400, 400, S(2));
 	far.addObstacle(0, { 0, 196, 400, 204 });                // a wall across the whole frame
-	{ Light L = mk(1, 200, 100, 150); L.edge = 0; far.setLight(L); far.setSpill(1, 1); far.setGpuMode(true); far.render(V); }
+	{ Light L = mk(1, 200, 100, 150); L.edge = 0; far.setLight(L); far.setSpill(1, 1); far.render(V); }
 	GpuFrame ff; far.gpuFrame(ff); std::vector<float> af; gpuReferenceArea(ff, af);
 	CHECK(cov(ff, af, 200, 230) == 255 && cov(ff, af, 200, 150) < 255);
 	CHECK(on.setSpill(1, 7) && on.find(1)->spill == 1 && !on.setSpill(99, 0.5f) && !on.setArea(99, 0.5f));
@@ -1236,7 +1192,7 @@ static void test_area_light() {
 		Engine e(400, 400, S(2));
 		rooms(e, false);
 		Light L = mk(1, 60, 60, 60); L.edge = 0; e.setLight(L);  // a small radius: mode 0 would not reach far
-		e.setArea(1, 0.5f); e.setAreaFill(1, 0.5f, false); e.setGpuMode(true); e.render(V);
+		e.setArea(1, 0.5f); e.setAreaFill(1, 0.5f, false); e.render(V);
 		{ GpuFrame f0; e.gpuFrame(f0); float c0[3]; CHECK(gpuRegionValue(f0, 180, 380, c0) < 0.05f); }   // a new fill fades in from nothing
 		e.advanceTime(1); e.render(V);
 		GpuFrame f; e.gpuFrame(f);
@@ -1273,7 +1229,7 @@ static void test_area_light() {
 			auto at = [&](long, float& x, float& y) { x = ox; y = 200; return true; };
 			p.addCaster(5, 0); p.updateCastersRects(box);
 			Light P = mk(1, 0, 0, 60); P.edge = 0; p.setLight(P); p.attach(1, 5, 0, 0, true); p.updateAttachments(at);
-			p.setArea(1, 0.5f); p.setAreaFill(1, 0.5f, false); p.setGpuMode(true);
+			p.setArea(1, 0.5f); p.setAreaFill(1, 0.5f, false);
 			p.render(V); { GpuFrame g; p.gpuFrame(g); }
 			p.advanceTime(1); p.render(V); { GpuFrame g; p.gpuFrame(g); }
 			bool bothLit = true;
@@ -1293,7 +1249,7 @@ static void test_area_light() {
 			auto at = [&](long, float& x, float& y) { x = ox; y = 200; return true; };
 			p.addCaster(5, 0); p.updateCastersRects(box);
 			Light P = mk(1, 0, 0, 400, 0, 0.2f); P.edge = 0; p.setLight(P); p.attach(1, 5, 0, 0, true); p.updateAttachments(at);
-			p.setArea(1, 1); p.setAreaFill(1, 1.0f, false, true); p.setGpuMode(true);
+			p.setArea(1, 1); p.setAreaFill(1, 1.0f, false, true);
 			p.render(V); { GpuFrame g; p.gpuFrame(g); }
 			p.advanceTime(2); p.render(V); { GpuFrame g; p.gpuFrame(g); }
 			float spread = 0;
@@ -1332,7 +1288,7 @@ static void test_area_light() {
 		Engine e(400, 400, S(2));
 		e.addObstacle(0, { 200, 0, 216, 400 });
 		Light L = mk(1, 60, 200, 50); L.edge = 0; e.setLight(L);
-		e.setArea(1, 0.5f); e.setAreaFill(1, 0, true); e.setGpuMode(true);
+		e.setArea(1, 0.5f); e.setAreaFill(1, 0, true);
 		View v = V; e.render(v); GpuFrame f0; e.gpuFrame(f0);
 		CHECK(f0.arX % kAreaBlock == 0 && f0.arY % kAreaBlock == 0 && f0.arW % kAreaBlock == 0 && f0.arH % kAreaBlock == 0);
 		int same = 0;
@@ -1349,7 +1305,7 @@ static void test_area_light() {
 		bool readAll = false;
 		e.setAreaUnread([&](int px, int py) { return !readAll && py >= 300 && px >= 0 && px < 400 && py < 400; });
 		Light L = mk(1, 60, 100, 50); L.edge = 0; e.setLight(L);
-		e.setArea(1, 0.5f); e.setAreaFill(1, 0, true); e.setGpuMode(true); e.render(V);
+		e.setArea(1, 0.5f); e.setAreaFill(1, 0, true); e.render(V);
 		GpuFrame f0; e.gpuFrame(f0); float c[3];
 		CHECK(gpuRegionValue(f0, 100, 150, c) > 0.45f && gpuRegionValue(f0, 330, 150, c) == 0);   // room B stays dark
 		e.addObstacle(0, { 200, 300, 216, 400 });                 // now read: the rest of the wall, and the space below
@@ -1361,7 +1317,7 @@ static void test_area_light() {
 		Engine e(2000, 400, S(2));
 		e.addObstacle(0, { 0, 196, 2000, 204 });                  // a long corridor wall
 		Light L = mk(1, 200, 100, 300); L.edge = 0; e.setLight(L);
-		e.setArea(1, 0.5f); e.setAreaFill(1, 1.0f, true); e.setGpuMode(true);
+		e.setArea(1, 0.5f); e.setAreaFill(1, 1.0f, true);
 		View v = V; e.render(v); GpuFrame f0; e.gpuFrame(f0);   // a new fill: fading in
 		e.advanceTime(0.5); v.camX = 300; e.render(v); GpuFrame f1; e.gpuFrame(f1);
 		CHECK(f1.arX != f0.arX && f1.arFading);
@@ -1387,7 +1343,7 @@ static void test_area_light() {
 			sc.request(IRect{ v.camX - 256, -256, v.camX + 800 + 256, 400 + 256 });
 			sc.step(e, hit, 100000);
 			Light L = mk(1, v.camX + 300.0f, 70, 50); L.edge = 0; e.setLight(L);   // (above the walls: never inside one)
-			e.setArea(1, 0.5f); e.setAreaFill(1, 1.0f, true); e.setGpuMode(true);
+			e.setArea(1, 0.5f); e.setAreaFill(1, 1.0f, true);
 			e.advanceTime(1.0 / 60); e.render(v);
 			e.gpuFrame(f);
 			lo = 9; hi = -1;
@@ -1418,7 +1374,7 @@ static void test_area_light() {
 	{   // entering another area: the old one fades out while the new one fades in, every time (back again too)
 		Engine e(400, 400, S(2));
 		e.addObstacle(0, { 200, 0, 216, 400 });                   // room A | room B, no way between
-		e.setGpuMode(true);
+
 		auto at = [&](float x) { Light L = mk(1, x, 200, 40); L.edge = 0; e.setLight(L); e.setArea(1, 0.5f); e.setAreaFill(1, 0.5f, true); };
 		auto show = [&](float wx, float wy) { e.render(V); GpuFrame f; e.gpuFrame(f); float c[3]; return gpuRegionValue(f, wx, wy, c); };
 		at(100); show(0, 0); e.advanceTime(1);
@@ -1441,7 +1397,7 @@ static void test_area_light() {
 		e.addObstacle(0, { 200, 0, 216, 160 }); e.addObstacle(0, { 200, 240, 216, 400 });
 		int dy = 0; e.addObstacle(0, { 200, 160, 216, 240 });     // the door
 		Light L = mk(1, 60, 200, 40); L.edge = 0; e.setLight(L);
-		e.setArea(1, 0.5f); e.setAreaFill(1, 1.0f, true); e.setGpuMode(true);
+		e.setArea(1, 0.5f); e.setAreaFill(1, 1.0f, true);
 		auto frame = [&](GpuFrame& f) { e.render(V); e.gpuFrame(f); };
 		GpuFrame f; frame(f); e.advanceTime(2); frame(f);
 		float last = 0; bool drop = false, popped = false;
@@ -1461,7 +1417,7 @@ static void test_area_light() {
 		e.addObstacle(0, { 200, 0, 216, 160 }); e.addObstacle(0, { 200, 240, 216, 400 });
 		e.addObstacle(0, { 200, 160, 216, 240 });                 // the door: room A (0..200) | room Q (216..400)
 		e.addObstacle(0, { 400, 0, 416, 400 });                   // room Q | area B (416..600), no way between
-		e.setGpuMode(true);
+
 		auto at = [&](float x) { Light L = mk(1, x, 200, 40); L.edge = 0; e.setLight(L); e.setArea(1, 0.5f); e.setAreaFill(1, 1.0f, true); };
 		const View V2{ 0, 0, 600, 400 };
 		auto show = [&](float wx, float wy) { e.render(V2); GpuFrame f; e.gpuFrame(f); float c[3]; return gpuRegionValue(f, wx, wy, c); };
@@ -1480,7 +1436,7 @@ static void test_area_light() {
 	{   // turning back before a fade has finished: the new fade starts from what shows (no jump)
 		Engine e(400, 400, S(2));
 		e.addObstacle(0, { 200, 0, 216, 400 });                   // room A | room B
-		e.setGpuMode(true);
+
 		auto at = [&](float x) { Light L = mk(1, x, 200, 40); L.edge = 0; e.setLight(L); e.setArea(1, 0.5f); e.setAreaFill(1, 1.0f, true); };
 		auto show = [&](float wx, float wy) { e.render(V); GpuFrame f; e.gpuFrame(f); float c[3]; return gpuRegionValue(f, wx, wy, c); };
 		at(100); show(0, 0); e.advanceTime(2);
@@ -1502,7 +1458,7 @@ static void test_area_light() {
 		Engine e(FW, FH, S(2));
 		e.addObstacle(0, { 0, 0, FW, 40 }); e.addObstacle(0, { 0, FH - 40, FW, FH });
 		e.addObstacle(0, { 600, 0, 616, FH });                    // room A (0..600) | room B (616..6000, long)
-		e.setGpuMode(true);
+
 		View v{ 200, 0, 800, 400 };
 		auto at = [&](float x) { Light L = mk(1, x, 200, 40); L.edge = 0; e.setLight(L); e.setArea(1, 0.5f); e.setAreaFill(1, 5.0f, true); };
 		auto frame = [&](GpuFrame& f) { e.render(v); e.gpuFrame(f); };
@@ -1533,7 +1489,7 @@ static void test_area_light() {
 		Engine e(3000, 400, S(2));
 		e.addObstacle(0, { 0, 0, 3000, 40 }); e.addObstacle(0, { 0, 360, 3000, 400 });
 		e.addObstacle(0, { 1000, 0, 1200, 400 });                 // a thick wall: room A (left), room B (right)
-		e.setGpuMode(true);
+
 		auto at = [&](float x) { Light L = mk(1, x, 200, 40); L.edge = 0; e.setLight(L); e.setArea(1, 0.5f); e.setAreaFill(1, 0.5f, true); };
 		View v{ 0, 0, 800, 400 };
 		auto show = [&](float wx, float wy) { e.render(v); GpuFrame f; e.gpuFrame(f); float c[3]; return gpuRegionValue(f, wx, wy, c); };
@@ -1550,7 +1506,7 @@ static void test_area_light() {
 		auto scene = [](Engine& e) {
 			e.addObstacle(0, { 0, 0, 3000, 40 }); e.addObstacle(0, { 0, 560, 3000, 600 });
 			e.addObstacle(0, { 700, 100, 760, 600 }); e.addObstacle(0, { 1500, 0, 1560, 450 }); e.addObstacle(0, { 2200, 200, 2400, 260 });
-			e.setGpuMode(true);
+
 		};
 		auto light = [](Engine& e, float x) { Light L = mk(1, x, 300, 40); L.edge = 0; e.setLight(L); e.setArea(1, 0.5f); e.setAreaFill(1, 0, true); };
 		Engine e(3000, 600, S(2)); scene(e);
@@ -1599,7 +1555,7 @@ static void test_area_light() {
 		Light M = mk(2, 300, 60, 80); M.edge = 0; e.setLight(M);   // another light, behind the wall
 		e.render(V);
 		auto overlay = [&](float wx, float wy) {                    // what the CPU twin of the shader draws there (1 - coverage)
-			e.setGpuMode(true); e.render(V); GpuFrame f; e.gpuFrame(f);
+ e.render(V); GpuFrame f; e.gpuFrame(f);
 			const int i = (int)((wx - f.originX) / f.pixel), j = (int)((wy - f.originY) / f.pixel);
 			return 1 - (gpuReferencePixel(f, i, j) >> 24) / 255.0f;
 		};
@@ -1630,7 +1586,7 @@ static void test_area_light() {
 		e.addObstacle(0, { 200, 0, 216, 400 }); e.addObstacle(0, { 100, 100, 140, 140 });
 		Light L = mk(1, 60, 200, 60); L.edge = 0; e.setLight(L);
 		e.setArea(1, 0.4f); e.setAreaFill(1, 0, true); e.setSpill(1, 0.3f);
-		e.setGlobalIllumination(0.8f, 160); e.setGpuMode(true); e.render(V);
+		e.setGlobalIllumination(0.8f, 160); e.render(V);
 		GpuFrame f; e.gpuFrame(f);
 		std::vector<float> gi, area; gpuReferenceGi(f, gi); gpuReferenceArea(f, area);
 		Engine::GridCopy g; g.data = gi; g.x = f.giX; g.y = f.giY; g.w = f.giW; g.h = f.giH; g.cell = f.giCell; g.strength = f.giStrength; g.depth = f.giDepth;
@@ -1650,7 +1606,7 @@ static void test_area_light() {
 		Engine s2(400, 400, S(2));
 		s2.addObstacle(0, { 150, 180, 170, 220 });
 		{ Light K = mk(1, 60, 200, 300); K.edge = 0; s2.setLight(K); }
-		s2.setShadowSoftness(1, 40); s2.setGpuMode(true); s2.render(V);
+		s2.setShadowSoftness(1, 40); s2.render(V);
 		GpuFrame sf; s2.gpuFrame(sf);
 		for (float wy : { 170.0f, 180.0f, 190.0f, 200.0f, 230.0f, 250.0f }) {
 			const int i = (int)((300 - sf.originX) / sf.pixel), j = (int)((wy - sf.originY) / sf.pixel);
@@ -1665,7 +1621,7 @@ static void test_area_light() {
 			e.addObstacle(0, { 200, 0, 216, 400 });                // a wall: the room is 0..200
 			e.addObstacle(0, { 120, 180, 140, 220 });              // a pillar
 			Light L = mk(1, 60, 200, 300); L.edge = 0; L.falloff = 0.5f; e.setLight(L);
-			e.setArea(1, 0.4f); e.setAreaFill(1, 0, shadows); e.setGpuMode(true); e.render(V);
+			e.setArea(1, 0.4f); e.setAreaFill(1, 0, shadows); e.render(V);
 			GpuFrame f; e.gpuFrame(f);
 			return (int)(gpuReferencePixel(f, (int)((wx - f.originX) / f.pixel), (int)((wy - f.originY) / f.pixel)) >> 24);
 		};
@@ -1678,7 +1634,7 @@ static void test_area_light() {
 		Engine e(400, 400, S(2));
 		Light L = mk(1, 60, 200, 50); L.edge = 0; e.setLight(L);
 		e.setAreaWallsReady(false);
-		e.setArea(1, 0.5f); e.setAreaFill(1, 0, true); e.setGpuMode(true); e.render(V);
+		e.setArea(1, 0.5f); e.setAreaFill(1, 0, true); e.render(V);
 		GpuFrame f0; e.gpuFrame(f0); float c[3];
 		CHECK(gpuRegionValue(f0, 100, 200, c) == 0 && gpuRegionValue(f0, 330, 200, c) == 0);   // waiting
 		e.addObstacle(0, { 200, 0, 216, 400 }); e.render(V);   // the walls come in
@@ -1691,7 +1647,7 @@ static void test_area_light() {
 			e.addObstacle(0, { 200, 0, 216, 400 });
 			e.addObstacle(0, { px, 100, px + 16, 116 });            // the "caster"
 			Light L = mk(1, 60, 200, 50); L.edge = 0; e.setLight(L);
-			e.setArea(1, 0.5f); e.setAreaFill(1, 0, true); e.setGpuMode(true); e.render(V);
+			e.setArea(1, 0.5f); e.setAreaFill(1, 0, true); e.render(V);
 		};
 		Engine e(400, 400, S(2)); scene(e, 100);
 		GpuFrame f0; e.gpuFrame(f0);
@@ -1706,7 +1662,7 @@ static void test_area_light() {
 		sm.addObstacle(0, { 0, 120, 120, 128 }); sm.addObstacle(0, { 120, 0, 128, 128 });   // a 120 x 120 room in the corner
 		sm.addObstacle(0, { 30, 40, 46, 88 });                    // the caster (2 x 6 cells)
 		{ Light L = mk(1, 20, 20, 50); L.edge = 0; sm.setLight(L); }
-		sm.setArea(1, 0.5f); sm.setAreaFill(1, 0.5f, true); sm.setGpuMode(true); sm.render(V);
+		sm.setArea(1, 0.5f); sm.setAreaFill(1, 0.5f, true); sm.render(V);
 		{ GpuFrame t0; sm.gpuFrame(t0); }                          // the fill appears (fading in)
 		sm.advanceTime(1); sm.render(V); GpuFrame s0; sm.gpuFrame(s0);
 		int px = 30, partial = 0;
@@ -1721,7 +1677,7 @@ static void test_area_light() {
 		Engine wl(400, 400, S(2));
 		wl.addObstacle(0, { 200, 0, 216, 400 });
 		{ Light L = mk(1, 198, 200, 50); L.edge = 0; wl.setLight(L); }   // 2 px from the wall: its 8 px cell touches it
-		wl.setArea(1, 0.5f); wl.setAreaFill(1, 0, true); wl.setGpuMode(true); wl.render(V);
+		wl.setArea(1, 0.5f); wl.setAreaFill(1, 0, true); wl.render(V);
 		GpuFrame w0; wl.gpuFrame(w0); float c[3];
 		CHECK(gpuRegionValue(w0, 100, 200, c) > 0.45f && gpuRegionValue(w0, 300, 200, c) == 0);
 		std::uint64_t ver = w0.arRegionVersion;
@@ -1730,7 +1686,7 @@ static void test_area_light() {
 		Engine in(400, 400, S(2));
 		in.addObstacle(0, { 100, 100, 300, 300 });
 		{ Light L = mk(1, 200, 200, 50); L.edge = 0; in.setLight(L); }
-		in.setArea(1, 0.5f); in.setAreaFill(1, 0.3f, true); in.setGpuMode(true); in.render(V);
+		in.setArea(1, 0.5f); in.setAreaFill(1, 0.3f, true); in.render(V);
 		GpuFrame n0; in.gpuFrame(n0);
 		for (int i = 0; i < 5; ++i) { in.advanceTime(1.0 / 60); in.render(V); GpuFrame n1; in.gpuFrame(n1); CHECK(n1.arRegionVersion == n0.arRegionVersion); }
 	}
@@ -1740,7 +1696,7 @@ static void test_area_light() {
 			e.addObstacle(0, { 200, 0, 216, 400 });                // room A 0..200, room B 216..400
 			Light A = mk(1, 60, 200, 100); A.edge = 0; e.setLight(A);
 			Light B = mk(2, 300, 200, 150); B.edge = 0; e.setLight(B);
-			e.setArea(1, 0.4f); e.setAreaFill(1, 0, true, hide); e.setGpuMode(true); e.render(V);
+			e.setArea(1, 0.4f); e.setAreaFill(1, 0, true, hide); e.render(V);
 			GpuFrame f; e.gpuFrame(f);
 			CHECK(f.arHide == hide);
 			return (int)(gpuReferencePixel(f, (int)((wx - f.originX) / f.pixel), (int)((wy - f.originY) / f.pixel)) >> 24);
@@ -1752,7 +1708,7 @@ static void test_area_light() {
 	{   // walls read after the fill was made (far from the light) are drawn at once, and the fill follows them
 		Engine e(400, 400, S(2));
 		Light L = mk(1, 60, 200, 50); L.edge = 0; e.setLight(L);
-		e.setArea(1, 0.5f); e.setAreaFill(1, 0, true); e.setGpuMode(true); e.render(V);
+		e.setArea(1, 0.5f); e.setAreaFill(1, 0, true); e.render(V);
 		GpuFrame f0; e.gpuFrame(f0); float c[3];
 		CHECK(gpuRegionValue(f0, 330, 200, c) > 0.45f);
 		e.addObstacle(0, { 200, 0, 216, 400 });                  // far beyond the light's radius
@@ -1771,7 +1727,7 @@ static void test_global_illumination() {
 		e.addObstacle(0, { 296, 16, 304, 104 }); e.addObstacle(0, { 376, 16, 384, 104 });
 		Light L = mk(1, 100, 150, 320); L.edge = 0; L.falloff = 0.5f; e.setLight(L);
 		e.setGlobalIllumination(strength, 200);
-		e.setGpuMode(true); e.render(V);
+ e.render(V);
 	};
 	Engine off(400, 400, S(2)), on(400, 400, S(2));
 	build(off, 0); build(on, 0.8f);
@@ -1821,7 +1777,7 @@ static void test_global_illumination() {
 		for (Engine* e : { &t, &t0 }) {
 			e->addObstacle(0, { 250, 100, 350, 300 });
 			e->addObstacle(0, { 100, 330, 350, 340 });          // a floor below: lit, it bounces light at the block's lower part
-			Light L = mk(1, 150, 200, 320); L.edge = 16; e->setLight(L); e->setGpuMode(true);
+			Light L = mk(1, 150, 200, 320); L.edge = 16; e->setLight(L);
 		}
 		t.setGlobalIllumination(1, 200); t.render(V); t0.render(V);
 		GpuFrame f, g0; t.gpuFrame(f); t0.gpuFrame(g0); std::vector<float> gi, none; gpuReferenceGi(f, gi);
@@ -1847,7 +1803,7 @@ static void test_global_illumination() {
 	{   // the fade has no kinks at cell edges: its slope changes smoothly along a line
 		Engine t(400, 400, S(2));
 		t.addObstacle(0, { 0, 0, 400, 16 });
-		Light L = mk(1, 200, 60, 50); L.edge = 0; t.setLight(L); t.setGlobalIllumination(1, 300); t.setGpuMode(true); t.render(V);
+		Light L = mk(1, 200, 60, 50); L.edge = 0; t.setLight(L); t.setGlobalIllumination(1, 300); t.render(V);
 		GpuFrame f; t.gpuFrame(f); std::vector<float> gi; gpuReferenceGi(f, gi);
 		float prev = -1, prevSlope = 0, worst = 0;
 		for (int y = 120; y < 300; y += 2) {
@@ -1861,7 +1817,7 @@ static void test_global_illumination() {
 	{
 		Engine t(400, 400, S(2));
 		t.addObstacle(0, { 200, 0, 202, 400 });             // 2 px thick, from top to bottom
-		Light L = mk(1, 100, 200, 320); L.edge = 0; t.setLight(L); t.setGlobalIllumination(1, 200); t.setGpuMode(true); t.render(V);
+		Light L = mk(1, 100, 200, 320); L.edge = 0; t.setLight(L); t.setGlobalIllumination(1, 200); t.render(V);
 		GpuFrame f; t.gpuFrame(f); std::vector<float> gi; gpuReferenceGi(f, gi);
 		CHECK(cov(f, gi, 250, 200) == 255);
 	}
@@ -1869,7 +1825,7 @@ static void test_global_illumination() {
 
 static void test_dust_and_streaks() {
 	// Haze streaks and dust (graphics card shading only): their values, their look in gpuReferencePixel, redrawing.
-	Engine e(800, 800, S(2)); e.setGpuMode(true);
+	Engine e(800, 800, S(2));
 	Light L = mk(1, 400, 400, 300); L.edge = 0; L.falloff = 0.1f; e.setLight(L);
 	e.render(View{ 0, 0, 800, 800 });
 	GpuFrame f0; e.gpuFrame(f0);
@@ -1949,7 +1905,7 @@ static void test_light_effects() {
 		e.addObstacle(0, { 190, 150, 210, 170 });                // a small block right of the light: a shadow behind it
 		Light L = mk(1, 120, 160, 300); L.edge = 0; L.falloff = 0.1f; e.setLight(L);   // nearly flat: shadows show clearly
 		e.setShadowSoftness(1, soft); e.setHaze(1, haze);
-		e.setGpuMode(true); e.render(V); e.gpuFrame(f);
+ e.render(V); e.gpuFrame(f);
 	};
 	auto cov = [](const GpuFrame& f, float wx, float wy) {   // darkness coverage (0..255) at a frame pixel
 		const int i = (int)((wx - f.originX) / f.pixel), j = (int)((wy - f.originY) / f.pixel);
@@ -1980,7 +1936,7 @@ static void test_light_effects() {
 	CHECK(std::abs(cov(fz, 330, 160) - cov(fh, 330, 160)) <= 1);   // in the shadow: unchanged
 	{   // the veil takes the light's colour
 		Engine hc(400, 400, S(2)); hc.addObstacle(0, { 190, 150, 210, 170 });
-		Light L = mk(1, 120, 160, 260); L.edge = 0; L.color = 0xFF2000; hc.setLight(L); hc.setHaze(1, 0.8f); hc.setGpuMode(true); hc.render(V);
+		Light L = mk(1, 120, 160, 260); L.edge = 0; L.color = 0xFF2000; hc.setLight(L); hc.setHaze(1, 0.8f); hc.render(V);
 		GpuFrame f; hc.gpuFrame(f);
 		const std::uint32_t p = gpuReferencePixel(f, (int)((140 - f.originX) / f.pixel), (int)((160 - f.originY) / f.pixel));
 		CHECK(((p >> 16) & 0xFF) > ((p >> 8) & 0xFF) + 60);    // red over green
@@ -2021,29 +1977,17 @@ static void test_light_images() {
 		Engine e(400, 400, S(2)); e.setLight(mk(1, 200, 200, 150));
 		e.setProjection(1, 0, red); e.render(W);
 		CHECK(e.colorInUse());
-		const uint32_t px = e.pixels()[(size_t)((210 - e.originPxY()) / 2) * e.mapWidth() + (210 - e.originPxX()) / 2];
+		const uint32_t px = pixelAt(e, 210, 210);
 		CHECK(((px >> 16) & 0xFF) > 150 && (px & 0xFF) < 60);                       // red where the light falls
 	}
-	{   // the shader's C++ copy matches the processor with images, and a new image needs no new rays on the card
-		auto build = [&](Engine& e) {
-			e.addObstacle(0, { 260, 150, 270, 260 });
-			e.setLight(mk(1, 200, 200, 150)); e.setMask(1, 0, bar); e.setRotation(1, 30);
-			e.setLight(mk(2, 120, 300, 100)); e.setProjection(2, 0, red); e.setShape(2, SHAPE_CONE, 100, 120);
-		};
-		Engine cpu(400, 400, S(2)), gpu(400, 400, S(2));
-		build(cpu); build(gpu); gpu.setGpuMode(true);
-		cpu.render(W); gpu.render(W);
+	{   // a new image needs no new rays on the card
+		Engine gpu(400, 400, S(2));
+		gpu.addObstacle(0, { 260, 150, 270, 260 });
+		gpu.setLight(mk(1, 200, 200, 150)); gpu.setMask(1, 0, bar); gpu.setRotation(1, 30);
+		gpu.setLight(mk(2, 120, 300, 100)); gpu.setProjection(2, 0, red); gpu.setShape(2, SHAPE_CONE, 100, 120);
+		gpu.render(W);
 		GpuFrame f; gpu.gpuFrame(f);
 		CHECK(f.lights[0].layers[0].img == bar.get() && f.lights[1].layers[2].img == red.get());
-		int worstA = 0, worstC = 0;
-		for (int j = 0; j < f.height; ++j)
-			for (int i = 0; i < f.width; ++i) {
-				const uint32_t c = cpu.pixels()[(size_t)j * f.width + i], g = gpuReferencePixel(f, i, j);
-				worstA = std::max(worstA, std::abs((int)(c >> 24) - (int)(g >> 24)));
-				for (int sh : { 0, 8, 16 }) worstC = std::max(worstC, std::abs((int)((c >> sh) & 0xFF) - (int)((g >> sh) & 0xFF)) * (int)(c >> 24) / 255);
-			}
-		CHECK(worstA <= 4 && worstC <= 6);
-		if (worstA > 4 || worstC > 6) std::printf("images gpu vs cpu: alpha %d colour %d\n", worstA, worstC);
 		const auto v0 = f.lights[0].hitsVersion;
 		gpu.setMask(1, 0, red); CHECK(gpu.render(W));                                // picture changed...
 		GpuFrame f2; gpu.gpuFrame(f2);
@@ -2075,9 +2019,9 @@ static void test_light_images() {
 		e.find(1)->masks[0].at(e.clock(), x, y, r); CHECK(std::fabs(x - 75) < 0.01f);
 		e.setImagePosition(1, 0, 0, 0, 0); e.setImageMotion(1, 0, 0, 0, 0, 90); e.advanceTime(1.0); e.render(W);   // back in the middle, turned 90: across
 		CHECK(lit(e, 200, 140) && !lit(e, 140, 200));
-		GpuFrame q; e.setGpuMode(true); e.render(W); e.gpuFrame(q);
+		GpuFrame q; e.render(W); e.gpuFrame(q);
 		CHECK(!q.lights[0].layers[0].wrap && std::fabs(q.lights[0].layers[0].sinA - 1) < 1e-3f);
-		e.setImageRotation(1, 0, 0, 0); e.setImageMotion(1, 0, 0, 0, 0, 0); e.setGpuMode(false);
+		e.setImageRotation(1, 0, 0, 0); e.setImageMotion(1, 0, 0, 0, 0, 0);
 		e.setImageScale(1, 0, 0, 0.25f, 0.25f, false); e.render(W);               // a quarter the size, one image: one bar
 		CHECK(!lit(e, 200, 170) && lit(e, 150, 170) && lit(e, 250, 170));       // (the image: 162 to 238)
 		e.setImageScale(1, 0, 0, 0.25f, 0.25f, true); e.render(W);                // tiled: a bar every quarter of the light
@@ -2105,31 +2049,24 @@ static void test_light_images() {
 		CHECK(big->mips.size() == 10 && big->mips.back().size() == 1 && big->bytes() > 512u * 512 * 4);
 		CHECK(lightImageLod(512, 20, 20, 2) > 4 && lightImageLod(32, 200, 200, 2) == 0);
 	}
-	{   // the shader's C++ copy matches the processor with two layers of each kind, sizes and movement
-		auto build = [&](Engine& e) {
-			e.addObstacle(0, { 260, 150, 270, 260 });
-			e.setLight(mk(1, 200, 200, 150)); e.setMask(1, 0, bar); e.setMask(1, 1, img([](int, int y) { return (y >= 56 && y < 72) ? 0xFF000000u : 0x00FFFFFFu; }, 64));
-			e.setImagePosition(1, 0, 1, 30, 0); e.setImageMotion(1, 0, 1, 60, 30, 30); e.setImageRotation(1, 0, 1, 10); e.setImageScale(1, 0, 1, 0.7f, 1.2f, true);
-			e.setLight(mk(2, 120, 300, 100)); e.setProjection(2, 0, red); e.setProjection(2, 1, img([](int x, int) { return x < 64 ? 0xFF00FF00u : 0x00000000u; }, 256));
-			e.setImageMotion(2, 1, 1, 0, 60, 0); e.setImageScale(2, 1, 0, 1.5f, 1.5f, false); e.setImageRotation(2, 1, 0, 25);
-			e.advanceTime(0.7);
-		};
-		Engine cpu(400, 400, S(2)), gpu(400, 400, S(2));
-		build(cpu); build(gpu); gpu.setGpuMode(true);
-		cpu.render(W); gpu.render(W);
+	{   // two layers of each kind, sizes and movement: the light amount reads what the card shades
+		Engine gpu(400, 400, S(2));
+		gpu.addObstacle(0, { 260, 150, 270, 260 });
+		gpu.setLight(mk(1, 200, 200, 150)); gpu.setMask(1, 0, bar); gpu.setMask(1, 1, img([](int, int y) { return (y >= 56 && y < 72) ? 0xFF000000u : 0x00FFFFFFu; }, 64));
+		gpu.setImagePosition(1, 0, 1, 30, 0); gpu.setImageMotion(1, 0, 1, 60, 30, 30); gpu.setImageRotation(1, 0, 1, 10); gpu.setImageScale(1, 0, 1, 0.7f, 1.2f, true);
+		gpu.setLight(mk(2, 120, 300, 100)); gpu.setProjection(2, 0, red); gpu.setProjection(2, 1, img([](int x, int) { return x < 64 ? 0xFF00FF00u : 0x00000000u; }, 256));
+		gpu.setImageMotion(2, 1, 1, 0, 60, 0); gpu.setImageScale(2, 1, 0, 1.5f, 1.5f, false); gpu.setImageRotation(2, 1, 0, 25);
+		gpu.advanceTime(0.7);
+		gpu.render(W);
 		GpuFrame f; gpu.gpuFrame(f);
-		int worstA = 0;
-		for (int j = 0; j < f.height; ++j)
-			for (int i = 0; i < f.width; ++i)
-				worstA = std::max(worstA, std::abs((int)(cpu.pixels()[(size_t)j * f.width + i] >> 24) - (int)(gpuReferencePixel(f, i, j) >> 24)));
-		CHECK(worstA <= 4);
+		CHECK(f.lights.size() == 2 && f.lights[0].layers[1].img && f.lights[1].layers[3].img);
 		// light amounts count them too
 		const float shown = 1 - (gpuReferencePixel(f, (int)((200 - f.originX) / f.pixel), (int)((150 - f.originY) / f.pixel)) >> 24) / 255.0f;
 		CHECK(std::fabs(gpu.lightLevel(200, 150) - shown) < 0.04f);
 	}
 }
 
-static void test_gpu_matches_cpu() {
+static void test_gpu_frame() {
 	auto build = [](Engine& e) {
 		e.addObstacle(0, { 240, 100, 256, 300 });
 		e.addObstacle(1, { 100, 60, 140, 100 });
@@ -2141,22 +2078,16 @@ static void test_gpu_matches_cpu() {
 		e.setAmbient(0.12f); e.setAmbientColor(0x101830);
 	};
 	for (int div : { 1, 2 }) {
-		Engine cpu(400, 400, S(div)), gpu(400, 400, S(div));
-		build(cpu); build(gpu);
-		gpu.setGpuMode(true);
-		cpu.render(V);
-		CHECK(gpu.render(V) && gpu.pixels().empty());
+		Engine gpu(400, 400, S(div));
+		build(gpu);
+		CHECK(gpu.render(V));
 		GpuFrame f; gpu.gpuFrame(f);
-		CHECK(f.width == cpu.mapWidth() && f.height == cpu.mapHeight() && f.lights.size() == 3 && f.fillMask && f.maskW > 0);
+		CHECK(f.width == gpu.mapWidth() && f.height == gpu.mapHeight() && f.lights.size() == 3 && f.fillMask && f.maskW > 0);
 		CHECK(f.lights[0].rays > 0 && f.lights[0].solidMask == 0x8001 && f.lights[1].solidMask == 0x8002);
-		int worstA = 0, worstC = 0;
-		for (int j = 0; j < f.height; ++j)
-			for (int i = 0; i < f.width; ++i) {
-				const uint32_t c = cpu.pixels()[(size_t)j * f.width + i], g = gpuReferencePixel(f, i, j);
-				worstA = std::max(worstA, std::abs((int)(c >> 24) - (int)(g >> 24)));
-				// colour error as it shows on screen: weighted by how much the overlay covers there
-				for (int sh : { 0, 8, 16 }) worstC = std::max(worstC, std::abs((int)((c >> sh) & 0xFF) - (int)((g >> sh) & 0xFF)) * (int)(c >> 24) / 255);
-			}
+		{   // lit where the lights are, dark in the corner far from them, the wall's shadow behind it
+			auto alphaAt = [&](float x, float y) { return (int)(gpuReferencePixel(f, (int)((x - f.originX) / f.pixel), (int)((y - f.originY) / f.pixel)) >> 24); };
+			CHECK(alphaAt(200, 200) < 60 && alphaAt(20, 390) > 200 && alphaAt(290, 200) > alphaAt(200, 200) + 60);
+		}
 		{   // tile culling (what the shader does) gives exactly the same pixels, visiting fewer lights
 			GpuTiles t; gpuBuildTiles(f, t);
 			CHECK(t.tilesX == (f.width + kGpuTile - 1) / kGpuTile && t.ranges.size() == (size_t)t.tilesX * t.tilesY * 2);
@@ -2169,12 +2100,9 @@ static void test_gpu_matches_cpu() {
 			CHECK(diff == 0);
 			CHECK(visits < (long)f.width * f.height * 3);         // fewer than all 3 lights per pixel on average
 		}
-		CHECK(worstA <= 4);                                   // the CPU rounds each light to 8 bits before adding them up
-		CHECK(worstC <= 4);
-		if (worstA > 4 || worstC > 4) std::printf("gpu vs cpu: worst alpha %d, colour %d (pixel size %d)\n", worstA, worstC, div);
 	}
 	// GPU mode: a light moving only re-casts its own rays; nothing changes -> no new frame
-	Engine e(400, 400, S(2)); e.setGpuMode(true);
+	Engine e(400, 400, S(2));
 	e.addObstacle(0, { 240, 100, 256, 300 });
 	e.setLight(mk(1, 200, 200, 150)); e.setLight(mk(2, 100, 100, 50));
 	e.render(V);
@@ -2211,16 +2139,16 @@ static void test_gpu_matches_cpu() {
 		std::vector<std::uint16_t> edge(16, 7);              // a block running off the map is zero outside it
 		p1.fillMask(p1.maskW - 2, 0, 4, 4, edge.data());
 		CHECK(edge[2] == 0 && edge[3] == 0 && edge[15] == 0);
-		e.setGpuMode(false); e.setGpuMode(true); e.render(V);   // forces a full rebuild
+		e.setGpuRays(true); e.render(V);   // forces a full rebuild
 		GpuFrame p2; e.gpuFrame(p2);
 		CHECK(p2.maskFull && p2.maskW == p1.maskW && p2.maskAt(b.x + 1, b.y + 1) == box[(size_t)1 * b.w + 1]);
+		e.setGpuRays(false); e.render(V); { GpuFrame again; e.gpuFrame(again); CHECK(again.maskFull); }
 		e.removeObstacle(0, { 100, 300, 120, 320 }); e.render(V);
 		GpuFrame p3; e.gpuFrame(p3);
 		CHECK(!p3.maskFull && p3.maskUpdates.size() == 1 && p3.maskAt(110 / 8 - p3.maskX, 310 / 8 - p3.maskY) == 0);
 		GpuFrame p4; e.gpuFrame(p4);
 		CHECK(p4.maskVersion == p3.maskVersion && p4.maskUpdates.empty());   // nothing new: same version
 	}
-	e.setGpuMode(false); CHECK(e.render(V) && !e.pixels().empty());   // and back to the CPU picture
 }
 
 static void test_uniform_scroll() {
@@ -2230,7 +2158,7 @@ static void test_uniform_scroll() {
 	CHECK(e.render(v) && e.uniformOutput());
 	v.camX += 40; v.camY += 24;
 	CHECK(!e.render(v));                                     // ambient only: scrolling recomposes nothing
-	CHECK(e.originPxX() <= v.camX && e.originPxX() + e.blitWidth() >= v.camX + v.width);   // the window still moves
+	CHECK(e.originPxX() <= v.camX && e.originPxX() + e.mapWidth() * 2 >= v.camX + v.width);   // the window still moves
 	e.setLight(mk(1, v.camX + 100.0f, v.camY + 100.0f, 80));
 	CHECK(e.render(v) && !e.uniformOutput());                // a light: composed again
 	v.camX += 40;
@@ -2239,79 +2167,8 @@ static void test_uniform_scroll() {
 	CHECK(e.render(v) && e.uniformOutput());
 	e.setAmbient(0.6f); v.camX += 40;
 	CHECK(e.render(v) && e.darknessAtWorld(v.camX + 10.0f, v.camY + 10.0f) <= 103);   // a changed ambient still shows
-	e.setGpuMode(true); e.render(v); v.camY += 30;
-	CHECK(!e.render(v));                                     // the same in GPU mode
-}
-
-// Standard display mode: Fusion keeps the picture, redraws zones, scrolls by redrawing or by moving the old picture.
-static void test_soft_compositor() {
-	const int W = 64, H = 40, BPP = 3, WORLD = 200;
-	// the world: a pattern; a "sprite" (solid square) that can move
-	auto worldPx = [&](int x, int y, int sx, int sy) -> std::array<std::uint8_t, 3> {
-		if (x >= sx && x < sx + 8 && y >= sy && y < sy + 8) return { 250, 250, 250 };
-		return { (std::uint8_t)((x * 7) & 255), (std::uint8_t)((y * 5) & 255), (std::uint8_t)((x + y) & 255) };
-	};
-	std::vector<std::uint8_t> frame((size_t)W * H * BPP);
-	auto drawScene = [&](int camX, int camY, int sx, int sy, int x0, int y0, int x1, int y1) {   // Fusion redraws a zone
-		for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) {
-			auto p = worldPx(x + camX, y + camY, sx, sy);
-			std::memcpy(&frame[((size_t)y * W + x) * BPP], p.data(), 3);
-		}
-	};
-	// lightmap over the world, divisor 2: darkness varies, coloured
-	const int D = 2, LW = WORLD / D, LH = WORLD / D;
-	std::vector<std::uint32_t> lm((size_t)LW * LH);
-	for (int y = 0; y < LH; ++y) for (int x = 0; x < LW; ++x) lm[(size_t)y * LW + x] = ((std::uint32_t)((x * 3 + y) % 256) << 24) | 0x102030u;
-	auto expected = [&](int camX, int camY, int sx, int sy, int x, int y) {
-		auto p = worldPx(x + camX, y + camY, sx, sy);
-		const std::uint32_t v = lm[(size_t)((y + camY) / D) * LW + (x + camX) / D], a = v >> 24;
-		const std::uint32_t k[3] = { (v >> 16) & 255, (v >> 8) & 255, v & 255 };
-		std::array<int, 3> o;
-		for (int i = 0; i < 3; ++i) o[i] = (int)((p[i] * (255 - a) + k[i] * a + 127) / 255);
-		return o;
-	};
-	auto check = [&](int camX, int camY, int sx, int sy) {
-		int bad = 0;
-		for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) {
-			auto e = expected(camX, camY, sx, sy, x, y);
-			for (int i = 0; i < 3; ++i) if (std::abs(e[i] - (int)frame[((size_t)y * W + x) * BPP + i]) > 1) ++bad;
-		}
-		return bad;
-	};
-	lumen::SoftCompositor sc;
-	auto serial = [](int n, const std::function<void(int, int)>& fn) { fn(0, n); };
-	auto compose = [&](int camX, int camY) {
-		lumen::SoftTarget t; t.row0 = frame.data(); t.pitch = W * BPP; t.bpp = BPP; t.r = 0; t.g = 1; t.b = 2; t.width = W; t.height = H;
-		lumen::SoftLightmap m; m.px = lm.data(); m.width = LW; m.height = LH; m.stride = LW; m.offX = camX; m.offY = camY; m.divisor = D;
-		sc.compose(t, m, camX, camY, false, serial);
-	};
-	int cx = 20, cy = 30, sx = 40, sy = 40;
-	drawScene(cx, cy, sx, sy, 0, 0, W, H); compose(cx, cy);
-	CHECK(check(cx, cy, sx, sy) == 0);
-	for (int i = 0; i < 3; ++i) compose(cx, cy);                  // kept picture: no pile-up
-	CHECK(check(cx, cy, sx, sy) == 0 && sc.changedPixels() == 0);
-	{ bool any = false; for (int x1 : sc.dirtyX1()) any |= x1 > 0; CHECK(!any); }   // nothing changed: no screen update
-	const int osx = sx; sx += 5;                                   // the sprite moves: Fusion redraws old and new place
-	drawScene(cx, cy, sx, sy, osx - cx, sy - cy, osx - cx + 13, sy - cy + 8); compose(cx, cy);
-	CHECK(check(cx, cy, sx, sy) == 0);
-	CHECK(sc.dirtyX1()[(size_t)(sy - cy)] > 0 && sc.dirtyX1()[0] == 0 && sc.dirtyX0()[(size_t)(sy - cy)] >= osx - cx);   // only the sprite rows
-	cx += 3; cy += 2;                                              // scroll, Fusion redraws everything
-	drawScene(cx, cy, sx, sy, 0, 0, W, H); compose(cx, cy);
-	CHECK(check(cx, cy, sx, sy) == 0);
-	{                                                              // scroll, Fusion moves the old picture, draws the new strip
-		const int dx = 4, dy = -3;
-		std::vector<std::uint8_t> old = frame;
-		for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) {
-			const int ox = x + dx, oy = y + dy;
-			if (ox >= 0 && ox < W && oy >= 0 && oy < H) std::memcpy(&frame[((size_t)y * W + x) * BPP], &old[((size_t)oy * W + ox) * BPP], 3);
-		}
-		cx += dx; cy += dy;
-		drawScene(cx, cy, sx, sy, W - dx, 0, W, H); drawScene(cx, cy, sx, sy, 0, 0, W, -dy);
-		compose(cx, cy);
-		CHECK(check(cx, cy, sx, sy) == 0);
-	}
-	compose(cx, cy); CHECK(check(cx, cy, sx, sy) == 0);
-	sc.reset(); drawScene(cx, cy, sx, sy, 0, 0, W, H); compose(cx, cy); CHECK(check(cx, cy, sx, sy) == 0);
+	e.render(v); v.camY += 30;
+	CHECK(!e.render(v));                                     // ambient only again: scrolling recomposes nothing
 }
 
 static void test_mask_decoders() {
@@ -2384,7 +2241,7 @@ static void test_lens_flare() {
 		}
 		Light l = mk(1, lx, 200, 300); l.edge = 0; e.setLight(l);
 		if (flare > 0) CHECK(e.setLensFlare(1, flare, 64, 6));
-		e.setGpuMode(true); e.render(View{ 0, 0, 800, 400 });
+ e.render(View{ 0, 0, 800, 400 });
 		e.gpuFrame(f);
 	};
 	auto px = [](const GpuFrame& f, float wx, float wy) { return gpuReferencePixel(f, (int)((wx - f.originX) / f.pixel), (int)((wy - f.originY) / f.pixel)); };
@@ -2425,7 +2282,7 @@ static void test_emissive() {
 	auto cov = [](const GpuFrame& f, float wx, float wy) { return (int)(gpuReferencePixel(f, (int)((wx - f.originX) / f.pixel), (int)((wy - f.originY) / f.pixel)) >> 24); };
 	auto rgb = [](const GpuFrame& f, float wx, float wy) { return gpuReferencePixel(f, (int)((wx - f.originX) / f.pixel), (int)((wy - f.originY) / f.pixel)) & 0xFFFFFF; };
 	Engine e(800, 400, S(2));
-	e.setGpuMode(true); e.setTintEnabled(true);
+ e.setTintEnabled(true);
 	Light l = mk(1, 400, 200, 50); l.edge = 0; e.setLight(l);
 	CHECK(e.setEmissive(1, im, 200, 10, 1.0f, false));
 	CHECK(!e.setEmissive(2, im, 200, 10, 1.0f, false));                // no such light
@@ -2460,7 +2317,7 @@ int main() {
 	test_light_against_wall(); test_heights(); test_two_short_shadows(); test_short_shadow_gaps(); test_short_shadow_on_top(); test_lens_flare(); test_emissive(); test_covered_light(); test_culling_and_cache(); test_selective_invalidation();
 	test_upsert_and_limits(); test_brightness_sum_clamps(); test_attachment(); test_dynamic_caster();
 	test_clear_obstacles_and_resize(); test_divisors(); test_set_divisor(); test_huge_radius(); test_shaped_casters(); test_resize_changes_cell();
-	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_backdrop_recheck(); test_align(); test_mask_decoders(); test_direct_writers(); test_gpu_matches_cpu(); test_uniform_scroll(); test_soft_compositor(); test_gpu_tiles_edges(); test_gpu_rays(); test_light_shapes(); test_light_images(); test_light_effects(); test_dust_and_streaks(); test_global_illumination(); test_area_light();
+	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_backdrop_recheck(); test_mask_decoders(); test_gpu_frame(); test_uniform_scroll(); test_gpu_tiles_edges(); test_gpu_rays(); test_light_shapes(); test_light_images(); test_light_effects(); test_dust_and_streaks(); test_global_illumination(); test_area_light();
 	std::printf("%d checks, %d failed\n", g_checks, g_fail);
 	bench();
 	return g_fail ? 1 : 0;

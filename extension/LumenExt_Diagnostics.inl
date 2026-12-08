@@ -1,5 +1,18 @@
-// Lumen extension, part of LumenExt.cpp: Crash report and log file.
+// Lumen extension, part of LumenExt.cpp: Diagnostics: breadcrumbs, disk write counts, the crash report and the log file.
 // (LumenExt.cpp includes its parts in order, as one source file: each part uses what the parts before it define.)
+
+// ------------------------------------------------------------------ breadcrumbs and disk counts
+// Lumen writes no files unless the game asks: "Create crash report" (written only at a crash) and "Create log file"
+// (written once, when called). Breadcrumbs (the steps of risky paths) are kept in memory for both.
+static const std::string kBuildId = std::string(__DATE__) + " " + __TIME__;
+// Everything Lumen writes to disk is counted here (DebugInformation "disk", and a warning when it is more than it should be).
+static std::uint64_t g_diskBytes = 0, g_diskWrites = 0;
+static void diskWrote(std::uint64_t bytes) { g_diskBytes += bytes; ++g_diskWrites; }
+static std::deque<std::string> g_recent;     // the last breadcrumbs, for crash reports and log files
+static void crumb(const std::string& msg) {
+	g_recent.push_back(msg);
+	if (g_recent.size() > 60) g_recent.pop_front();
+}
 
 // ------------------------------------------------------------------ crash report and log file
 // "Create crash report" sets a path and asks Windows to call Lumen when the program crashes (any part of it: the report
@@ -52,12 +65,11 @@ static LONG WINAPI lumenCrashFilter(EXCEPTION_POINTERS* ep) {
 static std::string ascii(const TCHAR* t) { std::string o; if (t) for (; *t; ++t) o += (*t > 0 && *t < 128) ? (char)*t : '?'; return o; }
 // Lumen's state as text (each part copied before the next: the expressions share one text buffer).
 static std::string stateText(Extension& e, const char* nl) {
-	const std::string method = ascii(e.RenderMethod());
 	const std::string info = ascii(e.DebugInformation());
 	const std::string mem = ascii(e.MemoryReport());
 	const std::string err = ascii(e.LastErrorMessage());
 	std::string steps; for (const auto& l : g_recent) steps += std::string("  ") + l + nl;
-	return std::string("Lumen build ") + kBuildId + nl + "Render method: " + method + nl + nl + "DebugInformation:" + nl + info + nl + nl + mem + nl + nl +
+	return std::string("Lumen build ") + kBuildId + nl + nl + "DebugInformation:" + nl + info + nl + nl + mem + nl + nl +
 		"Recent steps:" + nl + steps + nl + "Last error: " + err + nl;
 }
 // The report text kept ready for a crash: Lumen's state now, and its recent steps.

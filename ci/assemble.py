@@ -20,7 +20,7 @@ NAME = "Lumen"
 
 
 # LumenExt.cpp's parts: included by it (one source file), so only copied next to it, never compiled on their own.
-LUMEN_EXT_PARTS = tuple("extension/LumenExt_%s.inl" % n for n in ("Memory", "Output", "Casters", "LightImages", "Backdrops", "CrashLog", "Events"))
+LUMEN_EXT_PARTS = tuple("extension/LumenExt_%s.inl" % n for n in ("Diagnostics", "Output", "Casters", "LightImages", "Backdrops", "Events"))
 
 def die(msg):
     print("ASSEMBLE ERROR: " + msg, file=sys.stderr)
@@ -166,7 +166,7 @@ def main():
             f.write("LUMEN_PROJECT_DIR=%s\n" % proj)
 
     # 3. overlay + generate
-    for src in ("core/lumen.hpp", "core/lumen.cpp", "core/lumen_mask.hpp", "core/lumen_direct.hpp", "core/lumen_gpu.hpp", "core/lumen_soft.hpp", "extension/LumenState.hpp", "extension/LumenGfx.hpp", "extension/LumenExt.cpp",
+    for src in ("core/lumen.hpp", "core/lumen.cpp", "core/lumen_mask.hpp", "core/lumen_gpu.hpp", "extension/LumenState.hpp", "extension/LumenGfx.hpp", "extension/LumenExt.cpp",
                 "extension/lumen_gpu_d3d11.cpp") + LUMEN_EXT_PARTS:
         shutil.copy(os.path.join(a.repo, src), proj)
     compile_shaders(os.path.join(a.repo, "shaders", "lumen_gpu.hlsl"), proj)

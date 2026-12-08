@@ -123,12 +123,10 @@ static std::shared_ptr<const lumen::PixelMask> maskForImage(Extension& e, LumenS
 	S.shapeLast = info;
 	++S.shapeFrom[result ? source : 0];
 	S.maskCache[imageId] = result;
-	S.shapeExtracted = true;
 	++S.shapeMasks;
 	return result;
 }
 
-// Whether silhouettes may be used in this run (see shapeDisabledByFile).
 // ------------------------------------------------------------------ other extensions' collision masks
 // An extension object made to cast shadows ("Make X cast shadows", like an Active) gives its collision mask: the one Fusion
 // asks it for in collisions (GetRunObjectCollisionMask, in Fusion's table of extension entry points). Lumen reads it in
@@ -192,11 +190,6 @@ static MaskFn extensionMaskFunction(Extension& e, LumenState& S, HeaderObject* h
 // The object's collision mask, or null and why.
 static const sMask* extensionMask(Extension& e, LumenState& S, RunObject* ro, std::string& why) {
 	if (!ro) { why = "no object"; return nullptr; }
-	if (S.extGuard == 0) {                                  // first use in this run
-		if (guardDisabled("ext")) { S.extGuard = -1; crumb("extension masks: off (an earlier run stopped while reading one)"); }
-		else { S.extGuard = 1; markGuard("ext", "tried"); }
-	}
-	if (S.extGuard < 0) { why = "an earlier run stopped while reading an extension mask"; return nullptr; }
 #if defined(_WIN32) && defined(FUSION_INTERNAL_ACCESS)
 	HeaderObject* h = ro->get_rHo();
 	const MaskFn fn = extensionMaskFunction(e, S, h, why);
@@ -338,7 +331,6 @@ static void updateExtCasters(Extension& e, LumenState& S) {
 				}
 			X.read = true; X.cursor = 0;
 			X.note = "mask " + std::to_string(X.w) + "x" + std::to_string(X.h) + " from the extension";
-			if (S.extGuard == 1) { S.extGuard = 2; markGuard("ext", "ok"); }
 		} else {
 			// re-check: the tiles within some light's reach, in turn, paced to go round them once per recheckSweepSec, within
 			// the time budget shared by all such objects

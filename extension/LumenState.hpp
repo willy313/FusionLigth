@@ -10,13 +10,13 @@
 #include <string>
 #include <vector>
 
-struct LumenGfx;   // Fusion surfaces; defined in LumenExt.cpp
+struct LumenGfx;   // the graphics card objects; defined in LumenGfx.hpp
 
 struct LumenState {
 	lumen::Engine engine;
 	LumenGfx* gfx = nullptr;
-	// Backdrop obstacles, read from Fusion's background collision mask (see scanBackdrops in LumenExt.cpp)
-	bool backdropObstacles = true;   // the "Backdrop obstacles" property, or SetBackdropShadows
+	// Backdrop obstacles, read from Fusion's background collision mask (see LumenExt_Backdrops.inl)
+	bool backdropObstacles = true;   // the "Backdrops cast shadows" property, or Set shadows on backdrop obstacles
 	bool backdropReset = true;       // clear and read again on the next Handle
 	int backdropFusionLayer = -1;    // Fusion layer index, -1 = all layers
 	bool backdropPlatforms = true;   // platform backdrops cast shadows too
@@ -35,23 +35,15 @@ struct LumenState {
 	int bdTrueMeans = 0;             // in use: 1 = obstacle, -1 = free (detected), -2 = free (assumed), 0 = not decided
 	std::string bdMeaningNote = "not decided";
 	lumen::BackdropScanner scanner;
-	bool maskDirty = true;           // lightmap changed; rewrite the alpha surface before drawing
-	bool forceRedraw = true;
+	// Drawing (LumenHandle calculates, LumenDisplay draws; see LumenExt.cpp)
+	bool lightmapChanged = true;     // the engine has a new picture: draw it on the graphics card before showing it
+	bool forceRedraw = true;         // ask Fusion to redraw even if nothing changed
 	int winW = 640, winH = 480;
 	int objW = 0, objH = 0;          // size last given to the run object (manual display needs one)
 	int frameW = 0, frameH = 0;
 	int lastCamX = -999999, lastCamY = -999999;
-	// Blit options set by the debug action: -1 = the method's own default, 0 = off, 1 = on
-	int optTransparent = -1, optCopyAlpha = -1, optSmooth = -1;
-	bool invertBlend = false;        // rectangles strategy: flips the Blend coefficient direction
-	int strategy = -1;               // how darkness reaches the screen; -1 = not chosen yet (see LumenExt.cpp)
-	int forcedStrategy = -1;         // set by the debug action; -1 = automatic
-	bool strategyConfirmed = false;  // the first complete draw with this strategy has finished
-	unsigned failedMethods = 0;      // bit N: method N failed in this run (never chosen again in this run)
-	// Shadow shapes: casters follow the object's transparency when possible (see LumenExt.cpp)
+	// Shadow shapes: casters follow the object's transparency when possible (see LumenExt_Casters.inl)
 	int shapeMode = 1;                 // 1 = silhouette from the object's image, 0 = bounding box
-	int shapeState = 0;                // 0 not used yet, 1 in use (awaiting confirmation), 2 confirmed, 3 disabled after a crash
-	bool shapeExtracted = false;       // at least one image mask has been read
 	int maskLayout = 2;                // bit layout of Fusion's 1-bit collision masks (lumen::MASK_*), measured at first use
 	bool maskInvert = false;           // true = a set bit means transparent
 	int maskLayoutSetting = 0;         // DebugShadowMask: 0 = measure, 1-3 = forced
@@ -63,21 +55,22 @@ struct LumenState {
 	int shapeFrom[4] = { 0, 0, 0, 0 }; // images by source: [0] box, [1] copy alpha, [2] copy mask, [3] bank mask
 	std::string shapeLast = "none";    // what the last image read looked like (DebugInformation)
 	std::map<int, std::shared_ptr<const lumen::PixelMask>> maskCache;   // by image bank ID; null = use the box
-	int levels = 16;                 // rectangles method: number of darkness steps (fewer = fewer blits)
-	int runCount = 0;                // rectangles strategy: number of blits per draw
 	int lastLightId = 0, nextAutoId = 1;
-	// Defaults for new lights (the "Default light" properties and their actions)
 	// What new lights start with: white, center fade 1 (even), depth into walls 16 px. Not properties: "On light created"
-	// sets other starting values (the hidden "Set default ..." actions still change these).
-	long logFilesWritten = 0;                // Create log file
-	std::chrono::steady_clock::time_point clockAt{};   // last Handle, for the engine's clock
+	// sets other starting values.
 	std::uint32_t defaultColor = 0xFFFFFF;   // 0xRRGGBB
 	float defaultFalloff = 1, defaultEdge = 16;
+	long logFilesWritten = 0;                // Create log file
+	std::chrono::steady_clock::time_point clockAt{};   // last Handle, for the engine's clock
 	std::string lastError;
 	std::wstring scratchW;           // backing store for text expressions
-	double lastRenderMs = 0, lastMaskMs = 0;
-	int maxUploadsPerSec = 0;        // 0 = no cap
-	int frameSkipMax = 3;            // light calculation frame skipping: most frames to skip after an expensive update
+	// Times in ms: the whole Handle, its light calculation, the graphics card pass (in Display) and the whole Display
+	double handleMs = 0, calcMs = 0, gpuMs = 0, drawMs = 0;
+	double gpuPrepMs = 0;            // building the frame description (rays, obstacle map) on the processor
+	double gpuFusionMs = 0, gpuOwnMs = 0;   // the pass split into Fusion's BeginRendering/EndRendering and Lumen's part
+	long gpuPasses = 0;
+	// Light calculation frame skipping: after an expensive update up to frameSkipMax frames reuse the last picture
+	int frameSkipMax = 3;
 	int skipLeft = 0;                // frames still to skip
 	long framesSkipped = 0;
 	lumen::View handleView;           // the view LumenHandle rendered (LumenDisplay catches up with it)
@@ -85,35 +78,8 @@ struct LumenState {
 	std::uint64_t movesAtHandle = 0;  // the engine's movesVersion as LumenHandle started (frame skipping)
 	bool handleSkipped = false;       // LumenHandle skipped the light calculation: LumenDisplay still catches up with moves
 	long displayCatchUps = 0;         // frames where objects moved after Handle and Display updated their lights and shadows
-	double lastCalcMs = 0, lastUploadMs = 0;   // the last light calculation; the last single texture upload
-	double avgFullMs = 0;                      // measured cost of one texture upload
-	bool measureCosts = true;                  // tests fix the costs instead
-	std::chrono::steady_clock::time_point lastUpload{};
-	double encodeMs = 0, writeMs = 0, loadMs = 0;   // last lightmap update, summed over its uploads
-	long uploads = 0, uploadsSkipped = 0, uploadsDeferred = 0, uploadedPixels = 0;
-	int lastUploads = 0;
-	int alphaPitch = 0;
-	long handles = 0, draws = 0;     // Handle() and Display() calls that drew (DebugInformation)
+	long handles = 0, draws = 0;      // Handle() and Display() calls that drew (DebugInformation)
 	int frameSurfaceChanges = 0;
-	bool softwareDisplay = false;    // Standard display mode (no Direct3D): Fusion keeps the old picture, so Lumen asks for full redraws
-	long redisplays = 0;
-	bool redisplayAsked = false;     // this frame's Handle asked for a full redraw
-	bool alwaysRedisplay = true;     // redraw every frame (Fusion draws Lumen on every frame in Standard mode, measured)
-	bool softDrawing = false;        // Standard mode: Lumen blends into the frame itself (experimental, Debug: Standard mode drawing 1)
-	bool softActive = false;         // ...and that works
-	long softDraws = 0;
-	int softZones = 0; long softZonePixels = 0;   // screen zones added by the last soft draw
-	bool softFullZone = false;       // zones span the whole width
-	bool askedPrev = false;          // the frame before asked for a full redraw
-	std::string frameTrace;          // Standard mode, first frames: A = full redraw asked, digit = draws (DebugInformation)
-	double drawMs = 0;               // the last Display() call
-	long zoneDraws = 0;              // Standard mode: draws Fusion clipped to a redrawn zone
-	std::string clipFull = "-", clipZone = "-";   // clip rectangles seen (DebugInformation)
-	long uniformMoves = 0;           // scrolls handled by moving the ambient-only picture (DebugInformation)
-	long drawsAtHandle = 0;          // draws counted at the previous Handle(), for draws per frame
-	int drawsLastFrame = 0;
-	bool gpuPremultiply = false;     // GPU method: output premultiplied colour (Debug: GPU premultiplied alpha)
-	bool gpuRaysAllowed = true;      // GPU method: the graphics card may cast the rays (Debug: GPU ray casting)
 	// What Lumen costs the machine, measured per second (DebugInformation "hardware", and warnings when something is too much)
 	struct Hardware {
 		std::chrono::steady_clock::time_point windowStart{};
@@ -157,14 +123,13 @@ struct LumenState {
 		long solidCells = 0;
 	};
 	std::map<long, ExtCaster> extCasters;        // by object (Fixed value)
-	int extGuard = 0, animGuard = 0;            // crash guards: 0 not used yet, 1 tried, 2 confirmed, -1 off (crashed before)
 	std::map<int, void*> extMaskFns;             // per object type: the extension's GetRunObjectCollisionMask (null: not found)
 	std::map<int, std::string> extMaskWhy;
 	std::string kpjNote = "extension table not checked";
 	std::string extLastNote = "none";        // what the last \"Make X cast shadows\" on an object found (DebugInformation)
 	double extRecheckMs = 0.25, lastExtMs = 0;
 	int precisionRequested = 2;              // Shadow precision (px) asked for
-	std::string precisionNote = "shadow precision 2 px";         // (light id, 0 = mask / 1 = projection)
+	std::string precisionNote = "shadow precision 2 px";
 	// light images read from Fusion's image bank, by (image number, quality); the least recently used that no light holds
 	// are let go when imageCacheBytes is over imageCacheLimit
 	struct CachedImage { std::shared_ptr<const lumen::LightImage> im; std::uint64_t used = 0; std::size_t bytes = 0; };
@@ -173,8 +138,6 @@ struct LumenState {
 	std::uint64_t imageTick = 0; long imagesLetGo = 0;
 	std::uint64_t imageUid = 0;
 	std::string imageNote = "none";
-	double gpuFusionMs = 0, gpuOwnMs = 0;   // GPU method: the pass split into Fusion's BeginRendering/EndRendering and Lumen's part
-	double gpuPrepMs = 0;            // GPU method: building the frame description (rays, obstacle map) on the CPU
 
 	LumenState(int fw, int fh, const lumen::Engine::Settings& s) : engine(fw, fh, s), frameW(fw), frameH(fh) {}
 	~LumenState();

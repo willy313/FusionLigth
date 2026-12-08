@@ -131,20 +131,9 @@ static std::shared_ptr<const lumen::LightImage> lightImageFor(Extension& e, Lume
 // The frames of animation `anim`, direction `dir` of an Active (image numbers), from Fusion's animation tables
 // (object common data -> AnimHeader -> Animation -> AnimDirection). A missing direction takes the nearest one, as Fusion
 // does. False and a reason when the tables cannot be read.
-static bool animationFramesRead(RunObject* ro, int anim, int dir, std::vector<int>& ids, std::string& why);
-static bool animationFrames(LumenState& S, RunObject* ro, int anim, int dir, std::vector<int>& ids, std::string& why) {
+static bool animationFrames(RunObject* ro, int anim, int dir, std::vector<int>& ids, std::string& why) {
 	ids.clear();
 	if (!ro) { why = "no object"; return false; }
-	if (S.animGuard == 0) {
-		if (guardDisabled("anim")) S.animGuard = -1; else { S.animGuard = 1; markGuard("anim", "tried"); }
-	}
-	if (S.animGuard < 0) { why = "an earlier run stopped while reading animation tables"; return false; }
-	struct Ok { LumenState& S; bool* r; ~Ok() { if (*r && S.animGuard == 1) { S.animGuard = 2; markGuard("anim", "ok"); } } };
-	bool result = false; Ok okMark{ S, &result };
-	result = animationFramesRead(ro, anim, dir, ids, why);
-	return result;
-}
-static bool animationFramesRead(RunObject* ro, int anim, int dir, std::vector<int>& ids, std::string& why) {
 #if defined(_WIN32) && defined(FUSION_INTERNAL_ACCESS)
 	HeaderObject* h = ro->get_rHo();
 	if (!h || h->hoType != (short)OBJ::ACTIVE) { why = "not an Active object"; return false; }
@@ -245,16 +234,7 @@ static void updateLightImages(Extension& e, LumenState& S) {
 	}
 }
 
-static bool shapeUsable(LumenState& S) {
-	if (S.shapeMode == 0 || S.shapeState == 3) return false;
-	if (S.shapeState == 0) {
-		if (shapeDisabledByFile()) { S.shapeState = 3; crumb("shape: disabled (an earlier run died while using it)"); return false; }
-		markShape("tried");
-		S.shapeState = 1;
-		crumb("shape: first use");
-	}
-	return true;
-}
+static bool shapeUsable(const LumenState& S) { return S.shapeMode != 0; }
 
 static bool objCaster(Extension& e, LumenState& S, long fixed, lumen::CasterInfo& ci) {
 	RunObject* ro = e.Runtime.RunObjPtrFromFixed((int)fixed);

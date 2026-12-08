@@ -35,7 +35,7 @@ template<class T> void release(T*& p) { if (p) { p->Release(); p = nullptr; } }
 struct FrameCB {
 	float originX, originY, pixel, cell;
 	float ambient, soft; UINT lightCount, tint;
-	float ambR, ambG, ambB, premultiply;
+	float ambR, ambG, ambB, pad0;
 	INT maskX, maskY, maskW, maskH;
 	float backdropHeight; UINT heights; float fxOn, shortMax;   // fxOn: 1 = cbFx_ holds the haze streaks and dust (b5); shortMax: the tallest short caster
 	UINT flareCount; float pad[3];   // lens flares in cbFlare_ (b6; 0: not bound)
@@ -281,7 +281,6 @@ public:
 		fc.originX = f.originX; fc.originY = f.originY; fc.pixel = f.pixel; fc.cell = f.cell;
 		fc.ambient = f.ambient; fc.soft = f.soft; fc.lightCount = (UINT)n; fc.tint = f.tint ? 1u : 0u;
 		fc.ambR = ((f.ambientColor >> 16) & 0xFF) / 255.0f; fc.ambG = ((f.ambientColor >> 8) & 0xFF) / 255.0f; fc.ambB = (f.ambientColor & 0xFF) / 255.0f;
-		fc.premultiply = f.premultiply ? 1.0f : 0.0f;
 		fc.maskX = f.maskX; fc.maskY = f.maskY; fc.maskW = f.fillMask ? f.maskW : 0; fc.maskH = f.fillMask ? f.maskH : 0;
 		fc.heights = heights ? 1u : 0u; fc.backdropHeight = heights ? f.backdropHeight : 0.0f; fc.shortMax = heights ? f.shortMax : 0.0f;
 		fxOn_ = false;   // haze streaks or dust on any light: their values go to cbFx_ (made the first time they are used)
