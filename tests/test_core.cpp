@@ -2406,10 +2406,58 @@ static void test_lens_flare() {
 	delete e0; delete e1;
 }
 
+static void test_emissive() {
+	// Emissive light: the light comes from the whole shape of an object. A bar 200 x 10, red on the left, blue on the right.
+	std::vector<std::uint32_t> px(200 * 10);
+	for (int y = 0; y < 10; ++y) for (int x = 0; x < 200; ++x) px[(size_t)y * 200 + x] = 0xFF000000u | (x < 100 ? 0xFF0000u : 0x0000FFu);
+	auto im = makeEmissiveImage(px.data(), 200, 10, 0.5f, 0.5f);
+	CHECK(im && im->size == 256 && im->srcW == 200 && im->srcH == 10);
+	CHECK(im && (im->px()[128 * 256 + 128] >> 24) == 255);             // on the shape: distance 0
+	CHECK(im && im->average == 0xFF00FF);                              // half red, half blue: at full strength
+	std::vector<std::uint32_t> clear(16 * 16, 0);
+	CHECK(!makeEmissiveImage(clear.data(), 16, 16, 0.5f, 0.5f));      // nothing solid: no shape
+	std::vector<std::uint32_t> dot(64 * 64, 0); dot[32 * 64 + 32] = 0xFFFFFFFFu; dot[32 * 64 + 33] = 0xFFFFFFFFu;
+	dot[33 * 64 + 32] = 0xFFFFFFFFu; dot[33 * 64 + 33] = 0xFFFFFFFFu;
+	auto di = makeEmissiveImage(dot.data(), 64, 64, 0.5f, 0.5f);       // distances: a corner is about 45 pixels from the dot
+	CHECK(di && std::fabs((1 - (di->px()[0] >> 24) / 255.0f) * di->distRange - 45.3f) < 2.5f);
+
+	auto frame = [&](Engine& e, GpuFrame& f) { e.render(View{ 0, 0, 800, 400 }); e.gpuFrame(f); };
+	auto cov = [](const GpuFrame& f, float wx, float wy) { return (int)(gpuReferencePixel(f, (int)((wx - f.originX) / f.pixel), (int)((wy - f.originY) / f.pixel)) >> 24); };
+	auto rgb = [](const GpuFrame& f, float wx, float wy) { return gpuReferencePixel(f, (int)((wx - f.originX) / f.pixel), (int)((wy - f.originY) / f.pixel)) & 0xFFFFFF; };
+	Engine e(800, 400, S(2));
+	e.setGpuMode(true); e.setTintEnabled(true);
+	Light l = mk(1, 400, 200, 50); l.edge = 0; e.setLight(l);
+	CHECK(e.setEmissive(1, im, 200, 10, 1.0f, false));
+	CHECK(!e.setEmissive(2, im, 200, 10, 1.0f, false));                // no such light
+	const Light* L = e.find(1);
+	CHECK(L->shape == SHAPE_EMISSIVE && L->emitRadius == 50 && std::fabs(L->radius - (50 + std::sqrt(100.0f * 100 + 5 * 5))) < 0.01f);
+	GpuFrame f; frame(e, f);
+	CHECK(cov(f, 480, 225) < 200);                                     // 20 above the bar near its end: lit (a light at the
+	CHECK(cov(f, 512, 200) < 200);                                     //   center reaches 50); 12 past its end: lit
+	CHECK(cov(f, 400, 260) == 255);                                    // 55 from the bar: dark
+	CHECK(cov(f, 560, 200) == 255);                                    // 60 past its end: dark
+	CHECK(cov(f, 450, 200) <= 2);                                      // on the bar: its glow, fully lit
+	CHECK(rgb(f, 450, 200) == 0 || cov(f, 450, 200) == 0);             // (nothing drawn: no tint on the object)
+	e.setEmissive(1, im, 200, 10, 0.0f, false); frame(e, f);
+	CHECK(cov(f, 450, 200) == 255 && cov(f, 480, 225) < 200);          // glow 0: the object itself unlit, around it as before
+	e.setEmissive(1, im, 200, 10, 1.0f, true); e.setLight([&] { Light n = *e.find(1); n.brightness = 0.5f; return n; }()); frame(e, f);
+	{
+		const std::uint32_t a = rgb(f, 330, 215), b = rgb(f, 470, 215);
+		CHECK(((a >> 16) & 0xFF) > (a & 0xFF) + 40);                   // over the red half: red light
+		CHECK((b & 0xFF) > ((b >> 16) & 0xFF) + 40);                   // over the blue half: blue
+	}
+	e.setEmissive(1, im, 200, 10, 1.0f, false); e.setBrightness(1, 1);
+	e.setRotation(1, 90); frame(e, f);                                 // turned with the object: the bar stands up
+	CHECK(cov(f, 400, 310) < 200 && cov(f, 400, 90) < 200);            // 10 past each end: lit
+	CHECK(cov(f, 480, 200) == 255);                                    // to the side, where its end was: dark
+	CHECK(e.setRadius(1, 80) && e.find(1)->emitRadius == 80 && e.find(1)->radius > 180);   // radius: from the shape's edge
+	CHECK(e.setShape(1, SHAPE_CIRCLE, 60) && !e.find(1)->emitImg && e.find(1)->shape == SHAPE_CIRCLE);   // a plain light again
+}
+
 int main() {
 	test_grid_counting(); test_grid_count_saturates(); test_open_light(); test_ambient(); test_shadow(); test_layers();
 	test_light_inside_caster();
-	test_light_against_wall(); test_heights(); test_two_short_shadows(); test_short_shadow_gaps(); test_short_shadow_on_top(); test_lens_flare(); test_covered_light(); test_culling_and_cache(); test_selective_invalidation();
+	test_light_against_wall(); test_heights(); test_two_short_shadows(); test_short_shadow_gaps(); test_short_shadow_on_top(); test_lens_flare(); test_emissive(); test_covered_light(); test_culling_and_cache(); test_selective_invalidation();
 	test_upsert_and_limits(); test_brightness_sum_clamps(); test_attachment(); test_dynamic_caster();
 	test_clear_obstacles_and_resize(); test_divisors(); test_set_divisor(); test_huge_radius(); test_shaped_casters(); test_resize_changes_cell();
 	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_backdrop_recheck(); test_align(); test_mask_decoders(); test_direct_writers(); test_gpu_matches_cpu(); test_uniform_scroll(); test_soft_compositor(); test_gpu_tiles_edges(); test_gpu_rays(); test_light_shapes(); test_light_images(); test_light_effects(); test_dust_and_streaks(); test_global_illumination(); test_area_light();

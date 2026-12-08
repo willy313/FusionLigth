@@ -355,11 +355,12 @@ public:
 					const ImageLayerState& l = L.layers[k];
 					const int slice = l.img ? imageSlot(l.img) : -1;
 					if (slice < 0) continue;
-					const UINT fl = 1u | (l.wrap ? 2u : 0u) | ((UINT)lightImageQuality(l.img->size) << 4) | ((UINT)slice << 8);
+					const UINT fl = 1u | (l.wrap ? 2u : 0u) | (l.emissive ? 4u : 0u) | ((UINT)lightImageQuality(l.img->size) << 4) | ((UINT)slice << 8);
 					float* e = &r[k * 12];
 					e[0] = l.u0; e[1] = l.v0; e[2] = l.cosA; e[3] = l.sinA;
 					std::memcpy(&e[4], &fl, 4); e[5] = l.lod; e[6] = l.hotX; e[7] = l.hotY;
 					e[8] = l.scaleX; e[9] = l.scaleY;
+					if (l.emissive) { e[8] = l.emitRadius; e[9] = l.emitScale; e[10] = l.glow; e[11] = l.emitPixel ? 1.0f : 0.0f; }   // (Emissive)
 					any = true;
 				}
 				if (any) { rec = (UINT)(layersData_.size() / 48) + 1; layersData_.insert(layersData_.end(), r, r + 48); }

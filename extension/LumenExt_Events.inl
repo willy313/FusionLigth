@@ -79,6 +79,26 @@ void Extension::CreateLightAtObject(int p0, RunObject* p1, float p2, float p3, f
 	lx->engine.attach(lx->lastLightId, fixed, p5, p6, true);   // follows the object; deleted when the object is destroyed
 }
 
+// An emissive light: a light on the object (as Create and attach light at object), whose light comes from the object's
+// whole shape (its image, followed every frame: updateEmitters).
+void Extension::CreateEmissiveLightAtObject(int p0, RunObject* p1, float p2, float p3, float p4, int p5) {
+	if (!p1) return;
+	LumenState& S = *lx;
+	const long fixed = Runtime.FixedFromRunObjPtr(p1);
+	CreateLightAtObject(p0, p1, p2, p3, 0, 0);
+	const int id = S.lastLightId;
+	const lumen::Light* L = S.engine.find(id);
+	if (!L || L->attachedObj != fixed) return;
+	if (L->shape != lumen::SHAPE_EMISSIVE) S.engine.setEmissive(id, nullptr, 1, 1, p4 / 100.0f, p5 == -2);
+	else S.engine.setEmissive(id, L->emitImg, L->sx * 2, L->sy * 2, p4 / 100.0f, p5 == -2);
+	S.engine.setRadius(id, p2);                                    // from the shape's edge
+	if (p5 >= 0) S.engine.setColor(id, fromColorRef((std::uint32_t)p5) & 0xFFFFFF);
+	else if (p5 == -2) S.engine.setColor(id, 0xFFFFFF);
+	LumenState::Emitter& m = S.emitters[id];
+	m = LumenState::Emitter(); m.objFixed = fixed; m.color = p5 < 0 ? p5 : 0;
+	updateEmitter(*this, S, id, m);                                // its shape now, not a frame late
+}
+
 void Extension::AttachLightToObject(int p0, RunObject* p1, float p2, float p3) {
 	if (!p1) return;
 	if (!lx->engine.attach(p0, Runtime.FixedFromRunObjPtr(p1), p2, p3, true)) fail(*lx, "Attach: no such light", p0);
@@ -508,18 +528,18 @@ int Extension::NumberOfLights() { return (int)lx->engine.lightCount(); }
 // Lights whose circle reaches the window (with the lightmap's small margin), as of the last update.
 int Extension::NumberOfLightsOnScreen() { return lx->engine.stats().lightsVisible; }
 const TCHAR* Extension::LightShape(int p0) {
-	static const char* names[] = { "circle", "ellipse", "rectangle", "cone" };
+	static const char* names[] = { "circle", "ellipse", "rectangle", "cone", "emissive" };
 	auto* l = lx->engine.find(p0);
-	return text(*lx, l && l->shape >= 0 && l->shape <= 3 ? names[l->shape] : "");
+	return text(*lx, l && l->shape >= 0 && l->shape <= 4 ? names[l->shape] : "");
 }
 float Extension::LightRotation(int p0) { auto* l = lx->engine.find(p0); return l ? l->rotation : 0.0f; }
 float Extension::LightRadiusX(int p0) {
 	auto* l = lx->engine.find(p0);
-	return !l ? 0.0f : (l->shape == lumen::SHAPE_ELLIPSE || l->shape == lumen::SHAPE_RECTANGLE) ? l->sx : l->radius;
+	return !l ? 0.0f : (l->shape == lumen::SHAPE_ELLIPSE || l->shape == lumen::SHAPE_RECTANGLE) ? l->sx : l->shape == lumen::SHAPE_EMISSIVE ? l->emitRadius : l->radius;
 }
 float Extension::LightRadiusY(int p0) {
 	auto* l = lx->engine.find(p0);
-	return !l ? 0.0f : (l->shape == lumen::SHAPE_ELLIPSE || l->shape == lumen::SHAPE_RECTANGLE) ? l->sy : l->radius;
+	return !l ? 0.0f : (l->shape == lumen::SHAPE_ELLIPSE || l->shape == lumen::SHAPE_RECTANGLE) ? l->sy : l->shape == lumen::SHAPE_EMISSIVE ? l->emitRadius : l->radius;
 }
 float Extension::LightConeWidth(int p0) { auto* l = lx->engine.find(p0); return l && l->shape == lumen::SHAPE_CONE ? l->sx : 0.0f; }
 static const lumen::LightLayer* imageLayer(LumenState& S, int id, int kind, int slot) {

@@ -398,6 +398,28 @@ int main() {
 		CHECK(r.second.find("tried 2\n") != std::string::npos && r.second.find("ok 2\n") != std::string::npos);
 		setenv("TMPDIR", dir1.c_str(), 1);
 	}
+	// ---- emissive light: the light comes from an object's whole shape (its image, size and angle followed every frame)
+	{
+		Frame fr; RunHeader r4; r4.rhFrame = &fr; EDITDATA ed4; RunObject self4;
+		Extension x(&r4, &self4, &ed4);
+		g_bank[7] = MockBankImage{ diamondRows(21), true, 0 };
+		RunObject obj = makeActive(0x30001, 300, 200, 21, 21, 7);
+		x.Runtime.objects[obj.fixed] = &obj;
+		x.CreateEmissiveLightAtObject(4, &obj, 40, 100, 50, -1);
+		const lumen::Light* L = x.lx->engine.find(4);
+		CHECK(L && L->shape == lumen::SHAPE_EMISSIVE && L->emitImg && L->glow == 0.5f && L->emitRadius == 40 && L->attachedObj == obj.fixed);
+		CHECK(L && L->emitImg && L->color == L->emitImg->average);            // -1: the object's average colour
+		CHECK(std::wcscmp(x.LightShape(4), L"emissive") == 0 && x.LightRadiusX(4) == 40.0f);
+		obj.roc.rcAngle = 45; obj.ho.x = 320; x.LumenHandle();
+		CHECK(x.LightX(4) == 320.0f && x.lx->engine.find(4)->rotation == 45.0f);   // follows the object and turns with it
+		x.CreateEmissiveLightAtObject(4, &obj, 60, 100, 100, -2);             // updated: radius, glow, each part its own colour
+		L = x.lx->engine.find(4);
+		CHECK(L->emitRadius == 60 && L->glow == 1.0f && L->emitPerPixel && L->color == 0xFFFFFF && x.NumberOfLights() == 1);
+		x.SetLightShapeCircle(4, 30); x.LumenHandle();
+		CHECK(x.lx->engine.find(4)->shape == lumen::SHAPE_CIRCLE && x.lx->emitters.empty());   // a plain light again
+		x.CreateEmissiveLightAtObject(-1, nullptr, 60, 100, 100, -1);         // null object: ignored
+		CHECK(x.NumberOfLights() == 1);
+	}
 	// ---- shadow shapes: casters follow the object's transparency
 	{
 		const std::string dirS = makeDir("lumen_shape");

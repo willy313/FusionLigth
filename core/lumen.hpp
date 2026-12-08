@@ -84,6 +84,12 @@ struct Light {
 	                             // for it). Objects lower than the light cast short shadows (see Engine::setObjectHeight).
 	// light images (see LightImage in lumen_gpu.hpp), two of each kind, combined by multiplying; no image = none
 	LightLayer masks[kLightImageLayers], projs[kLightImageLayers];
+	// emissive light (shape SHAPE_EMISSIVE, Engine::setEmissive): its object's shape image, its radius from the shape's
+	// edge (radius above is then the reach from the hot spot: this plus the object's farthest corner), glow (0..1: how
+	// bright the object itself is shown) and whether each part lights in its own colour. sx, sy: half the object's size.
+	std::shared_ptr<const LightImage> emitImg;
+	float emitRadius = 0, glow = 1;
+	bool emitPerPixel = false;
 	bool hasProjection() const { for (const auto& l : projs) if (l.img) return true; return false; }
 	bool imagesMove() const { for (int k = 0; k < kLightImageLayers; ++k) if (masks[k].moves() || projs[k].moves()) return true; return false; }
 	// Optional attachment to a Fusion object (Fixed value, 0 = none).
@@ -230,6 +236,12 @@ public:
 	bool setAreaFill(int id, float fadeSeconds, bool shadows, bool hideOutside = false);   // area light: fade time, the light
 	                                                                                     // drawn too, all light outside the fill hidden
 	bool setSpill(int id, float amount);        // light spill, 0..1
+	// Emissive light (Direct3D 11): the light comes from the whole shape of an object (its image, width x height pixels as
+	// shown, turning with the light's rotation round its hot spot, which sits on the light); radius: from the shape's
+	// edge; glow 0..1: how bright the object itself is shown; perPixel: each part lights in its own colour. Null image:
+	// no light (until there is one). A new shape (setShape) makes it a plain light again.
+	bool setEmissive(int id, std::shared_ptr<const LightImage> image, float width, float height, float glow, bool perPixel);
+	static float emissiveReach(const Light& L);   // its reach from the hot spot: emitRadius plus the farthest corner
 	// --- heights (z-axis), in pixels; all opt-in: lights have none, shadow casters and backdrops are full height ---
 	// A light with a height shines over shadow casters lower than itself: they cast a shadow that ends where the line from
 	// the light over their top reaches the floor, and never cover the light. Without heights nothing changes, and costs

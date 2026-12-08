@@ -239,7 +239,8 @@ bool Engine::sameShape(const Light& a, const Light& b) {
 		a.areaShadows == b.areaShadows && a.areaHide == b.areaHide && a.spill == b.spill && a.hazeStreaks == b.hazeStreaks &&
 		a.dust == b.dust && a.dustSizeMin == b.dustSizeMin && a.dustSizeMax == b.dustSizeMax && a.dustSpeedMin == b.dustSpeedMin &&
 		a.dustSpeedMax == b.dustSpeedMax && a.dustDirection == b.dustDirection && a.dustBrightness == b.dustBrightness &&
-		a.flare == b.flare && a.flareSize == b.flareSize && a.flarePoints == b.flarePoints;
+		a.flare == b.flare && a.flareSize == b.flareSize && a.flarePoints == b.flarePoints &&
+		a.emitImg == b.emitImg && a.emitRadius == b.emitRadius && a.glow == b.glow && a.emitPerPixel == b.emitPerPixel;
 }
 
 bool Engine::setLight(const Light& l) {
@@ -273,10 +274,23 @@ const Light* Engine::find(int id) const { auto it = lights_.find(id); return it 
 bool Engine::setPosition(int id, float x, float y) { LUMEN_EDIT(id, n.x = x; n.y = y) }
 bool Engine::setRadius(int id, float r) {
 	// the reach; an ellipse or rectangle keeps its proportions
+	// (an emissive light: from its shape's edge)
+	if (const Light* L = find(id)) if (L->shape == SHAPE_EMISSIVE) { LUMEN_EDIT(id, n.emitRadius = std::max(1.0f, r); n.radius = emissiveReach(n)) }
 	LUMEN_EDIT(id, const float k = std::max(1.0f, r) / std::max(1.0f, n.radius); if (n.shape == SHAPE_ELLIPSE || n.shape == SHAPE_RECTANGLE) { n.sx *= k; n.sy *= k; } n.radius = std::max(1.0f, r))
+}
+float Engine::emissiveReach(const Light& L) {
+	const float hx = L.emitImg ? L.emitImg->hotX : 0.5f, hy = L.emitImg ? L.emitImg->hotY : 0.5f;
+	const float cx = 2 * L.sx * std::max(hx, 1 - hx), cy = 2 * L.sy * std::max(hy, 1 - hy);
+	return L.emitRadius + std::sqrt(cx * cx + cy * cy);
+}
+bool Engine::setEmissive(int id, std::shared_ptr<const LightImage> image, float width, float height, float glow, bool perPixel) {
+	LUMEN_EDIT(id, if (n.shape != SHAPE_EMISSIVE) n.emitRadius = n.radius; n.shape = SHAPE_EMISSIVE; n.emitImg = std::move(image);
+	           n.sx = std::max(0.5f, std::fabs(width) * 0.5f); n.sy = std::max(0.5f, std::fabs(height) * 0.5f);
+	           n.glow = std::max(0.0f, std::min(1.0f, glow)); n.emitPerPixel = perPixel; n.radius = emissiveReach(n))
 }
 bool Engine::setShape(int id, int shape, float a, float b) {
 	a = std::max(1.0f, a); b = std::max(1.0f, b);
+	{ auto e = lights_.find(id); if (e != lights_.end() && e->second.emitImg) { e->second.emitImg.reset(); dirty_ = true; } }   // (no longer emissive)
 	if (shape == SHAPE_ELLIPSE) { LUMEN_EDIT(id, n.shape = SHAPE_ELLIPSE; n.sx = a; n.sy = b; n.radius = std::max(a, b)) }
 	if (shape == SHAPE_RECTANGLE) { LUMEN_EDIT(id, n.shape = SHAPE_RECTANGLE; n.sx = a; n.sy = b; n.radius = std::sqrt(a * a + b * b)) }
 	if (shape == SHAPE_CONE) { LUMEN_EDIT(id, n.shape = SHAPE_CONE; n.radius = a; n.sx = std::min(360.0f, b); n.sy = 0) }
@@ -340,6 +354,17 @@ void Engine::imageLayers(const Light& L, float pixel, ImageLayerState out[kLight
 		o.img = l.img.get(); o.u0 = u; o.v0 = v; o.cosA = std::cos(a); o.sinA = std::sin(a); o.wrap = l.tile;
 		o.hotX = l.img->hotX; o.hotY = l.img->hotY; o.scaleX = l.scaleX; o.scaleY = l.scaleY;
 		o.lod = lightImageLod(l.img->size, ex * std::fabs(l.scaleX), ey * std::fabs(l.scaleY), pixel);
+	}
+	if (L.shape == SHAPE_EMISSIVE) {   // its shape image in place of the first mask (emissiveFactor)
+		ImageLayerState& o = out[0];
+		o = ImageLayerState();
+		if (const LightImage* im = L.emitImg.get()) {
+			o.img = im; o.emissive = true; o.hotX = im->hotX; o.hotY = im->hotY;
+			o.lod = lightImageLod(im->size, L.sx, L.sy, pixel);
+			o.emitRadius = L.emitRadius; o.glow = L.glow; o.emitPixel = L.emitPerPixel;
+			// frame pixels per unit of the image's distance: its range in source pixels, times the shown size over the source
+			o.emitScale = im->distRange * 0.5f * (2 * L.sx / std::max(1, im->srcW) + 2 * L.sy / std::max(1, im->srcH));
+		}
 	}
 }
 void Engine::setGlobalIllumination(float strength, float reach) {
@@ -1314,7 +1339,9 @@ float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) con
 		const float dx = x - L.x, dy = y - L.y, dist = std::sqrt(dx * dx + dy * dy);
 		if (dist >= L.radius) continue;
 		const ShapeParams sp = makeShapeParams(L.shape, L.radius, L.sx, L.sy, L.rotation, L.softness, L.falloff);
-		const float shape = lightShapeFactor(sp, dx, dy, dist);
+		ImageLayerState lay[kLightImageSlots]; imageLayers(L, (float)s_.divisor, lay);
+		float erg[3], on;
+		const float shape = gpuMode_ && L.shape == SHAPE_EMISSIVE ? emissiveFactor(sp, lay[0], dx, dy, erg, on) : lightShapeFactor(sp, dx, dy, dist);
 		if (shape <= 0) continue;
 		// shadow: rays from the light towards the point (as the ray table, without its spacing), the same edge tolerances
 		const float maxDist = L.radius + C + L.edge;
@@ -1352,7 +1379,6 @@ float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) con
 		}
 		if (vis <= 0) continue;
 		float prgb[3];
-		ImageLayerState lay[kLightImageSlots]; imageLayers(L, (float)s_.divisor, lay);
 		const float img = lightImageFactor(sp, lay, dx, dy, prgb);
 		lit += std::min(1.0f, std::max(0.0f, L.brightness * shape * vis * img));
 	}

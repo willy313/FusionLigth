@@ -17,7 +17,9 @@ namespace lumen {
 constexpr int kGpuMaxLights = 1024;  // lights per frame the shader takes (constant buffer: 64 bytes each, 64 KB at most)
 
 // Light shapes. The shape is the area the light covers; shadows are always cast from the light's centre.
-enum LightShape { SHAPE_CIRCLE = 0, SHAPE_ELLIPSE = 1, SHAPE_RECTANGLE = 2, SHAPE_CONE = 3 };
+// SHAPE_EMISSIVE: the light comes from an object's whole shape (emissiveFactor; Direct3D 11 graphics card shading only,
+// elsewhere a circle round its center); p0, p1 = half the object's width and height.
+enum LightShape { SHAPE_CIRCLE = 0, SHAPE_ELLIPSE = 1, SHAPE_RECTANGLE = 2, SHAPE_CONE = 3, SHAPE_EMISSIVE = 4 };
 struct ShapeParams {
 	int shape = SHAPE_CIRCLE;
 	float radius = 1;           // reach: circle radius, cone length, the farthest point of an ellipse or rectangle
@@ -76,6 +78,11 @@ struct LightImage {
 	// the image's hot spot (as set in Fusion's image editor), in image widths from its top-left corner: it sits on the
 	// light's center, and the image turns around it
 	float hotX = 0.5f, hotY = 0.5f;
+	// emissive shape images (makeEmissiveImage): alpha = 1 - distance to the shape / distRange (in pixels of the source
+	// image, srcW x srcH), rgb = the colour of the shape's nearest pixel; average = its colour at full strength, 0xRRGGBB
+	float distRange = 0;
+	int srcW = 0, srcH = 0;
+	std::uint32_t average = 0xFFFFFF;
 	const std::vector<std::uint32_t>& px() const { return mips[0]; }
 	std::size_t bytes() const { std::size_t n = 0; for (const auto& m : mips) n += m.size() * 4; return n; }
 	// Makes the smaller copies from level 0 (each pixel the average of the 2 x 2 under it, colour weighted by alpha).
@@ -145,6 +152,11 @@ struct ImageLayerState {
 	const LightImage* img = nullptr;
 	float u0 = 0, v0 = 0, cosA = 1, sinA = 0, lod = 0, hotX = 0.5f, hotY = 0.5f, scaleX = 1, scaleY = 1;
 	bool wrap = false;
+	// an emissive light's shape image (layer 0 of a SHAPE_EMISSIVE light, in place of its first mask; emissiveFactor):
+	// its radius (from the shape's edge), frame pixels per unit of distance in the image, glow (0..1: the object itself)
+	// and whether each part lights in its own colour
+	bool emissive = false, emitPixel = false;
+	float emitRadius = 0, emitScale = 0, glow = 0;
 };
 // Where in a layer's image (u, v, in image widths) a point of the light lands (cu, cv: from the light's center, in the
 // light's widths): moved by the position, shrunk by the scale, then turned about the hot spot. (The shader does the same.)
@@ -165,7 +177,7 @@ inline float lightImageLod(int size, float extentX, float extentY, float pixel) 
 inline float lightImageFactor(const ShapeParams& p, const ImageLayerState* layers, float dx, float dy, float rgb[3]) {
 	rgb[0] = rgb[1] = rgb[2] = 1;
 	bool any = false;
-	for (int k = 0; k < kLightImageSlots; ++k) if (layers[k].img) any = true;
+	for (int k = 0; k < kLightImageSlots; ++k) if (layers[k].img && !layers[k].emissive) any = true;
 	if (!any) return 1;
 	const float lx = dx * p.cosR - dy * p.sinR, ly = dx * p.sinR + dy * p.cosR;
 	const bool box = p.shape == SHAPE_ELLIPSE || p.shape == SHAPE_RECTANGLE;
@@ -175,7 +187,7 @@ inline float lightImageFactor(const ShapeParams& p, const ImageLayerState* layer
 	bool proj = false;
 	for (int n = 0; n < kLightImageSlots; ++n) {
 		const ImageLayerState& L = layers[n];
-		if (!L.img) continue;
+		if (!L.img || L.emissive) continue;
 		float u, v; lightImageUV(L, cu, cv, u, v);
 		sampleLightImage(*L.img, u, v, L.lod, L.wrap, s);
 		if (n < kLightImageLayers) {     // a mask: transparent and white let light through, black blocks it, grey dims it
@@ -192,6 +204,98 @@ inline float lightImageFactor(const ShapeParams& p, const ImageLayerState* layer
 		if (m > 0) { rgb[0] = pr / m; rgb[1] = pg / m; rgb[2] = pb / m; }
 	}
 	return k;
+}
+// Emissive light (SHAPE_EMISSIVE): how much of it reaches offset (dx, dy) from its hot spot, before brightness and
+// shadows. The distance d to the object's shape (its image laid over it, turning with the light; outside the image the
+// distance to it plus the distance at its nearest point) fades as a light's distance to its center does, over
+// emitRadius; on the object itself (within a pixel of its edge, `on`) it is the glow. rgb: the colour of the shape's
+// nearest part (brightest channel 1) when each part lights in its own colour, else white. No image: no light.
+inline float emissiveFactor(const ShapeParams& p, const ImageLayerState& e, float dx, float dy, float rgb[3], float& on) {
+	rgb[0] = rgb[1] = rgb[2] = 1; on = 0;
+	if (!e.img || !(e.emitRadius > 0)) return 0;
+	const float lx = dx * p.cosR - dy * p.sinR, ly = dx * p.sinR + dy * p.cosR;
+	const float u = e.hotX + lx / (2 * p.p0), v = e.hotY + ly / (2 * p.p1);
+	const float cu = (std::min)(1.0f, (std::max)(0.0f, u)), cv = (std::min)(1.0f, (std::max)(0.0f, v));
+	const float ox = (u - cu) * 2 * p.p0, oy = (v - cv) * 2 * p.p1;
+	float s[4]; sampleLightImage(*e.img, cu, cv, e.lod, false, s);
+	const float d = std::sqrt(ox * ox + oy * oy) + (1 - s[3]) * e.emitScale;
+	const float t = d / e.emitRadius;
+	const float fade = t >= 1 ? 0.0f : p.falloff == 1 ? 1 - t : p.falloff == 2 ? (1 - t) * (1 - t) : std::pow(1 - t, p.falloff);
+	on = (std::min)(1.0f, (std::max)(0.0f, 1 - d));
+	if (e.emitPixel) {
+		const float m = (std::max)(s[0], (std::max)(s[1], s[2]));
+		if (m > 0) { rgb[0] = s[0] / m; rgb[1] = s[1] / m; rgb[2] = s[2] / m; }
+	}
+	return fade + (e.glow - fade) * on;
+}
+// An emissive light's shape image from an object's image (argb, 0xAARRGGBB, w x h pixels; hot spot in image widths):
+// shrunk to the smallest light image size that holds it (at most maxSize), then for each of its pixels the nearest pixel
+// of the shape (alpha at least half), by its distance in source pixels (two sweeps each way that pass the nearest shape
+// pixel on: within a pixel or so of exact). Null when nothing of the image is solid.
+inline std::shared_ptr<LightImage> makeEmissiveImage(const std::uint32_t* argb, int w, int h, float hotX, float hotY, int maxSize = 256) {
+	if (!argb || w <= 0 || h <= 0) return nullptr;
+	int T = kLightImageSizes[0];
+	while (T < (std::max)(w, h) && T < maxSize && T < kLightImageSizes[kLightImageQualities - 1]) T *= 2;
+	std::vector<std::uint32_t> px((size_t)T * T);
+	std::vector<int> near((size_t)T * T, -1);
+	double ar = 0, ag = 0, ab = 0, an = 0;
+	for (int ty = 0; ty < T; ++ty) {   // each pixel: the average of the source pixels under it, colour weighted by alpha
+		const int y0 = ty * h / T, y1 = (std::max)(y0 + 1, (ty + 1) * h / T);
+		for (int tx = 0; tx < T; ++tx) {
+			const int x0 = tx * w / T, x1 = (std::max)(x0 + 1, (tx + 1) * w / T);
+			double sa = 0, sr = 0, sg = 0, sb = 0; int n = 0;
+			for (int y = y0; y < y1 && y < h; ++y)
+				for (int x = x0; x < x1 && x < w; ++x) {
+					const std::uint32_t c = argb[(size_t)y * w + x];
+					const double al = (c >> 24) / 255.0;
+					sa += al; sr += al * ((c >> 16) & 0xFF); sg += al * ((c >> 8) & 0xFF); sb += al * (c & 0xFF); ++n;
+				}
+			const size_t i = (size_t)ty * T + tx;
+			if (n && sa / n >= 0.5) {
+				const std::uint32_t R = (std::uint32_t)(sr / sa + 0.5), G = (std::uint32_t)(sg / sa + 0.5), B = (std::uint32_t)(sb / sa + 0.5);
+				px[i] = (R << 16) | (G << 8) | B; near[i] = (int)i;
+				ar += sr; ag += sg; ab += sb; an += sa;
+			}
+		}
+	}
+	if (an <= 0) return nullptr;
+	const float sx = (float)w / T, sy = (float)h / T;   // source pixels per pixel
+	auto dist2 = [&](int x, int y, int k) { const float ddx = (x - k % T) * sx, ddy = (y - k / T) * sy; return ddx * ddx + ddy * ddy; };
+	auto pass = [&](int x, int y, int nx, int ny, float& best, int& bk) {
+		if (nx < 0 || ny < 0 || nx >= T || ny >= T) return;
+		const int k = near[(size_t)ny * T + nx];
+		if (k < 0) return;
+		const float d = dist2(x, y, k);
+		if (bk < 0 || d < best) { best = d; bk = k; }
+	};
+	for (int round = 0; round < 2; ++round) {
+		for (int y = 0; y < T; ++y)
+			for (int x = 0; x < T; ++x) {
+				int& k = near[(size_t)y * T + x]; float best = k >= 0 ? dist2(x, y, k) : 0;
+				pass(x, y, x - 1, y, best, k); pass(x, y, x - 1, y - 1, best, k); pass(x, y, x, y - 1, best, k); pass(x, y, x + 1, y - 1, best, k);
+			}
+		for (int y = T - 1; y >= 0; --y)
+			for (int x = T - 1; x >= 0; --x) {
+				int& k = near[(size_t)y * T + x]; float best = k >= 0 ? dist2(x, y, k) : 0;
+				pass(x, y, x + 1, y, best, k); pass(x, y, x + 1, y + 1, best, k); pass(x, y, x, y + 1, best, k); pass(x, y, x - 1, y + 1, best, k);
+			}
+	}
+	auto out = std::make_shared<LightImage>();
+	out->size = T; out->hotX = hotX; out->hotY = hotY; out->srcW = w; out->srcH = h;
+	out->distRange = (std::max)(1.0f, std::sqrt((float)w * w + (float)h * h));
+	out->mips.assign(1, std::vector<std::uint32_t>((size_t)T * T));
+	for (int y = 0; y < T; ++y)
+		for (int x = 0; x < T; ++x) {
+			const size_t i = (size_t)y * T + x;
+			const int k = near[i];
+			const float d = std::sqrt(dist2(x, y, k));
+			const std::uint32_t A = (std::uint32_t)(std::min)(255.0f, (std::max)(0.0f, (1 - d / out->distRange) * 255 + 0.5f));
+			out->mips[0][i] = (A << 24) | px[(size_t)k];
+		}
+	out->buildMips();
+	const double m = (std::max)(ar, (std::max)(ag, ab));
+	if (m > 0) out->average = ((std::uint32_t)(ar / m * 255 + 0.5) << 16) | ((std::uint32_t)(ag / m * 255 + 0.5) << 8) | (std::uint32_t)(ab / m * 255 + 0.5);
+	return out;
 }
 // A light's colour (0xRRGGBB) times a projection colour (0..1 per channel).
 inline std::uint32_t tintColor(std::uint32_t color, const float rgb[3]) {
@@ -640,7 +744,8 @@ inline float gpuLightValue(const GpuFrame& f, const GpuLight& L, float wx, float
 	const float kPi = 3.14159265358979f;
 	const float dx = wx - L.x, dy = wy - L.y, dist = std::sqrt(dx * dx + dy * dy);
 	if (dist >= L.radius) return 0;
-	const float shape = lightShapeFactor(L.sp, dx, dy, dist);
+	float erg[3] = { 1, 1, 1 }, on = 0;            // an emissive light: the colour of its shape's part there, on the object
+	const float shape = L.sp.shape == SHAPE_EMISSIVE ? emissiveFactor(L.sp, L.layers[0], dx, dy, erg, on) : lightShapeFactor(L.sp, dx, dy, dist);
 	if (shape <= 0) return 0;                       // outside the light's shape (a cone's sides, an ellipse's rim)
 	float vis = 1;
 	if (L.rays > 0) {
@@ -696,7 +801,8 @@ inline float gpuLightValue(const GpuFrame& f, const GpuLight& L, float wx, float
 	float prgb[3];
 	const float img = lightImageFactor(L.sp, L.layers, dx, dy, prgb);
 	const float v = (std::min)(1.0f, (std::max)(0.0f, L.brightness * shape * vis * img));
-	rgb[0] = ((L.color >> 16) & 0xFF) / 255.0f * prgb[0]; rgb[1] = ((L.color >> 8) & 0xFF) / 255.0f * prgb[1]; rgb[2] = (L.color & 0xFF) / 255.0f * prgb[2];
+	rgb[0] = ((L.color >> 16) & 0xFF) / 255.0f * prgb[0] * erg[0]; rgb[1] = ((L.color >> 8) & 0xFF) / 255.0f * prgb[1] * erg[1]; rgb[2] = (L.color & 0xFF) / 255.0f * prgb[2] * erg[2];
+	for (int c = 0; c < 3; ++c) rgb[c] += (1 - rgb[c]) * on;   // the object itself is shown as drawn (its glow, untinted)
 	return v;
 }
 

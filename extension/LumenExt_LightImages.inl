@@ -16,6 +16,50 @@ static void trimImageCache(LumenState& S) {
 		++S.imagesLetGo;
 	}
 }
+// An emissive light's shape image (lumen::makeEmissiveImage) of Fusion image imageId, kept in the light image cache
+// (its quality key -1). Null when the image cannot be read or has nothing solid.
+static std::shared_ptr<const lumen::LightImage> emissiveImageFor(Extension& e, LumenState& S, int imageId) {
+	auto it = S.imageCache.find({ imageId, -1 });
+	if (it != S.imageCache.end()) { it->second.used = ++S.imageTick; return it->second.im; }
+	std::shared_ptr<lumen::LightImage> out;
+#ifdef FUSION_INTERNAL_ACCESS
+	cSurface bank;
+	if (imageId > 0 && LockImageSurface(e.rhPtr->rhIdAppli, (ULONG)imageId, bank, (int)LockImageSurfaceMode::ReadBlitOnly)) {
+		const int w = bank.GetWidth(), h = bank.GetHeight();
+		const bool hasAlpha = bank.HasAlpha() != FALSE;
+		const COLORREF key = bank.GetTransparentColor();
+		cSurface mem;
+		if (w > 0 && h > 0 && w <= 4096 && h <= 4096 && copyToMemory(bank, mem, hasAlpha)) {
+			std::vector<std::uint32_t> src((size_t)w * h);
+			std::uint8_t* a = hasAlpha ? mem.LockAlpha() : nullptr;
+			const int ap = a ? mem.GetAlphaPitch() : 0;
+			for (int y = 0; y < h; ++y)
+				for (int x = 0; x < w; ++x) {
+					COLORREF c = 0; mem.GetPixel(x, y, c);
+					const std::uint32_t al = a ? a[(size_t)y * ap + x] : (c == key ? 0u : 255u);
+					src[(size_t)y * w + x] = (al << 24) | ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF);   // COLORREF is 0xBBGGRR
+				}
+			if (a) mem.UnlockAlpha();
+			float hx = 0.5f, hy = 0.5f;
+			Img info = {};
+			if (GetImageInfos(e.rhPtr->rhIdAppli, (ULONG)imageId, &info) && info.imgWidth > 0 && info.imgHeight > 0) {
+				hx = (float)info.imgXSpot / info.imgWidth; hy = (float)info.imgYSpot / info.imgHeight;
+			}
+			out = lumen::makeEmissiveImage(src.data(), w, h, hx, hy);
+			if (out) out->uid = ++S.imageUid;
+		}
+		UnlockImageSurface(bank);
+	}
+#else
+	(void)e;
+#endif
+	LumenState::CachedImage& c = S.imageCache[{ imageId, -1 }];   // (also a failed read: not tried again every frame)
+	c.im = out; c.used = ++S.imageTick; c.bytes = out ? out->bytes() : 0;
+	S.imageCacheBytes += c.bytes;
+	trimImageCache(S);
+	return out;
+}
+
 static std::shared_ptr<const lumen::LightImage> lightImageFor(Extension& e, LumenState& S, int imageId, int quality) {
 	quality = (std::max)(0, (std::min)(lumen::kLightImageQualities - 1, quality));
 	auto it = S.imageCache.find({ imageId, quality });
@@ -139,6 +183,39 @@ static bool animationFramesRead(RunObject* ro, int anim, int dir, std::vector<in
 // slotKey = kind x 2 + slot (kind 0 = mask, 1 = projection)
 static void applyLightImage(LumenState& S, int lightId, int slotKey, std::shared_ptr<const lumen::LightImage> im) {
 	if (slotKey / 2 == 0) S.engine.setMask(lightId, slotKey % 2, std::move(im)); else S.engine.setProjection(lightId, slotKey % 2, std::move(im));
+}
+
+// Every frame: emissive lights take their object's image, shown size and angle (only changes are passed on).
+static void updateEmitter(Extension& e, LumenState& S, int id, LumenState::Emitter& m) {
+	const lumen::Light* L = S.engine.find(id);
+	RunObject* ro = e.Runtime.RunObjPtrFromFixed((int)m.objFixed);
+	if (!ro) return;
+	int img = 0; float w = 0, h = 0, angle = 0;
+	if (rCom* roc = ro->get_roc()) {
+		img = (int)roc->get_image();
+		angle = roc->rcAngle;
+#ifdef FUSION_INTERNAL_ACCESS
+		Img info = {};
+		if (img > 0 && GetImageInfos(e.rhPtr->rhIdAppli, (ULONG)img, &info)) { w = info.imgWidth * std::fabs(roc->get_scaleX()); h = info.imgHeight * std::fabs(roc->get_scaleY()); }
+#endif
+	}
+	if (w <= 0 || h <= 0) { HeaderObject* ho = ro->get_rHo(); w = (float)ho->get_ImgWidth(); h = (float)ho->get_ImgHeight(); }
+	if (img == m.lastImg && w == m.w && h == m.h && angle == m.angle && L->shape == lumen::SHAPE_EMISSIVE) return;
+	const bool newImg = img != m.lastImg;
+	m.lastImg = img; m.w = w; m.h = h; m.angle = angle;
+	auto im = img > 0 ? emissiveImageFor(e, S, img) : nullptr;
+	S.engine.setEmissive(id, im, w, h, L->glow, L->emitPerPixel);
+	S.engine.setRotation(id, angle);
+	if (newImg && m.color == -1 && im) S.engine.setColor(id, im->average);
+}
+static void updateEmitters(Extension& e, LumenState& S) {
+	for (auto it = S.emitters.begin(); it != S.emitters.end();) {
+		const lumen::Light* L = S.engine.find(it->first);
+		// gone, or made a plain light again (a new shape)
+		if (!L || L->shape != lumen::SHAPE_EMISSIVE) { it = S.emitters.erase(it); continue; }
+		updateEmitter(e, S, it->first, it->second);
+		++it;
+	}
 }
 
 // Once per frame: every light image player shows the frame its own clock is at, or the image its object shows now.

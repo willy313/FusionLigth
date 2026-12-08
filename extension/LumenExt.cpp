@@ -184,6 +184,7 @@ REFLAG Extension::LumenHandle() {
 	S.movesAtHandle = S.engine.movesVersion();   // objects or attached lights moved since: never skipped (below)
 	S.engine.updateAttachments([this](long o, float& x, float& y) { return objPos(*this, o, x, y); });
 	updateLightImages(*this, S);
+	if (!S.emitters.empty()) updateEmitters(*this, S);
 	updateExtCasters(*this, S);
 	S.engine.updateCasters([this, &S](long o, lumen::CasterInfo& ci) { return objCaster(*this, S, o, ci); });
 	scanBackdrops(*this, S, v);

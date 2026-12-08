@@ -269,7 +269,7 @@ float LightImages(LightData L, float2 dv, out float3 rgb)
 	{
 		const float4 t = gLayers.Load(base + 3 * n), i = gLayers.Load(base + 3 * n + 1), sc = gLayers.Load(base + 3 * n + 2);
 		const uint fl = asuint(i.x);
-		if ((fl & 1) == 0) continue;
+		if ((fl & 1) == 0 || (fl & 4) != 0) continue;   // (4: an emissive light's shape, see Emissive)
 		const float dx = (cu - t.x) / sc.x + 0.5 - i.z, dy = (cv - t.y) / sc.y + 0.5 - i.w;   // lightImageUV
 		const float u = i.z + dx * t.z - dy * t.w, v = i.w + dx * t.w + dy * t.z;
 		const bool wrap = (fl & 2) != 0;
@@ -292,6 +292,35 @@ float LightImages(LightData L, float2 dv, out float3 rgb)
 		if (m > 0) rgb = p / m;
 	}
 	return k;
+}
+
+// emissiveFactor in core/lumen_gpu.hpp: an emissive light (shape 4) at offset dv from its hot spot; its shape image is
+// layer 0 of its record (flags bit 2; entry 2 = radius from the shape's edge, frame pixels per unit of distance, glow,
+// 1 = each part in its own colour). rgb: that part's colour; on: how much the pixel is on the object itself.
+float Emissive(LightData L, float2 dv, out float3 rgb, out float on)
+{
+	rgb = float3(1, 1, 1); on = 0;
+	const uint rec = (L.c.z >> 8) & 0xFFFF;
+	if (rec == 0) return 0;
+	const uint base = (rec - 1) * 12;
+	const float4 i = gLayers.Load(base + 1), e = gLayers.Load(base + 2);
+	const uint fl = asuint(i.x);
+	if ((fl & 5) != 5 || !(e.x > 0)) return 0;
+	const float lx = dv.x * L.d.z - dv.y * L.d.w, ly = dv.x * L.d.w + dv.y * L.d.z;
+	const float u = i.z + lx / (2 * L.d.x), v = i.w + ly / (2 * L.d.y);
+	const float cu = saturate(u), cv = saturate(v);
+	const float2 o = float2((u - cu) * 2 * L.d.x, (v - cv) * 2 * L.d.y);
+	const float4 s = SampleLayer((fl >> 4) & 7, float3(cu, cv, (float)((fl >> 8) & 0xFFFF)), i.y, false);
+	const float d = length(o) + (1 - s.a) * e.y;
+	const float t = d / e.x;
+	const float fade = t >= 1 ? 0 : (L.b.x == 1) ? 1 - t : (L.b.x == 2) ? (1 - t) * (1 - t) : pow(1 - t, L.b.x);
+	on = saturate(1 - d);
+	if (e.w > 0)
+	{
+		const float m = max(s.r, max(s.g, s.b));
+		if (m > 0) rgb = s.rgb / m;
+	}
+	return fade + (e.z - fade) * on;
 }
 
 // One triangle that covers the whole target.
@@ -456,7 +485,11 @@ float LightValue(uint row, float2 w, out float3 rgb)
 	const float2 dv = w - L.a.xy;
 	const float dist = length(dv);
 	if (dist >= L.a.z) return 0;
-	const float shapeV = LightShape(L, dv, dist);
+	float3 erg = float3(1, 1, 1);   // an emissive light: the colour of its shape's part there, and on the object
+	float on = 0;
+	float shapeV;
+	if ((L.c.z & 0xFF) == 4) shapeV = Emissive(L, dv, erg, on);
+	else shapeV = LightShape(L, dv, dist);
 	if (shapeV <= 0) return 0;
 	float vis = 1;
 	const int rays = LightRays(L);
@@ -513,7 +546,8 @@ float LightValue(uint row, float2 w, out float3 rgb)
 	float3 prgb;
 	const float img = LightImages(L, dv, prgb);
 	const float v = saturate(L.a.w * shapeV * vis * img);
-	rgb = float3((L.c.x >> 16) & 0xFF, (L.c.x >> 8) & 0xFF, L.c.x & 0xFF) / 255.0 * prgb;
+	rgb = float3((L.c.x >> 16) & 0xFF, (L.c.x >> 8) & 0xFF, L.c.x & 0xFF) / 255.0 * prgb * erg;
+	rgb += (float3(1, 1, 1) - rgb) * on;   // the object itself is shown as drawn (its glow, untinted)
 	return v;
 }
 

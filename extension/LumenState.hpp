@@ -137,6 +137,10 @@ struct LumenState {
 		int current = -1;                                             // frame shown now
 	};
 	std::map<std::pair<int, int>, ImagePlayer> imagePlayers;
+	// Emissive lights (Create emissive light at object): the object each follows (its image, size and angle, read every
+	// frame); colour: -1 = the image's average, -2 = each part its own (the light then white), else fixed (set once)
+	struct Emitter { long objFixed = 0; int color = -1; int lastImg = -1; float w = 0, h = 0, angle = 0; };
+	std::map<int, Emitter> emitters;
 	// Other extensions' objects that cast shadows through their collision mask (Fusion's GetRunObjectCollisionMask),
 	// kept as tiles of 16 x 16 grid cells (one bit per cell) so changes are patched tile by tile
 	struct ExtCaster {
