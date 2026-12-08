@@ -405,19 +405,24 @@ int main() {
 		g_bank[7] = MockBankImage{ diamondRows(21), true, 0 };
 		RunObject obj = makeActive(0x30001, 300, 200, 21, 21, 7);
 		x.Runtime.objects[obj.fixed] = &obj;
-		x.CreateEmissiveLightAtObject(4, &obj, 40, 100, 50, -1);
+		x.CreateEmissiveLightAtObject(4, &obj, 40, 100, 50, 0);
 		const lumen::Light* L = x.lx->engine.find(4);
 		CHECK(L && L->shape == lumen::SHAPE_EMISSIVE && L->emitImg && L->glow == 0.5f && L->emitRadius == 40 && L->attachedObj == obj.fixed);
-		CHECK(L && L->emitImg && L->color == L->emitImg->average);            // -1: the object's average colour
+		CHECK(L && L->emitImg && L->color == L->emitImg->average);            // 0: the object's average colour
 		CHECK(std::wcscmp(x.LightShape(4), L"emissive") == 0 && x.LightRadiusX(4) == 40.0f);
 		obj.roc.rcAngle = 45; obj.ho.x = 320; x.LumenHandle();
 		CHECK(x.LightX(4) == 320.0f && x.lx->engine.find(4)->rotation == 45.0f);   // follows the object and turns with it
-		x.CreateEmissiveLightAtObject(4, &obj, 60, 100, 100, -2);             // updated: radius, glow, each part its own colour
+		x.CreateEmissiveLightAtObject(4, &obj, 60, 100, 100, 1);             // updated: radius, glow, each part its own colour
 		L = x.lx->engine.find(4);
 		CHECK(L->emitRadius == 60 && L->glow == 1.0f && L->emitPerPixel && L->color == 0xFFFFFF && x.NumberOfLights() == 1);
+		x.SetLightColor(4, 255, 0, 0); x.CreateEmissiveLightAtObject(4, &obj, 60, 100, 100, 2);   // 2: no colour (white)
+		L = x.lx->engine.find(4);
+		CHECK(!L->emitPerPixel && L->color == 0xFFFFFF);
+		x.SetLightColor(4, 255, 128, 0); x.LumenHandle();
+		CHECK(x.lx->engine.find(4)->color == 0xFF8000);                      // and Set light colour sets it (kept)
 		x.SetLightShapeCircle(4, 30); x.LumenHandle();
 		CHECK(x.lx->engine.find(4)->shape == lumen::SHAPE_CIRCLE && x.lx->emitters.empty());   // a plain light again
-		x.CreateEmissiveLightAtObject(-1, nullptr, 60, 100, 100, -1);         // null object: ignored
+		x.CreateEmissiveLightAtObject(-1, nullptr, 60, 100, 100, 0);         // null object: ignored
 		CHECK(x.NumberOfLights() == 1);
 	}
 	// ---- shadow shapes: casters follow the object's transparency

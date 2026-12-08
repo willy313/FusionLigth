@@ -191,12 +191,12 @@ ACTIONS = [
       (F, "Size of the glare and star in pixels (4 to 2048, 64 = default); the ghosts scale with it"),
       (I, "Star points (0 = no star, up to 16; 6 = default)")], "Lights"),
  Act("CreateEmissiveLightAtObject", "Create emissive light at object (DX11)",
-     "Create emissive light %0 on %1, radius %2, brightness %3, glow %4 percent, colour %5",
+     "Create emissive light %0 on %1, radius %2, brightness %3, glow %4 percent, colour mode %5",
      [(I, "Light ID (-1 = pick a free one; LastCreatedLightID() gives it). The light comes from the whole shape of the object"),
       (O, "Object that gives off the light (an Active: its image, size and angle are followed)"),
       (F, "Radius in pixels, from the edge of the object's shape"), (F, "Brightness (0 to 100)"),
       (F, "Glow in percent: how bright the object itself is shown (0 = lit only by other lights, 100 = fully lit)"),
-      (I, "Colour: a colour such as RGB(255, 160, 64); -1 = the object's average colour, -2 = each part in its own colour")], "Lights"),
+      (I, "Colour (0 = the object's average colour, 1 = each part in its own colour, 2 = none: white, Set light colour changes it)")], "Lights"),
 ]
 
 # Not in the menu: the retired ones, and "Set light radius" (replaced by Set light shape and size > Circle; still works in

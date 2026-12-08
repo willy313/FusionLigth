@@ -89,13 +89,14 @@ void Extension::CreateEmissiveLightAtObject(int p0, RunObject* p1, float p2, flo
 	const int id = S.lastLightId;
 	const lumen::Light* L = S.engine.find(id);
 	if (!L || L->attachedObj != fixed) return;
-	if (L->shape != lumen::SHAPE_EMISSIVE) S.engine.setEmissive(id, nullptr, 1, 1, p4 / 100.0f, p5 == -2);
-	else S.engine.setEmissive(id, L->emitImg, L->sx * 2, L->sy * 2, p4 / 100.0f, p5 == -2);
+	// colour: 0 = the object's average, 1 = each part its own (the light white), 2 = none (white; Set light colour changes it)
+	const int mode = p5 == 1 ? -2 : p5 == 2 ? 0 : -1;
+	if (L->shape != lumen::SHAPE_EMISSIVE) S.engine.setEmissive(id, nullptr, 1, 1, p4 / 100.0f, mode == -2);
+	else S.engine.setEmissive(id, L->emitImg, L->sx * 2, L->sy * 2, p4 / 100.0f, mode == -2);
 	S.engine.setRadius(id, p2);                                    // from the shape's edge
-	if (p5 >= 0) S.engine.setColor(id, fromColorRef((std::uint32_t)p5) & 0xFFFFFF);
-	else if (p5 == -2) S.engine.setColor(id, 0xFFFFFF);
+	if (mode != -1) S.engine.setColor(id, 0xFFFFFF);
 	LumenState::Emitter& m = S.emitters[id];
-	m = LumenState::Emitter(); m.objFixed = fixed; m.color = p5 < 0 ? p5 : 0;
+	m = LumenState::Emitter(); m.objFixed = fixed; m.color = mode;
 	updateEmitter(*this, S, id, m);                                // its shape now, not a frame late
 }
 

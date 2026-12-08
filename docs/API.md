@@ -23,13 +23,13 @@ In the order of the action menu.
   - Float: Brightness (0 to 100)
   - Float: Offset X from the object's hot spot
   - Float: Offset Y from the object's hot spot
-- **Create emissive light at object (DX11)**: Create emissive light <Light ID> on <Object that gives off the light>, radius <Radius in pixels, from the edge of the object's shape>, brightness <Brightness>, glow <Glow in percent: how bright the object itself is shown> percent, colour <Colour: a colour such as RGB(255, 160, 64); -1 = the object's average colour, -2 = each part in its own colour>
+- **Create emissive light at object (DX11)**: Create emissive light <Light ID> on <Object that gives off the light>, radius <Radius in pixels, from the edge of the object's shape>, brightness <Brightness>, glow <Glow in percent: how bright the object itself is shown> percent, colour mode <Colour>
   - Integer: Light ID (-1 = pick a free one; LastCreatedLightID() gives it). The light comes from the whole shape of the object
   - Object: Object that gives off the light (an Active: its image, size and angle are followed)
   - Float: Radius in pixels, from the edge of the object's shape
   - Float: Brightness (0 to 100)
   - Float: Glow in percent: how bright the object itself is shown (0 = lit only by other lights, 100 = fully lit)
-  - Integer: Colour: a colour such as RGB(255, 160, 64); -1 = the object's average colour, -2 = each part in its own colour
+  - Integer: Colour (0 = the object's average colour, 1 = each part in its own colour, 2 = none: white, Set light colour changes it)
 - **Remove light**: Remove light <Light ID>
   - Integer: Light ID
 - **Remove all lights**: Remove all lights
