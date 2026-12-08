@@ -237,7 +237,7 @@ inline std::shared_ptr<LightImage> makeEmissiveImage(const std::uint32_t* argb, 
 	int T = kLightImageSizes[0];
 	while (T < (std::max)(w, h) && T < maxSize && T < kLightImageSizes[kLightImageQualities - 1]) T *= 2;
 	std::vector<std::uint32_t> px((size_t)T * T);
-	std::vector<int> near((size_t)T * T, -1);
+	std::vector<int> nearest((size_t)T * T, -1);
 	double ar = 0, ag = 0, ab = 0, an = 0;
 	for (int ty = 0; ty < T; ++ty) {   // each pixel: the average of the source pixels under it, colour weighted by alpha
 		const int y0 = ty * h / T, y1 = (std::max)(y0 + 1, (ty + 1) * h / T);
@@ -253,7 +253,7 @@ inline std::shared_ptr<LightImage> makeEmissiveImage(const std::uint32_t* argb, 
 			const size_t i = (size_t)ty * T + tx;
 			if (n && sa / n >= 0.5) {
 				const std::uint32_t R = (std::uint32_t)(sr / sa + 0.5), G = (std::uint32_t)(sg / sa + 0.5), B = (std::uint32_t)(sb / sa + 0.5);
-				px[i] = (R << 16) | (G << 8) | B; near[i] = (int)i;
+				px[i] = (R << 16) | (G << 8) | B; nearest[i] = (int)i;
 				ar += sr; ag += sg; ab += sb; an += sa;
 			}
 		}
@@ -263,7 +263,7 @@ inline std::shared_ptr<LightImage> makeEmissiveImage(const std::uint32_t* argb, 
 	auto dist2 = [&](int x, int y, int k) { const float ddx = (x - k % T) * sx, ddy = (y - k / T) * sy; return ddx * ddx + ddy * ddy; };
 	auto pass = [&](int x, int y, int nx, int ny, float& best, int& bk) {
 		if (nx < 0 || ny < 0 || nx >= T || ny >= T) return;
-		const int k = near[(size_t)ny * T + nx];
+		const int k = nearest[(size_t)ny * T + nx];
 		if (k < 0) return;
 		const float d = dist2(x, y, k);
 		if (bk < 0 || d < best) { best = d; bk = k; }
@@ -271,12 +271,12 @@ inline std::shared_ptr<LightImage> makeEmissiveImage(const std::uint32_t* argb, 
 	for (int round = 0; round < 2; ++round) {
 		for (int y = 0; y < T; ++y)
 			for (int x = 0; x < T; ++x) {
-				int& k = near[(size_t)y * T + x]; float best = k >= 0 ? dist2(x, y, k) : 0;
+				int& k = nearest[(size_t)y * T + x]; float best = k >= 0 ? dist2(x, y, k) : 0;
 				pass(x, y, x - 1, y, best, k); pass(x, y, x - 1, y - 1, best, k); pass(x, y, x, y - 1, best, k); pass(x, y, x + 1, y - 1, best, k);
 			}
 		for (int y = T - 1; y >= 0; --y)
 			for (int x = T - 1; x >= 0; --x) {
-				int& k = near[(size_t)y * T + x]; float best = k >= 0 ? dist2(x, y, k) : 0;
+				int& k = nearest[(size_t)y * T + x]; float best = k >= 0 ? dist2(x, y, k) : 0;
 				pass(x, y, x + 1, y, best, k); pass(x, y, x + 1, y + 1, best, k); pass(x, y, x, y + 1, best, k); pass(x, y, x - 1, y + 1, best, k);
 			}
 	}
@@ -287,7 +287,7 @@ inline std::shared_ptr<LightImage> makeEmissiveImage(const std::uint32_t* argb, 
 	for (int y = 0; y < T; ++y)
 		for (int x = 0; x < T; ++x) {
 			const size_t i = (size_t)y * T + x;
-			const int k = near[i];
+			const int k = nearest[i];
 			const float d = std::sqrt(dist2(x, y, k));
 			const std::uint32_t A = (std::uint32_t)(std::min)(255.0f, (std::max)(0.0f, (1 - d / out->distRange) * 255 + 0.5f));
 			out->mips[0][i] = (A << 24) | px[(size_t)k];
