@@ -174,6 +174,11 @@ In the order of the action menu.
 - **Light spill (DX11)**: Set light spill of light <Light ID> to <Light spill in percent of the light's brightness> percent
   - Integer: Light ID
   - Float: Light spill in percent of the light's brightness (0 = off): fills the open space within the light's radius, round corners too
+- **Lens flare (DX11)**: Set lens flare of light <Light ID> to <Strength in percent> percent, size <Size of the glare and star in pixels> px, star points <Star points>
+  - Integer: Light ID
+  - Float: Strength in percent (0 = off): a glare, a star and ghosts along the line through the middle of the view. Hidden when covered
+  - Float: Size of the glare and star in pixels (4 to 2048, 64 = default); the ghosts scale with it
+  - Integer: Star points (0 = no star, up to 16; 6 = default)
 - *Walls and shadows*
 - **Set light depth into walls**: Set depth into walls of light <Light ID> to <Depth into walls in pixels: how deep the light reaches into walls, lighting their side facing it>
   - Integer: Light ID
@@ -353,6 +358,7 @@ In the order of the action menu.
 - **Lumen processing time per frame (ms)**: `ProcessingTimePerFrame()` returns Float
 - **Last error message**: `LastErrorMessage$()` returns Text
 - **Debug information**: `DebugInformation$()` returns Text
+- **Lens flare**: `LightLensFlare(Light ID)` returns Float
 
 ## Editor properties
 

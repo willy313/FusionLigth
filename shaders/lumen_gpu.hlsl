@@ -18,6 +18,8 @@ cbuffer Frame : register(b0)
 	uint gHeights;         // 1 = heights in use: gShortTex and gShortHits hold the short casters and their shadows
 	float gFxOn;           // 1 = gFx holds the lights' haze streaks and dust (some light has them)
 	float gShortMax;       // heights: the tallest short caster or short backdrop (ShortTopVis)
+	uint gFlareCount;      // lens flares in gFlare (0: b6 not bound, nothing read)
+	float3 gFramePad;
 };
 
 struct LightData
@@ -40,6 +42,14 @@ cbuffer Lights : register(b1)
 cbuffer LightFx : register(b5)
 {
 	float4 gFx[4096];
+};
+
+// Lens flares (Engine::gpuFrame, GpuFlare): the middle of the view, then 2 per flare: x, y, size, strength; colour
+// 0xRRGGBB, points, rotation (radians), 0. Only bound and read while gFlareCount > 0.
+cbuffer Flares : register(b6)
+{
+	float4 gFlareView;     // x, y: the middle of the view
+	float4 gFlare[32];
 };
 
 Texture2D<float> gHits : register(t0);    // one row per light: distance to the first blocking cell, per ray
@@ -137,6 +147,53 @@ float Atan2(float y, float x)
 {
 	if (x == 0 && y == 0) return 0;
 	return atan2(y, x);
+}
+
+// Lens flares at frame pixel w (gpuFlare in core/lumen_gpu.hpp, line for line): added to the haze veil (weight hw, colour hc)
+void FlareGhost(int k, out float t, out float size, out float amp, out float3 tint)
+{
+	t = k == 0 ? 0.45 : k == 1 ? 0.75 : k == 2 ? 1.2 : k == 3 ? 1.55 : 2.0;
+	size = k == 0 ? 0.22 : k == 1 ? 0.10 : k == 2 ? 0.32 : k == 3 ? 0.16 : 0.45;
+	amp = k == 0 ? 0.30 : k == 1 ? 0.45 : k == 2 ? 0.20 : k == 3 ? 0.35 : 0.12;
+	tint = k == 0 ? float3(1, 0.8, 0.55) : k == 1 ? float3(0.55, 1, 0.7) : k == 2 ? float3(0.6, 0.7, 1) : k == 3 ? float3(1, 0.55, 0.8) : float3(0.75, 0.8, 1);
+}
+void Flares(float2 w, inout float hw, inout float3 hc)
+{
+	[loop] for (uint i = 0; i < gFlareCount; ++i)
+	{
+		const float4 p = gFlare[i * 2], q = gFlare[i * 2 + 1];
+		const float S = p.z, A = p.w;
+		const uint col = asuint(q.x);
+		const float3 c = float3((col >> 16) & 0xFF, (col >> 8) & 0xFF, col & 0xFF) / 255.0;
+		const float2 dv = w - p.xy;
+		const float r = length(dv);
+		float v = 0;
+		if (r < 1.5 * S)
+		{
+			const float g = r / (0.18 * S), ring = (r - 0.75 * S) / (0.04 * S);
+			v = 0.9 * exp(-g * g) + 0.12 * exp(-ring * ring);
+			if (q.y > 0 && r < S)
+			{   // the star: distance (pixels) to the nearest of its rays
+				const float a = Atan2(-dv.y, dv.x) - q.z;
+				const float n = q.y, k = a * n / (2 * PI), fr = k - floor(k + 0.5);
+				const float across = abs(fr) * 2 * PI / n * r, wd = 0.012 * S + 0.75, e = across / wd, fade = 1 - r / S;
+				v += 0.7 * exp(-e * e) * fade * fade;
+			}
+		}
+		if (v > 0) { const float h = A * v; hw += h; hc += h * c; }
+		const float2 l = gFlareView.xy - p.xy;
+		[unroll] for (int k = 0; k < 5; ++k)
+		{
+			float t, z, amp;
+			float3 tint;
+			FlareGhost(k, t, z, amp, tint);
+			const float d = length(w - (p.xy + l * t)) / (S * z);
+			if (d >= 1) continue;
+			const float edge = min(1.0, (1 - d) / 0.15);
+			const float h = A * amp * edge * edge * (3 - 2 * edge) * (0.55 + 0.45 * d * d);
+			hw += h; hc += h * c * tint;
+		}
+	}
 }
 
 // lightShapeFactor in core/lumen_gpu.hpp, line for line: the fade from the centre times the fade at the outline.
@@ -686,6 +743,7 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 		const float k = RegionCover(w);
 		lit *= k; tw *= k; tc *= k; hw *= k; hc *= k;
 	}
+	if (gFlareCount > 0) Flares(w, hw, hc);   // lens flares: over everything (hidden lights have none)
 	const float a = 1 - min(1.0, gAmbient + lit);
 	float3 col = gAmbientColor;
 	float cov = a;

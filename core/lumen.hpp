@@ -69,6 +69,11 @@ struct Light {
 	float dustDirection = -1;    // drift in degrees (Fusion's angles); below 0: no drift, they float about where they are
 	float dustBrightness = 0.5f; // 0..1
 	bool effectsMove() const { return (haze > 0 && hazeStreaks > 0) || (dust > 0 && dustBrightness > 0); }
+	// lens flare: glare, a star and ghosts along the line from the light through the middle of the view, as a camera lens
+	// makes them (gpuFlare); dimmed while walls or objects as high as the light cover it, gone off screen
+	float flare = 0;             // 0..1 (0 = none)
+	float flareSize = 64;        // the glare's size in pixels (the ghosts are sized from it)
+	int flarePoints = 6;         // the star's points (0 = no star)
 	float area = 0;              // area light: 0..1 of its brightness, filling the whole enclosed space the light is in
 	float areaFade = 0.3f;       // area light: seconds the fill takes to change when the lit space changes (0 = at once)
 	bool areaHide = false;       // area light: everything outside its fill is dark (other lights, spill, bounced light)
@@ -220,6 +225,7 @@ public:
 	bool setHaze(int id, float amount);         // 0..1
 	bool setHazeStreaks(int id, float amount);  // 0..1
 	bool setDust(int id, float density, float sizeMin, float sizeMax, float speedMin, float speedMax, float direction, float brightness);
+	bool setLensFlare(int id, float strength, float size, int points);   // strength 0..1 (0 = none)
 	bool setArea(int id, float amount);         // area light, 0..1
 	bool setAreaFill(int id, float fadeSeconds, bool shadows, bool hideOutside = false);   // area light: fade time, the light
 	                                                                                     // drawn too, all light outside the fill hidden
@@ -471,6 +477,7 @@ private:
 	bool gpuHeights_ = false;                         // the last gpuFrame had heights (a change sends the maps again)
 	bool dirty_ = true;
 	std::uint64_t movesVersion_ = 0;
+	float viewCX_ = 0, viewCY_ = 0, viewW_ = 640, viewH_ = 480;   // the view of the last render (lens flares)
 	// Area lights in mode 1 (the whole enclosed space): per light, the cells its fill covers now and, while fading, before.
 	struct AreaRegion {
 		int gx0 = 0, gy0 = 0, w = 0, h = 0;          // grid of `cur` (absolute cells of `cell` pixels)

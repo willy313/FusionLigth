@@ -186,6 +186,10 @@ ACTIONS = [
      [(T, "Report file path (e.g. Appdir$ + \"lumen-crash.txt\"). Written only at a crash, with a .dmp of the same name")], "Performance"),
  Act("CreateLogFile", "Create log file", "Create log file at %0",
      [(T, "File path of the log (e.g. Appdir$ + \"lumen-log.txt\"). Written once, now: Lumen's state, recent steps and warnings")], "Performance"),
+ Act("SetLightLensFlare", "Lens flare (DX11)", "Set lens flare of light %0 to %1 percent, size %2 px, star points %3",
+     [(I, "Light ID"), (F, "Strength in percent (0 = off): a glare, a star and ghosts along the line through the middle of the view. Hidden when covered"),
+      (F, "Size of the glare and star in pixels (4 to 2048, 64 = default); the ghosts scale with it"),
+      (I, "Star points (0 = no star, up to 16; 6 = default)")], "Lights"),
 ]
 
 # Not in the menu: the retired ones, and "Set light radius" (replaced by Set light shape and size > Circle; still works in
@@ -210,7 +214,7 @@ ACTION_MENU = [
                      "SetLightMaskPosition", "SetLightMaskRotation", "SetLightMaskScale", "SetLightMaskMotion"]),
      ("Light projection", ["AddLightProjection", "RemoveLightProjection", "---",
                            "SetLightProjectionPosition", "SetLightProjectionRotation", "SetLightProjectionScale", "SetLightProjectionMotion"]),
-     ("Light effect", ["(Effects on individual lights)", "SetLightSoftShadow", "SetLightHaze", "SetLightDust", "SetLightArea", "SetLightSpill"]),
+     ("Light effect", ["(Effects on individual lights)", "SetLightSoftShadow", "SetLightHaze", "SetLightDust", "SetLightArea", "SetLightSpill", "SetLightLensFlare"]),
      "---", "(Walls and shadows)",
      "SetLightDepthIntoWalls",
    ]),
@@ -335,6 +339,7 @@ EXPRESSIONS = [
  Exp("ProcessingTimePerFrame", "Lumen processing time per frame (ms)", "ProcessingTimePerFrame(", F, [], "Performance"),
  Exp("LastErrorMessage", "Last error message", "LastErrorMessage$(", T, [], "Light debug"),
  Exp("DebugInformation", "Debug information", "DebugInformation$(", T, [], "Light debug"),
+ Exp("LightLensFlare", "Lens flare", "LightLensFlare(", F, [(I, "Light ID")], "Lights"),
 ]
 
 # The expression menu, laid out like the action menu ("---" separators, "(Heading)" greyed lines, (name, [...]) submenus).
@@ -353,7 +358,7 @@ EXPRESSION_MENU = [
      "---", "(Effects)",
      ("Light mask", ["LightMaskFrame", "LightMaskX", "LightMaskY", "LightMaskAngle", "LightMaskScaleX", "LightMaskScaleY", "---", "LightMaskSpeedX", "LightMaskSpeedY", "LightMaskTurnSpeed"]),
      ("Light projection", ["LightProjectionFrame", "LightProjectionX", "LightProjectionY", "LightProjectionAngle", "LightProjectionScaleX", "LightProjectionScaleY", "---", "LightProjectionSpeedX", "LightProjectionSpeedY", "LightProjectionTurnSpeed"]),
-     ("Light effect", ["(Effects on individual lights)", "LightSoftShadow", "LightHaze", "LightHazeStreaks", "LightDustDensity", "LightArea", "LightSpill"]),
+     ("Light effect", ["(Effects on individual lights)", "LightSoftShadow", "LightHaze", "LightHazeStreaks", "LightDustDensity", "LightArea", "LightSpill", "LightLensFlare"]),
      "---", "(Walls and shadows)",
      "LightDepthIntoWalls",
    ]),

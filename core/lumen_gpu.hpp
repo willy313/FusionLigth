@@ -259,6 +259,17 @@ inline float gpuHalfToFloat(std::uint16_t h) {
 }
 struct GpuGridCopy { std::vector<float> data; int x = 0, y = 0, w = 0, h = 0; float cell = 8, strength = 0, depth = 0, fade = 32; };
 
+// A lens flare as the graphics card draws it this frame (Engine::gpuFrame; gpuFlare draws it).
+constexpr int kGpuMaxFlares = 16;     // flares per frame (every pixel looks at each: their ghosts reach across the view)
+struct GpuFlare {
+	float x = 0, y = 0;                  // the light's middle, frame pixels
+	float size = 64;                     // the glare's size in pixels
+	float strength = 0;                  // 0..1: the light's setting x how much of it shows x its brightness
+	std::uint32_t color = 0xFFFFFF;
+	int points = 6;                      // the star's points (0 = none)
+	float rotation = 0;                  // radians, counter-clockwise (the light's rotation)
+};
+
 struct GpuFrame {
 	int width = 0, height = 0;           // output size in lightmap pixels
 	float originX = 0, originY = 0;      // frame pixel at the output's top-left corner
@@ -321,6 +332,8 @@ struct GpuFrame {
 	bool heights = false;
 	float backdropHeight = 0;            // backdrop walls' height in pixels (0 = full height)
 	float shortMax = 0;                  // the tallest short caster or short backdrop (shortTopVis)
+	std::vector<GpuFlare> flares;        // lens flares (at most kGpuMaxFlares; none: the card skips them)
+	float viewCX = 0, viewCY = 0;        // the middle of the view, frame pixels (the flares' ghosts line up through it)
 	std::function<void(int x, int y, int w, int h, std::uint32_t* out)> fillShort;
 	std::uint32_t shortAt(int x, int y) const {
 		if (!heights || !fillShort || x < 0 || y < 0 || x >= maskW || y >= maskH) return 0;
@@ -1058,6 +1071,48 @@ inline float gpuDust(const GpuLight& L, float wx, float wy, float pixel) {
 // The pixel shader, in C++: lightmap pixel (i, j) as ARGB (alpha = coverage). Mirrors Engine::computeLight and the colour
 // composition in Engine::render, in floating point.
 // With tiles (as the shader uses them) only the tile's lights are visited; without, every light.
+// Lens flares at frame pixel (wx, wy) (shaders/lumen_gpu.hlsl Flares mirrors it): added to the haze veil (weight hw,
+// colour hr hg hb), over everything, as a lens adds it. Each: a glow and a faint ring round the light, a star of thin
+// rays (constant width, fading out to the glare's size), and five ghosts along the line from the light through the
+// middle of the view, tinted and sized by fixed factors, a little brighter at their rims.
+constexpr int kFlareGhosts = 5;
+inline void gpuFlareGhost(int k, float& t, float& size, float& amp, float tint[3]) {
+	static const float T[kFlareGhosts] = { 0.45f, 0.75f, 1.2f, 1.55f, 2.0f }, Z[kFlareGhosts] = { 0.22f, 0.10f, 0.32f, 0.16f, 0.45f },
+	                   A[kFlareGhosts] = { 0.30f, 0.45f, 0.20f, 0.35f, 0.12f };
+	static const float C[kFlareGhosts][3] = { { 1, 0.8f, 0.55f }, { 0.55f, 1, 0.7f }, { 0.6f, 0.7f, 1 }, { 1, 0.55f, 0.8f }, { 0.75f, 0.8f, 1 } };
+	t = T[k]; size = Z[k]; amp = A[k]; tint[0] = C[k][0]; tint[1] = C[k][1]; tint[2] = C[k][2];
+}
+inline void gpuFlare(const GpuFrame& f, float wx, float wy, float& hw, float& hr, float& hg, float& hb) {
+	const float kPi = 3.14159265358979f;
+	for (const GpuFlare& q : f.flares) {
+		const float S = q.size, A = q.strength;
+		const float cr = ((q.color >> 16) & 0xFF) / 255.0f, cg = ((q.color >> 8) & 0xFF) / 255.0f, cb = (q.color & 0xFF) / 255.0f;
+		const float dx = wx - q.x, dy = wy - q.y, r = std::sqrt(dx * dx + dy * dy);
+		float v = 0;
+		if (r < 1.5f * S) {
+			const float g = r / (0.18f * S), ring = (r - 0.75f * S) / (0.04f * S);
+			v = 0.9f * std::exp(-g * g) + 0.12f * std::exp(-ring * ring);
+			if (q.points > 0 && r < S) {   // the star: distance (pixels) to the nearest of its rays
+				const float a = std::atan2(-dy, dx) - q.rotation;
+				const float n = (float)q.points, k = a * n / (2 * kPi), fr = k - std::floor(k + 0.5f);
+				const float across = std::fabs(fr) * 2 * kPi / n * r, w = 0.012f * S + 0.75f, e = across / w, fade = 1 - r / S;
+				v += 0.7f * std::exp(-e * e) * fade * fade;
+			}
+		}
+		if (v > 0) { const float h = A * v; hw += h; hr += h * cr; hg += h * cg; hb += h * cb; }
+		const float lx = f.viewCX - q.x, ly = f.viewCY - q.y;
+		for (int k = 0; k < kFlareGhosts; ++k) {
+			float t, z, amp, tint[3];
+			gpuFlareGhost(k, t, z, amp, tint);
+			const float gs = S * z, ex = wx - (q.x + lx * t), ey = wy - (q.y + ly * t), d = std::sqrt(ex * ex + ey * ey) / gs;
+			if (d >= 1) continue;
+			const float edge = (std::min)(1.0f, (1 - d) / 0.15f);      // soft rim
+			const float h = A * amp * edge * edge * (3 - 2 * edge) * (0.55f + 0.45f * d * d);
+			hw += h; hr += h * cr * tint[0]; hg += h * cg * tint[1]; hb += h * cb * tint[2];
+		}
+	}
+}
+
 inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const GpuTiles* tiles = nullptr, const std::vector<float>* gi = nullptr,
                                        const std::vector<float>* area = nullptr) {
 	const float wx = f.originX + (i + 0.5f) * f.pixel, wy = f.originY + (j + 0.5f) * f.pixel;
@@ -1129,6 +1184,7 @@ inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const Gp
 		const float k = gpuRegionCover(f, wx, wy);
 		lit *= k; tw *= k; tr *= k; tg *= k; tb *= k; hw *= k; hzr *= k; hzg *= k; hzb *= k;
 	}
+	if (!f.flares.empty()) gpuFlare(f, wx, wy, hw, hzr, hzg, hzb);   // lens flares: over everything (hidden lights have none)
 	const float a = 1 - (std::min)(1.0f, f.ambient + lit);
 	float cr = ((f.ambientColor >> 16) & 0xFF) / 255.0f, cg = ((f.ambientColor >> 8) & 0xFF) / 255.0f, cb = (f.ambientColor & 0xFF) / 255.0f;
 	float cov = a;

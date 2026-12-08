@@ -238,7 +238,8 @@ bool Engine::sameShape(const Light& a, const Light& b) {
 		a.shadowSoftness == b.shadowSoftness && a.haze == b.haze && a.area == b.area && a.areaFade == b.areaFade &&
 		a.areaShadows == b.areaShadows && a.areaHide == b.areaHide && a.spill == b.spill && a.hazeStreaks == b.hazeStreaks &&
 		a.dust == b.dust && a.dustSizeMin == b.dustSizeMin && a.dustSizeMax == b.dustSizeMax && a.dustSpeedMin == b.dustSpeedMin &&
-		a.dustSpeedMax == b.dustSpeedMax && a.dustDirection == b.dustDirection && a.dustBrightness == b.dustBrightness;
+		a.dustSpeedMax == b.dustSpeedMax && a.dustDirection == b.dustDirection && a.dustBrightness == b.dustBrightness &&
+		a.flare == b.flare && a.flareSize == b.flareSize && a.flarePoints == b.flarePoints;
 }
 
 bool Engine::setLight(const Light& l) {
@@ -360,6 +361,11 @@ void Engine::advanceTime(double seconds) {
 bool Engine::setArea(int id, float amount) { LUMEN_EDIT(id, n.area = std::max(0.0f, std::min(1.0f, amount))) }
 bool Engine::setHaze(int id, float amount) { LUMEN_EDIT(id, n.haze = std::max(0.0f, std::min(1.0f, amount))) }
 bool Engine::setHazeStreaks(int id, float amount) { LUMEN_EDIT(id, n.hazeStreaks = std::max(0.0f, std::min(1.0f, amount))) }
+bool Engine::setLensFlare(int id, float strength, float size, int points) {
+	auto clampf = [](float v, float lo, float hi) { return std::isfinite(v) ? std::max(lo, std::min(hi, v)) : lo; };
+	LUMEN_EDIT(id, n.flare = clampf(strength, 0.0f, 1.0f); n.flareSize = clampf(size, 4.0f, 2048.0f); n.flarePoints = std::max(0, std::min(16, points)))
+}
+
 bool Engine::setDust(int id, float density, float sizeMin, float sizeMax, float speedMin, float speedMax, float direction, float brightness) {
 	auto clampf = [](float v, float lo, float hi) { return std::isfinite(v) ? std::max(lo, std::min(hi, v)) : lo; };
 	const float s0 = clampf(sizeMin, 0.5f, 64.0f), s1 = clampf(sizeMax, 0.5f, 64.0f);
@@ -507,6 +513,40 @@ void Engine::gpuFrame(GpuFrame& f) {
 		for (const GpuLight& g : f.lights) if (g.area > 0 && g.areaHide) f.arHide = true;
 		if (region) fillAreaRegions(f);
 		else { regions_.clear(); regionCache_.reset(); regionFrom_.reset(); regionTime_.reset(); areaChanged_.clear(); }
+	}
+	// Lens flares (after the area fill: a light hidden outside an area light's fill has none): how much of the light's
+	// middle shows (3 x 3 points a cell apart: walls, and objects as high as the light or higher, cover it; its own object
+	// never does), faded out as it leaves the view, scaled by its brightness.
+	f.flares.clear(); f.viewCX = viewCX_; f.viewCY = viewCY_;
+	for (const GpuLight& g : f.lights) {
+		if ((int)f.flares.size() >= kGpuMaxFlares) break;
+		const Light* L = find(g.id);
+		if (!L || L->flare <= 0) continue;
+		const float S = L->flareSize;
+		const float ox = (std::max)(0.0f, std::fabs(g.x - viewCX_) - viewW_ * 0.5f), oy = (std::max)(0.0f, std::fabs(g.y - viewCY_) - viewH_ * 0.5f);
+		float vis = 1 - (std::min)(1.0f, std::sqrt(ox * ox + oy * oy) / (std::max)(16.0f, S * 0.5f));
+		if (vis <= 0) continue;
+		const RayGrids rg = rayGrids(*L);
+		int open = 0;
+		for (int sy = -1; sy <= 1; ++sy)
+			for (int sx = -1; sx <= 1; ++sx) {
+				const int cx = (int)std::floor((g.x + sx * C) / C), cy = (int)std::floor((g.y + sy * C) / C);
+				float h = 0;
+				const int k = rg.cell(cx, cy, h);
+				bool covered = false;
+				if (k == kRayObject || k == kRayShortObject) covered = !g.own.in(cx, cy) && (k == kRayObject || g.height <= 0 || h >= g.height);
+				else if (k == kRayWall) covered = true;
+				else if (k == kRayShortWall) covered = g.height <= 0 || h >= g.height;
+				if (!covered) ++open;
+			}
+		vis *= open / 9.0f;
+		if (f.arHide) vis *= gpuRegionCover(f, g.x, g.y);
+		vis *= L->flare * (std::min)(1.0f, g.brightness);
+		if (vis <= 0.002f) continue;
+		GpuFlare q;
+		q.x = g.x; q.y = g.y; q.size = S; q.strength = vis; q.color = L->color; q.points = L->flarePoints;
+		q.rotation = L->rotation * 0.017453293f;
+		f.flares.push_back(q);
 	}
 	{   // the area fill as composed this frame, for lightLevel
 		GpuFrame& q = levelArea_;
@@ -1594,6 +1634,14 @@ bool Engine::render(const View& v) {
 	if (nox != ox_ || noy != oy_ || ngw != gw_ || ngh != gh_) {
 		if (ngw != gw_ || ngh != gh_) dirty_ = true; else moved_ = true;
 		ox_ = nox; oy_ = noy; gw_ = ngw; gh_ = ngh;
+	}
+	{   // lens flares follow the view's middle exactly: any camera move redraws while one is on (else the picture is
+		// only shifted, and the ghosts stayed where they were)
+		const float cx = v.camX + v.width * 0.5f, cy = v.camY + v.height * 0.5f;
+		if (cx != viewCX_ || cy != viewCY_ || (float)v.width != viewW_ || (float)v.height != viewH_) {
+			if (gpuMode_) for (const auto& kv : lights_) if (kv.second.enabled && kv.second.flare > 0) { dirty_ = true; break; }
+			viewCX_ = cx; viewCY_ = cy; viewW_ = (float)v.width; viewH_ = (float)v.height;
+		}
 	}
 	blitX_ = ox_ * d - v.camX;
 	blitY_ = oy_ * d - v.camY;

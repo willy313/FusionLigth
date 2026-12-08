@@ -37,7 +37,9 @@ need('"AreaSeedPS"' in asm and '"AreaStepPS"' in asm and '"AreaBlurPS"' in asm a
      "area light shaders compiled; smoothing passes as in the reference")
 need("L.spill * 255.0f" in d3d and "<< 24);   // light spill" in d3d and "(L.c.y >> 24) & 0xFF" in hlsl, "light spill strength packed above the haze (bits 24-31 of the solid mask)")
 need("gpuAreaNoShadow(L) * 255.0f" in d3d and "(L.c.z >> 24) & 0xFF" in hlsl, "area light without shadows: its fill strength in bits 24-31 of the shape word on both sides")
-need("PSGetConstantBuffers(0, 6, psCB)" in d3d and "PSSetConstantBuffers(0, 6, psCB)" in d3d, "the 6 constant buffers used are saved and restored")
+need("PSGetConstantBuffers(0, 7, psCB)" in d3d and "PSSetConstantBuffers(0, 7, psCB)" in d3d, "the 7 constant buffers used are saved and restored")
+need("cbuffer Flares : register(b6)" in hlsl and "uint gFlareCount;" in hlsl and "UINT flareCount;" in d3d and "kGpuMaxFlares" in d3d and "constexpr int kGpuMaxFlares = 16;" in hpp and "float4 gFlare[32];" in hlsl,
+     "lens flares: 2 float4 per flare at b6, count in the frame constants, on both sides")
 need("cbuffer LightFx : register(b5)" in hlsl and "float4 gFx[%d];" % (int(re.search(r"constexpr int kGpuMaxLights = (\d+);", hpp).group(1)) * 4) in hlsl and
      "float fx[16] = {};" in hpp and "sizeof(float) * 16 * kGpuMaxLights" in d3d and "f.lights[i].fx, sizeof(float) * 16" in d3d and
      "fxOn_ ? cbFx_ : nullptr" in d3d and "float gFxOn;" in hlsl and "float fxOn, shortMax;" in d3d and "float gShortMax;" in hlsl,
@@ -73,7 +75,7 @@ need("Texture2D<uint> gShortTex : register(t15);" in hlsl and "Texture2D<float4>
 need(len(re.findall(r"\batan2\(", hlsl)) == 1, "the shader uses Atan2 (0 at the light's center), not atan2, which gave NaN there")
 need("c.rays += 4096.0f *" in d3d and "(uint)L.b.z & 0xFFF" in hlsl and "(uint)L.b.z >> 12" in hlsl and "constexpr int kMaxHeight = 4095;" in rd("core/lumen.hpp") and "kGpuMaxRays = 4096;" in hpp,
      "a light's height rides above its ray count (12 bits each)")
-need("float gBackdropHeight;" in hlsl and "uint gHeights;" in hlsl and "static_assert(sizeof(FrameCB) == 80" in d3d, "frame constants: heights row on both sides")
+need("float gBackdropHeight;" in hlsl and "uint gHeights;" in hlsl and "static_assert(sizeof(FrameCB) == 96" in d3d, "frame constants: heights row on both sides")
 need('"RayHeightsPS"' in asm and "g_LumenRayHeightsPS" in d3d, "the ray pass with heights compiled and used")
 need("float4 gArQ;" in hlsl and "Texture2D<float4> gRegionFrom : register(t8);" in hlsl and "Texture2D<float2> gRegionTime : register(t9);" in hlsl and "ac.now = f.arNow" in d3d and "& 8" in hlsl and "(fading ? 8 : 0)" in d3d and "DXGI_FORMAT_R32G32_FLOAT" in d3d and "saturate((gArQ.x - tm.x) * tm.y)" in hlsl and "(now - start) * inv" in hpp,
      "area fill fades per cell: from at t8, start and 1 / seconds at t9 (2 floats), the clock in gArQ.x, flag 8 on both sides")

@@ -2370,10 +2370,46 @@ static void test_mask_decoders() {
 	CHECK(detectMaskLayout(junk.data(), junk.size(), 32, 2, 4, dots, &ji) == -1);
 }
 
+static void test_lens_flare() {
+	// Lens flare: none unless asked for; a glow at the light and ghosts on the line through the view's middle; none when the
+	// light is covered by an object or far outside the view.
+	auto frame = [](float flare, float lx, bool cover, GpuFrame& f, Engine*& keep) {
+		Engine::Settings s = S(2); s.cell = 2;
+		keep = new Engine(800, 400, s);
+		Engine& e = *keep;
+		if (cover) {
+			auto m = std::make_shared<PixelMask>(); m->w = 40; m->h = 40; m->opaque.assign(1600, 1);
+			e.addCaster(5, 0);
+			e.updateCasters([&](long, CasterInfo& ci) { ci.rect = IRect{ (int)lx - 20, 180, (int)lx + 20, 220 }; ci.mask = m; ci.shapeKey = 1; return true; });
+		}
+		Light l = mk(1, lx, 200, 300); l.edge = 0; e.setLight(l);
+		if (flare > 0) CHECK(e.setLensFlare(1, flare, 64, 6));
+		e.setGpuMode(true); e.render(View{ 0, 0, 800, 400 });
+		e.gpuFrame(f);
+	};
+	auto px = [](const GpuFrame& f, float wx, float wy) { return gpuReferencePixel(f, (int)((wx - f.originX) / f.pixel), (int)((wy - f.originY) / f.pixel)); };
+	Engine* e0; Engine* e1;
+	GpuFrame off, on;
+	frame(0, 100, false, off, e0); frame(1, 100, false, on, e1);
+	CHECK(off.flares.empty());
+	CHECK(on.flares.size() == 1 && on.flares[0].strength > 0.9f);
+	CHECK(!e1->setLensFlare(99, 1, 64, 6));                     // no such light
+	CHECK(px(on, 104, 200) != px(off, 104, 200));                // the glare at the light
+	CHECK(px(on, 460, 200) != px(off, 460, 200));                // a ghost: t 1.2 on the line to the view's middle (400, 200)
+	CHECK(px(on, 700, 200) != px(off, 700, 200));                // the far ghost (t 2)
+	CHECK(px(on, 600, 350) == px(off, 600, 350));                // off the line: unchanged
+	delete e0; delete e1;
+	GpuFrame covered, outside;
+	frame(1, 100, true, covered, e0); frame(1, -400, false, outside, e1);
+	CHECK(covered.flares.empty());                               // behind an object: no flare
+	CHECK(outside.flares.empty());                               // far outside the view: none
+	delete e0; delete e1;
+}
+
 int main() {
 	test_grid_counting(); test_grid_count_saturates(); test_open_light(); test_ambient(); test_shadow(); test_layers();
 	test_light_inside_caster();
-	test_light_against_wall(); test_heights(); test_two_short_shadows(); test_short_shadow_gaps(); test_short_shadow_on_top(); test_covered_light(); test_culling_and_cache(); test_selective_invalidation();
+	test_light_against_wall(); test_heights(); test_two_short_shadows(); test_short_shadow_gaps(); test_short_shadow_on_top(); test_lens_flare(); test_covered_light(); test_culling_and_cache(); test_selective_invalidation();
 	test_upsert_and_limits(); test_brightness_sum_clamps(); test_attachment(); test_dynamic_caster();
 	test_clear_obstacles_and_resize(); test_divisors(); test_set_divisor(); test_huge_radius(); test_shaped_casters(); test_resize_changes_cell();
 	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_backdrop_recheck(); test_align(); test_mask_decoders(); test_direct_writers(); test_gpu_matches_cpu(); test_uniform_scroll(); test_soft_compositor(); test_gpu_tiles_edges(); test_gpu_rays(); test_light_shapes(); test_light_images(); test_light_effects(); test_dust_and_streaks(); test_global_illumination(); test_area_light();
