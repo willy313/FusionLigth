@@ -542,6 +542,15 @@ int main() {
 		const long passes = x.lx->gpuPasses;
 		x.LumenHandle(); g_stretches.clear(); x.LumenDisplay();
 		CHECK(x.lx->gpuPasses == passes && g_stretches.size() == 1);   // the same picture shown again, no new pass
+		x.CreateLightAtPosition(2, 3000, 3000, 50, 100); x.LumenHandle(); x.LumenDisplay();   // far off screen: same picture
+		x.SetLightPosition(2, 3100, 3000); x.SetLightColor(2, 255, 0, 0); x.LumenHandle(); x.LumenDisplay();
+		CHECK(x.lx->gpuPasses == passes);
+		x.SetLightPosition(2, 400, 300); x.LumenHandle(); x.LumenDisplay();   // moved into view: drawn
+		CHECK(x.lx->gpuPasses == passes + 1);
+		x.SetLightPosition(2, 3000, 3000); x.LumenHandle(); x.LumenDisplay();  // and out again: drawn once more, without it
+		CHECK(x.lx->gpuPasses == passes + 2 && g_gpu->last.lights.size() == 1);
+		x.RemoveLight(2); x.LumenHandle(); x.LumenDisplay();
+		CHECK(x.lx->gpuPasses == passes + 2);
 		// light calculation frame skipping: after an expensive update (here: as if 2 frames were earned) the next frames
 		// neither recalculate nor upload while the last upload still covers the window; a camera move past it never skips
 		x.SetFrameSkipping(3); r.winX = 0; x.LumenHandle(); x.LumenDisplay();

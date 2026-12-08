@@ -733,6 +733,26 @@ static void test_set_divisor() {
 	CHECK(!e.render(V));
 }
 
+// Changes to lights off screen do not draw the picture again; a light coming into view or leaving it does.
+static void test_offscreen_changes() {
+	Engine e(3000, 3000, S(2));
+	e.setLight(mk(1, 200, 200, 100));
+	CHECK(e.render(V));
+	e.setLight(mk(2, 2500, 2500, 100)); CHECK(!e.render(V));           // added off screen
+	e.setPosition(2, 2600, 2500); e.setColor(2, 0xFF0000); e.setHaze(2, 0.5f); e.setBrightness(2, 0.3f);
+	CHECK(!e.render(V));
+	e.setEnabled(2, false); CHECK(!e.render(V));
+	e.setEnabled(2, true); e.setPosition(2, 300, 300); CHECK(e.render(V));   // into view
+	e.setColor(2, 0x00FF00); CHECK(e.render(V));                        // changed on screen
+	e.setPosition(2, 2500, 2500); CHECK(e.render(V));                   // out of view: drawn without it
+	e.removeLight(2); CHECK(!e.render(V));                              // removed off screen
+	Light m = mk(3, 2500, 200, 100); e.setLight(m); e.render(V);
+	e.setDust(3, 20, 1, 2, 5, 10, 0, 1); CHECK(!e.render(V));           // drifting dust off screen: nothing to draw
+	e.advanceTime(0.1); CHECK(!e.render(V));
+	e.setDust(1, 20, 1, 2, 5, 10, 0, 1); e.render(V);                   // on screen: drawn every frame
+	e.advanceTime(0.1); CHECK(e.render(V));
+}
+
 static void test_huge_radius() {
 	Engine e(2000, 1500, S(2));
 	e.setLight(mk(1, 200, 200, 4000, 0, 0.5f));               // far bigger than the window
@@ -2316,7 +2336,7 @@ int main() {
 	test_light_inside_caster();
 	test_light_against_wall(); test_heights(); test_two_short_shadows(); test_short_shadow_gaps(); test_short_shadow_on_top(); test_lens_flare(); test_emissive(); test_covered_light(); test_culling_and_cache(); test_selective_invalidation();
 	test_upsert_and_limits(); test_brightness_sum_clamps(); test_attachment(); test_dynamic_caster();
-	test_clear_obstacles_and_resize(); test_divisors(); test_set_divisor(); test_huge_radius(); test_shaped_casters(); test_resize_changes_cell();
+	test_clear_obstacles_and_resize(); test_divisors(); test_set_divisor(); test_offscreen_changes(); test_huge_radius(); test_shaped_casters(); test_resize_changes_cell();
 	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_backdrop_recheck(); test_mask_decoders(); test_gpu_frame(); test_uniform_scroll(); test_gpu_tiles_edges(); test_gpu_rays(); test_light_shapes(); test_light_images(); test_light_effects(); test_dust_and_streaks(); test_global_illumination(); test_area_light();
 	std::printf("%d checks, %d failed\n", g_checks, g_fail);
 	bench();

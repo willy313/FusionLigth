@@ -14,7 +14,8 @@ and works out what changed each frame. The graphics card casts the shadow rays o
 resolution) into a render target, which is stretched over the window with its alpha. Cost control:
 
 * lights outside the window are skipped; a light's rays are cast again only when it or a wall in its reach changed;
-  scrolling casts nothing again (the rays do not depend on the view); a scene that did not change is not drawn again
+  scrolling casts nothing again (the rays do not depend on the view); a scene that did not change is not drawn again,
+  and neither is one where only lights off screen changed
 * shadows come from angular ray casting over the obstacle grid, so cost does not grow with obstacle count
 * every effect (soft shadows, haze, dust, area light, light spill, lens flare, global illumination) costs nothing while
   no light uses it

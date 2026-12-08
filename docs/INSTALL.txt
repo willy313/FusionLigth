@@ -104,7 +104,8 @@ Speed
   * "Light calculation frame skipping" (default 3, 0 to 10): Lumen times each lighting update (calculation and the
     graphics card pass). When one takes long, the lighting skips up to this many frames before the next update, so the
     game keeps its speed. Never while shadow objects or attached lights move; 0 = never skip.
-  * The graphics card casts the shadow rays and shades the lightmap. A scene that does not change is not drawn again.
+  * The graphics card casts the shadow rays and shades the lightmap. A scene that does not change is not drawn again,
+    and neither is one where only lights off screen changed (moved, turned on or off, created or removed).
   * DebugInformation$( starts with "hardware: ...": processor time per frame, data sent to the graphics card per second
     and bytes written to disk. When Lumen does more to the machine than it should, a WARNING comes first (also in
     LastErrorMessage$(): disk writes over 64 KB a minute, more than 500 MB per second to the graphics card, more than
@@ -169,8 +170,10 @@ Every effect costs nothing while no light uses it.
 
 Global illumination
 -------------------
-Lights > Global light effects > Set global illumination: strength 0 to 100 percent (0 = off), a reach in pixels (16 to
-2048, default 160) and a depth into walls in pixels (-1 = as deep as the lights). Light that hits walls lights the open
+The "Global illumination" property turns it on at the start of the frame: strength 80 percent, reach 512 px, depth into
+walls 0. Lights > Global light effects > Set global illumination changes it while the game runs: strength 0 to 100
+percent (0 = off), a reach in pixels (16 to 2048; 0 = 160) and a depth into walls in pixels (-1 = as deep as the
+lights). Light that hits walls lights the open
 space around them, up to the reach, never through a wall: a lit room fills with soft light, light comes round corners
 and through doorways, and a closed room stays dark. The bounced light takes the color of the lights. Lights outside the
 window do not add bounced light. With global illumination on, backdrops are read out to each light's radius plus the

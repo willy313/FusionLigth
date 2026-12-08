@@ -194,7 +194,7 @@ In the order of the action menu.
 #### Lights > Global light effects
 - **Set global illumination**: Set global illumination to <Strength in percent: brightness of the bounced light compared with the light hitting the walls> percent, reach <Reach in pixels: how far the bounced light travels> px, depth into walls <Depth into walls in pixels: how deep the bounced light goes into walls>
   - Float: Strength in percent: brightness of the bounced light compared with the light hitting the walls (0 = off, 100 = as bright)
-  - Float: Reach in pixels: how far the bounced light travels (16 to 2048, 160 = default)
+  - Float: Reach in pixels: how far the bounced light travels (16 to 2048; 0 = 160)
   - Float: Depth into walls in pixels: how deep the bounced light goes into walls (-1 = as deep as the lights)
 
 #### Lights > Attach or detach lights
@@ -381,4 +381,4 @@ In the order of the action menu.
   - **Light calculation frame skipping** (number 0 to 10): Speeds up lighting updates by skipping up to this many frames between recalculations. Only triggers when updates run slow, never while shadow objects or attached lights move. (0 = never skip) (default: 3)
   - **Light image memory limit (MB)** (number 1 to 1024): Memory limit for light images (masks and projections). When full, least-recently-used frames are unloaded and reloaded when needed. For example, a 32 MB limit: about 370 frames (mask quality 2), 90 (quality 3) or 22 (quality 4). (default: 32)
 - **Global light settings** (heading): Light effects on the whole scene
-  - **Global illumination** (checkbox): Light bounces off walls into the space around them. You can change the strength, reach and depth into walls in the event editor (default: False)
+  - **Global illumination** (checkbox): Light bounces off walls into the space around them. On: strength 80 percent, reach 512 px, depth into walls 0. Set global illumination changes them while the game runs (default: False)

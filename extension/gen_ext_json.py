@@ -18,7 +18,7 @@ IDENT = "LUMN"          # four characters, unique. Never change after release.
 NAME = "Lumen"
 # (no plain ' or " in these: the SDK hands them to the compiler as macros, and a plain apostrophe broke the build)
 AUTHOR = "Highberg\u2019s extension slop"
-COMMENT = "Fast 2D lighting with shadows. Coded with Claude"
+COMMENT = "Fast 2D lighting with shadows. Needs the Direct3D 11 display mode. Coded with Claude"
 COPYRIGHT = ""          # (blank)
 URL = ""                # (blank)
 
@@ -142,7 +142,7 @@ ACTIONS = [
      [(I, "Light ID"), (F, "Depth into walls in pixels: how deep the light reaches into walls, lighting their side facing it (0 = none)")], "Lights"),
  Act("SetGlobalIllumination", "Set global illumination", "Set global illumination to %0 percent, reach %1 px, depth into walls %2",
      [(F, "Strength in percent: brightness of the bounced light compared with the light hitting the walls (0 = off, 100 = as bright)"),
-      (F, "Reach in pixels: how far the bounced light travels (16 to 2048, 160 = default)"),
+      (F, "Reach in pixels: how far the bounced light travels (16 to 2048; 0 = 160)"),
       (F, "Depth into walls in pixels: how deep the bounced light goes into walls (-1 = as deep as the lights)")], "Effects"),
  Act("AttachLightToObject", "Attach light to object", "Attach light %0 to %1, offset X=%2, Y=%3",
      [(I, "Light ID"), (O, "Object to follow"), (F, "Offset X from the object's hot spot"), (F, "Offset Y from the object's hot spot")], "Lights"),
@@ -414,8 +414,8 @@ PROPERTIES = [
  ("spin", "Light image memory limit (MB)", "Memory limit for light images (masks and projections). When full, least-recently-used frames are unloaded and "
   "reloaded when needed. For example, a 32 MB limit: about 370 frames (mask quality 2), 90 (quality 3) or 22 (quality 4).", 32, (1, 1024)),
  ("heading", "Global light settings", "Light effects on the whole scene", None, None),
- ("checkbox", "Global illumination", "Light bounces off walls into the space around them. You can change the strength, reach and "
-  "depth into walls in the event editor", False, None),
+ ("checkbox", "Global illumination", "Light bounces off walls into the space around them. On: strength 80 percent, reach 512 px, "
+  "depth into walls 0. Set global illumination changes them while the game runs", False, None),
 ]
 
 

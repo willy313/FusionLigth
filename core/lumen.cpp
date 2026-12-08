@@ -234,10 +234,10 @@ bool Engine::setLight(const Light& l) {
 	if (it == lights_.end()) {
 		if ((int)lights_.size() >= s_.maxLights) return false;
 		lights_[l.id] = l;
-		dirty_ = true;
+		touched_.insert(l.id);
 		return true;
 	}
-	if (!sameShape(it->second, l)) dirty_ = true;
+	if (!sameShape(it->second, l)) touched_.insert(l.id);
 	it->second = l;
 	return true;
 }
@@ -245,7 +245,7 @@ bool Engine::setLight(const Light& l) {
 bool Engine::removeLight(int id) {
 	if (!lights_.erase(id)) return false;
 	caches_.erase(id); shownIds_.erase(id); waitedFor_.erase(id);
-	dirty_ = true;
+	touched_.insert(id);
 	return true;
 }
 
@@ -276,7 +276,7 @@ bool Engine::setEmissive(int id, std::shared_ptr<const LightImage> image, float 
 }
 bool Engine::setShape(int id, int shape, float a, float b) {
 	a = std::max(1.0f, a); b = std::max(1.0f, b);
-	{ auto e = lights_.find(id); if (e != lights_.end() && e->second.emitImg) { e->second.emitImg.reset(); dirty_ = true; } }   // (no longer emissive)
+	{ auto e = lights_.find(id); if (e != lights_.end() && e->second.emitImg) { e->second.emitImg.reset(); touched_.insert(id); } }   // (no longer emissive)
 	if (shape == SHAPE_ELLIPSE) { LUMEN_EDIT(id, n.shape = SHAPE_ELLIPSE; n.sx = a; n.sy = b; n.radius = std::max(a, b)) }
 	if (shape == SHAPE_RECTANGLE) { LUMEN_EDIT(id, n.shape = SHAPE_RECTANGLE; n.sx = a; n.sy = b; n.radius = std::sqrt(a * a + b * b)) }
 	if (shape == SHAPE_CONE) { LUMEN_EDIT(id, n.shape = SHAPE_CONE; n.radius = a; n.sx = std::min(360.0f, b); n.sy = 0) }
@@ -366,8 +366,13 @@ bool Engine::setLightHeight(int id, float px) { LUMEN_EDIT(id, n.height = std::m
 void Engine::advanceTime(double seconds) {
 	time_ += std::max(0.0, seconds);
 	if (time_ < fadeUntil_ + 0.1) dirty_ = true;      // cells fading: draw again (the card blends; nothing is sent)
-	if (!dirty_) for (const auto& kv : lights_) if (kv.second.enabled && kv.second.imagesMove()) { dirty_ = true; break; }   // moving images
-	if (!dirty_) for (const auto& kv : lights_) if (kv.second.enabled && kv.second.effectsMove()) { dirty_ = true; break; }   // streaks, dust
+	// moving images, streaks and dust: drawn again every frame, but only for lights on screen (those drawn last frame;
+	// one coming into view is redrawn anyway, as it or the camera moved)
+	if (!dirty_)
+		for (int id : visibleIds_) {
+			const Light* L = find(id);
+			if (L && L->enabled && (L->imagesMove() || L->effectsMove())) { dirty_ = true; break; }
+		}
 }
 bool Engine::setArea(int id, float amount) { LUMEN_EDIT(id, n.area = std::max(0.0f, std::min(1.0f, amount))) }
 bool Engine::setHaze(int id, float amount) { LUMEN_EDIT(id, n.haze = std::max(0.0f, std::min(1.0f, amount))) }
@@ -416,7 +421,7 @@ void Engine::updateAttachments(const PosResolver& resolve) {
 		float x, y;
 		if (resolve(L.attachedObj, x, y)) {
 			x += L.offX; y += L.offY;
-			if (x != L.x || y != L.y) { L.x = x; L.y = y; dirty_ = true; ++movesVersion_; }
+			if (x != L.x || y != L.y) { L.x = x; L.y = y; touched_.insert(L.id); ++movesVersion_; }
 		} else if (L.deleteWithObject) { gone.push_back(L.id); ++movesVersion_; }
 		else L.attachedObj = 0;
 	}
@@ -1547,7 +1552,7 @@ bool Engine::render(const View& v) {
 		// only shifted, and the ghosts stayed where they were)
 		const float cx = v.camX + v.width * 0.5f, cy = v.camY + v.height * 0.5f;
 		if (cx != viewCX_ || cy != viewCY_ || (float)v.width != viewW_ || (float)v.height != viewH_) {
-			for (const auto& kv : lights_) if (kv.second.enabled && kv.second.flare > 0) { dirty_ = true; break; }
+			for (int id : visibleIds_) { const Light* L = find(id); if (L && L->enabled && L->flare > 0) { dirty_ = true; break; } }
 			viewCX_ = cx; viewCY_ = cy; viewW_ = (float)v.width; viewH_ = (float)v.height;
 		}
 	}
@@ -1610,6 +1615,13 @@ bool Engine::render(const View& v) {
 		}
 	}
 	if (covered != coveredIds_) { coveredIds_.swap(covered); dirty_ = true; }
+	// A light that was changed, added or removed is drawn again only if it was on screen last frame or is now: lights off
+	// screen (an enemy's torch in another part of the level) change nothing in the picture.
+	if (!dirty_ && !touched_.empty()) {
+		for (const Light* L : visible) if (touched_.count(L->id)) { dirty_ = true; break; }
+		if (!dirty_) for (int id : visibleIds_) if (touched_.count(id)) { dirty_ = true; break; }
+	}
+	touched_.clear();
 	stats_.lightsVisible = (int)visible.size();
 	visibleIds_.clear();
 	for (const Light* L : visible) visibleIds_.push_back(L->id);

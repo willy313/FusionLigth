@@ -438,8 +438,7 @@ private:
 	// (a light placed by events inside a lamp); else none. Clamped to 127 cells around the light (OwnCells).
 	OwnCells ownObjectCells(const Light& L) const;
 	static bool sameShape(const Light& a, const Light& b);
-	// images: also compare the light images (the processor bakes them into the pixels; the GPU applies them while shading,
-	// so a new animation frame there needs no new rays)
+	// (the light images are not compared: the graphics card applies them while shading, so a new frame needs no new rays)
 	bool cacheMatches(const Cache& c, const Light& L) const {   // the rays still fit the light (images do not change them)
 		return c.valid && c.x == L.x && c.y == L.y && c.radius == L.radius && c.brightness == L.brightness && c.falloff == L.falloff &&
 			c.edge == L.edge && c.layer == L.layer && c.shape == L.shape && c.sx == L.sx && c.sy == L.sy && c.rotation == L.rotation &&
@@ -532,6 +531,7 @@ private:
 	Stats stats_;
 	std::unique_ptr<WorkerPool> pool_;
 	std::vector<int> visibleIds_;
+	std::unordered_set<int> touched_;          // lights changed since the last render (redrawn only when on screen)
 	bool gpuRays_ = false;                 // the graphics card casts the rays (see setGpuRays)
 	IRect gpuMaskRect_{ 0, 0, 0, 0 };
 	bool gpuMaskStale_ = true;
