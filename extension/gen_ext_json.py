@@ -46,7 +46,7 @@ ACTIONS = [
  Act("CreateEmissiveLightAtObject", "Create emissive light at object",
      "Create emissive light %0 on %1, radius %2, brightness %3, glow %4 percent, color mode %5",
      [(I, "Light ID (-1 = pick a free one; LastCreatedLightID() gives it). The light comes from the whole shape of the object"),
-      (O, "Object that gives off the light (an Active: its image, size and angle are followed)"),
+      (O, "Object that gives off the light (an Active: its image, size and angle are followed; another extension: its collision mask, white)"),
       (F, "Radius in pixels, from the edge of the object's shape"), (F, "Brightness (0 to 100)"),
       (F, "Glow in percent: how bright the object itself is shown (0 = lit only by other lights, 100 = fully lit)"),
       (I, "Color (0 = the object's average color, 1 = each part in its own color, 2 = none: white, Set light color changes it)")], "Lights"),

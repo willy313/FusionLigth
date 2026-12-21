@@ -174,11 +174,64 @@ static void applyLightImage(LumenState& S, int lightId, int slotKey, std::shared
 	if (slotKey / 2 == 0) S.engine.setMask(lightId, slotKey % 2, std::move(im)); else S.engine.setProjection(lightId, slotKey % 2, std::move(im));
 }
 
+// An emissive shape image from another extension's collision mask (w x h pixels, one bit each): first shrunk to at most
+// 1024 pixels a side (alpha = the share of solid pixels), then made like one from an image. Null when nothing is solid.
+static std::shared_ptr<lumen::LightImage> emissiveImageFromMask(const LumenState& S, const sMask* m, float hotX, float hotY) {
+	const int w = m->mkWidth, h = m->mkHeight;
+	int stride = (int)m->mkWidthBytes;
+	if (stride < (w + 7) / 8 && stride * 2 >= (w + 15) / 16 * 2) stride *= 2;   // a count of 16-bit words
+	const std::uint8_t* rows = reinterpret_cast<const std::uint8_t*>(m) + sizeof(sMask);
+	const int kMax = 1024, fx = (w + kMax - 1) / kMax, fy = (h + kMax - 1) / kMax;
+	const int W = (w + fx - 1) / fx, H = (h + fy - 1) / fy;
+	std::vector<std::uint32_t> solid((size_t)W * H, 0), total((size_t)W * H, 0);
+	for (int y = 0; y < h; ++y) {
+		const std::uint8_t* row = rows + (size_t)y * stride;
+		const size_t base = (size_t)(y / fy) * W;
+		for (int x = 0; x < w; ++x) {
+			++total[base + x / fx];
+			if (lumen::maskBit(row, x, S.maskLayout) != S.maskInvert) ++solid[base + x / fx];
+		}
+	}
+	std::vector<std::uint32_t> argb((size_t)W * H);
+	for (size_t i = 0; i < argb.size(); ++i) argb[i] = ((total[i] ? solid[i] * 255 / total[i] : 0u) << 24) | 0xFFFFFFu;   // white
+	return lumen::makeEmissiveImage(argb.data(), W, H, hotX, hotY);
+}
+
+// Another extension's object: its shape from its collision mask (only when the mask changes). False: it has none.
+static bool updateEmitterFromMask(Extension& e, LumenState& S, int id, LumenState::Emitter& m, RunObject* ro) {
+	const lumen::Light* L = S.engine.find(id);
+	std::string why;
+#ifdef FUSION_INTERNAL_ACCESS
+	if (!S.maskCalibrated && S.maskLayoutSetting == 0) calibrateMaskLayout(S);
+#endif
+	const sMask* mk = extensionMask(e, S, ro, why);
+	if (!mk || mk->mkWidth <= 0 || mk->mkHeight <= 0 || mk->mkWidth > 65536 || mk->mkHeight > 65536) {
+		if (m.lastMask != (const void*)&m) { m.lastMask = &m; S.lastError = "Emissive light " + std::to_string(id) + ": no shape from the object (" + (mk ? std::string("mask size not usable") : why) + ")"; }
+		return false;
+	}
+	HeaderObject* ho = ro->get_rHo();
+	if (mk != m.lastMask || mk->mkWidth != m.maskW || mk->mkHeight != m.maskH) {
+		m.lastMask = mk; m.maskW = mk->mkWidth; m.maskH = mk->mkHeight;
+		auto im = emissiveImageFromMask(S, mk, (float)ho->get_ImgXSpot() / mk->mkWidth, (float)ho->get_ImgYSpot() / mk->mkHeight);
+		if (im) im->uid = ++S.imageUid;
+		else S.lastError = "Emissive light " + std::to_string(id) + ": the object's collision mask has no solid pixel";
+		m.maskImg = im;
+		m.lastImg = -1;                                          // made again below
+	}
+	const float w = (float)mk->mkWidth, h = (float)mk->mkHeight;
+	if (m.lastImg == 0 && w == m.w && h == m.h && L->shape == lumen::SHAPE_EMISSIVE && L->emitImg == m.maskImg) return true;
+	m.lastImg = 0; m.w = w; m.h = h; m.angle = 0;
+	S.engine.setEmissive(id, m.maskImg, w, h, L->glow, L->emitPerPixel);
+	if (m.color == -1 && m.maskImg) S.engine.setColor(id, m.maskImg->average);   // a mask has no colour: white
+	return true;
+}
+
 // Every frame: emissive lights take their object's image, shown size and angle (only changes are passed on).
 static void updateEmitter(Extension& e, LumenState& S, int id, LumenState::Emitter& m) {
 	const lumen::Light* L = S.engine.find(id);
 	RunObject* ro = e.Runtime.RunObjPtrFromFixed((int)m.objFixed);
 	if (!ro) return;
+	if (ro->get_rHo()->hoType >= kKpxBase && ro->get_rHo() != e.rdPtr->get_rHo()) { updateEmitterFromMask(e, S, id, m, ro); return; }
 	int img = 0; float w = 0, h = 0, angle = 0;
 	if (rCom* roc = ro->get_roc()) {
 		img = (int)roc->get_image();

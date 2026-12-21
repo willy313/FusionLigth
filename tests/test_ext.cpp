@@ -319,6 +319,35 @@ int main() {
 		x.CreateEmissiveLightAtObject(-1, nullptr, 60, 100, 100, 0);         // null object: ignored
 		CHECK(x.NumberOfLights() == 1);
 	}
+	// ---- emissive light from another extension's object: the shape comes from its collision mask
+	{
+		Frame fr; RunHeader r5; r5.rhFrame = &fr; EDITDATA ed5; RunObject self5;
+		Extension x(&r5, &self5, &ed5);
+		x.lx->maskLayout = lumen::MASK_LSB; x.lx->maskInvert = false; x.lx->maskCalibrated = true;
+		const int MW = 200, MH = 100, WB = (MW + 7) / 8;
+		RunObject map = makeObj(0x30005, 100, 100, MW, MH, 0, 0); map.ho.hoType = 40;   // hot spot at the top left
+		map.extMask.assign((sizeof(sMask) + (size_t)WB * MH) / 4 + 2, 0);
+		sMask* mk = reinterpret_cast<sMask*>(map.extMask.data());
+		mk->mkWidth = MW; mk->mkHeight = MH; mk->mkWidthBytes = WB;
+		std::uint8_t* bits = reinterpret_cast<std::uint8_t*>(mk) + sizeof(sMask);
+		for (int y = 40; y < 60; ++y) for (int xx = 0; xx < MW; ++xx) bits[(size_t)y * WB + (xx >> 3)] |= (std::uint8_t)(1u << (xx & 7));   // a bar
+		x.Runtime.objects[map.fixed] = &map;
+		x.CreateEmissiveLightAtObject(-1, &map, 30, 20, 30, 0);
+		const int id = x.lx->lastLightId;
+		const lumen::Light* L = x.lx->engine.find(id);
+		CHECK(L && L->shape == lumen::SHAPE_EMISSIVE && L->emitImg && L->emitRadius == 30 && L->color == 0xFFFFFF);
+		if (L && L->emitImg) {
+			const auto& im = *L->emitImg; const int T = im.size;
+			auto alphaAt = [&](float fx, float fy) { return im.mips[0][(size_t)(int)(fy * T) * T + (int)(fx * T)] >> 24; };
+			CHECK(alphaAt(0.5f, 0.5f) == 255 && alphaAt(0.5f, 0.05f) < 255);   // solid on the bar, fading away from it
+			CHECK(L->sx * 2 == (float)MW && L->sy * 2 == (float)MH);
+		}
+		const auto* before = L ? L->emitImg.get() : nullptr;
+		x.LumenHandle();
+		CHECK(x.lx->engine.find(id)->emitImg.get() == before);              // unchanged mask: not read again
+		map.extMaskMissing = true; x.LumenHandle();
+		CHECK(std::strstr(x.lx->lastError.c_str(), "no shape from the object") != nullptr);
+	}
 	// ---- shadow shapes: casters follow the object's transparency
 	{
 		Frame fr; RunHeader r3; r3.rhFrame = &fr; EDITDATA ed3; RunObject self3;

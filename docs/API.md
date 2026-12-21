@@ -25,7 +25,7 @@ In the order of the action menu.
   - Float: Offset Y from the object's hot spot
 - **Create emissive light at object**: Create emissive light <Light ID> on <Object that gives off the light>, radius <Radius in pixels, from the edge of the object's shape>, brightness <Brightness>, glow <Glow in percent: how bright the object itself is shown> percent, color mode <Color>
   - Integer: Light ID (-1 = pick a free one; LastCreatedLightID() gives it). The light comes from the whole shape of the object
-  - Object: Object that gives off the light (an Active: its image, size and angle are followed)
+  - Object: Object that gives off the light (an Active: its image, size and angle are followed; another extension: its collision mask, white)
   - Float: Radius in pixels, from the edge of the object's shape
   - Float: Brightness (0 to 100)
   - Float: Glow in percent: how bright the object itself is shown (0 = lit only by other lights, 100 = fully lit)
