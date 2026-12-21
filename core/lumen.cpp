@@ -1475,6 +1475,11 @@ RayHit Engine::castRay(const RayGrids& g, const Light& L, float dx, float dy, fl
 		float tmx = dx > 0 ? ((cx + 1) * C - ox) / dx : dx < 0 ? (cx * C - ox) / dx : kInf;
 		float tmy = dy > 0 ? ((cy + 1) * C - oy) / dy : dy < 0 ? (cy * C - oy) / dy : kInf;
 		RayHit r;
+		bool startIn = false;                           // in a wall or an object: passed for the first cell length
+		if (cx >= 0 && cy >= 0 && cx < cw && cy < ch) {
+			const size_t i = (size_t)cy * cw + cx;
+			startIn = (b && b[i]) || (a && a[i] && !own.in(cx, cy));
+		}
 		for (;;) {
 			float t;
 			if (tmx < tmy) { t = tmx; cx += sx; tmx += tdx; } else { t = tmy; cy += sy; tmy += tdy; }
@@ -1484,6 +1489,7 @@ RayHit Engine::castRay(const RayGrids& g, const Light& L, float dx, float dy, fl
 			const bool wall = b && b[i];
 			if (!wall && !(a && a[i])) continue;
 			if (!wall && own.in(cx, cy)) continue;      // its own object
+			if (startIn && t < C) continue;             // still at the face it started in
 			r.full = t;
 			return r;
 		}

@@ -1065,11 +1065,13 @@ float WalkRay(uint row, int k, out float4 sh)
 	int n = 0, cur = 0;
 	float2 s2 = float2(NOHIT, NOHIT);   // (a third shadow while it is made)
 	const int maxSteps = (int)(2 * maxDist / C) + 4;
+	bool startIn = false;   // the start cell is a wall or an object: passed for the first cell length (walkRay)
 	{   // the start cell: a light above a short object is in it from the start (walkRay)
 		float h0;
 		const int c0 = RayCell(cx, cy, bits, h0);
 		const bool inOwn0 = cx >= own.x && cx < own.z && cy >= own.y && cy < own.w;
 		if (((c0 == RAY_SHORT_OBJECT && !inOwn0) || c0 == RAY_SHORT_WALL) && lightHeight > h0) { cur = ShortEnter(sh, s2, n, 0); inShort = true; shortH = h0; shortIn = 0; }
+		startIn = c0 == RAY_WALL || (c0 == RAY_OBJECT && !inOwn0);
 	}
 	[loop] for (int s = 0; s < maxSteps; ++s)
 	{
@@ -1079,6 +1081,7 @@ float WalkRay(uint row, int k, out float4 sh)
 		float h;
 		int c = RayCell(cx, cy, bits, h);
 		if ((c == RAY_OBJECT || c == RAY_SHORT_OBJECT) && cx >= own.x && cx < own.z && cy >= own.y && cy < own.w) continue;   // its own object
+		if (startIn && t < C && (c == RAY_WALL || c == RAY_OBJECT)) continue;   // still at the face it started in
 		if (c == RAY_SHORT_OBJECT || c == RAY_SHORT_WALL)
 		{
 			if (lightHeight > h)

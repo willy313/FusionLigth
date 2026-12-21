@@ -146,6 +146,22 @@ static void test_light_against_wall() {
 		deep.height = 40; e.setLight(deep); e.render(V);
 		CHECK(e.stats().lightsVisible == 0);
 	}
+	{   // a light at a wall's face, in its first cell (whole pixel positions, shadow precision 1 to 8): it lights its whole
+		// side, above and below (only the rays leaving sideways first got out: one quarter lit, blinking as it moved)
+		for (int cell : { 1, 4, 8 }) {
+			Engine::Settings st = S(2); st.cell = cell;
+			Engine e(800, 600, st);
+			std::vector<std::pair<int, int>> cells;
+			for (int cy = 200 / cell; cy < 600 / cell; ++cy) for (int cx = 400 / cell; cx < 480 / cell; ++cx) cells.push_back({ cx, cy });
+			e.addBackdropCells(cells, IRect{ 400, 200, 480, 600 }, true);
+			for (float lx : { 398.0f, 399.0f, 400.0f }) {
+				e.setLight(mk(1, lx, 300, 500)); e.render(View{ 0, 0, 800, 600 });
+				CHECK(e.darknessAtWorld(250, 150) < 255 && e.darknessAtWorld(250, 450) < 255);   // up-left and down-left
+				CHECK(std::abs(e.darknessAtWorld(250, 150) - e.darknessAtWorld(250, 450)) <= 3);
+				CHECK(e.darknessAtWorld(600, 300) == 255);                                      // not through the wall
+			}
+		}
+	}
 	{   // attached to its own shadow caster, pushed against a wall on the same Lumen layer
 		Engine e(400, 400, S(2));
 		e.addObstacle(0, { 100, 140, 300, 184 });

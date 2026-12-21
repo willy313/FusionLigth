@@ -556,6 +556,10 @@ struct RayHit {
 inline float shortShadowEnd(float exit, float lightHeight, float h) { return exit * lightHeight / (lightHeight - h); }
 // Rules, in order along the ray:
 //  - The cell the light starts in is passed (cells are coarse: a light just outside a wall can start in one of its cells).
+//    When that cell is a wall or an object (not its own), so are the cells the ray meets in its first cell length: a
+//    light at a wall's face starts in the wall's first cell, and a ray's first step can go along the face, into the
+//    wall's next cell (at a cell's corner: at once). Only the rays that left sideways first got out: a light pressed
+//    against a wall lit one quarter around it, and blinked as it moved a pixel.
 //  - Object cells (short ones too) inside `own`, the cells of the light's own object (Engine::ownObjectCells), are passed
 //    wherever the ray meets them: its own object casts no shadow on it, whatever the heights. A wall stops it.
 //    (Telling its own object by the ray's path, solid cells from the start, failed at coarse staircase edges: a ray left
@@ -610,10 +614,12 @@ inline RayHit walkRay(const CellFn& cell, float C, float ox, float oy, float dx,
 		}
 	};
 	auto done = [&]() { for (int q = 0; q < n; ++q) { r.shortExit[q] = ex[q]; r.shortEnd[q] = en[q]; } return r; };
+	bool startIn = false;       // the start cell is a wall or an object: passed for the first cell length
 	{   // the start cell: a light above a short object is in it from the start
 		float h = 0;
 		const int k = cell(cx, cy, h);
 		if (((k == kRayShortObject && !own.in(cx, cy)) || k == kRayShortWall) && lightHeight > h) enter(0, h);
+		startIn = k == kRayWall || (k == kRayObject && !own.in(cx, cy));
 	}
 	for (int i = 0; i < maxSteps; ++i) {
 		float t;
@@ -622,6 +628,7 @@ inline RayHit walkRay(const CellFn& cell, float C, float ox, float oy, float dx,
 		float h = 0;
 		int k = cell(cx, cy, h);
 		if ((k == kRayObject || k == kRayShortObject) && own.in(cx, cy)) continue;   // its own object
+		if (startIn && t < C && (k == kRayWall || k == kRayObject)) continue;       // still at the face it started in
 		if (k == kRayShortObject || k == kRayShortWall) {
 			if (lightHeight > h) {
 				if (!inShort) enter(t, h);
