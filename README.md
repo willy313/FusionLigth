@@ -35,7 +35,7 @@ full rebuild about 6 ms, one moving light about 0.07 ms per frame, scrolling abo
 | `ci/assemble.py` | copies the DarkEdif template, overlays our code and patches what the template needs |
 | `.github/workflows/build.yml` | tests on Linux, builds the `.mfx` files on `windows-2022`, uploads them as an artifact |
 | `tests/` | core tests and a mock of the DarkEdif API used to test the extension layer |
-| `docs/` | `API.md` (generated reference) and `INSTALL.txt` (ships inside the artifact) |
+| `docs/` | `API.md` (generated reference), `INSTALL.txt` (ships inside the artifact) and `PORTING.md` (what another runtime needs) |
 
 ## Getting a build
 

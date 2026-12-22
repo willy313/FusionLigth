@@ -11,10 +11,12 @@
 #include <vector>
 
 struct LumenGfx;   // the graphics card objects; defined in LumenGfx.hpp
+// (deleted where LumenGfx is complete: the DarkEdif sources that include this header do not see it)
+struct LumenGfxDelete { void operator()(LumenGfx* g) const; };
 
 struct LumenState {
 	lumen::Engine engine;
-	std::unique_ptr<LumenGfx> gfx;   // made at the first drawing (prepareGfx); LumenGfx is complete only in LumenExt.cpp
+	std::unique_ptr<LumenGfx, LumenGfxDelete> gfx;   // made at the first drawing (prepareGfx)
 	// Backdrop obstacles, read from Fusion's background collision mask (see LumenExt_Backdrops.inl)
 	bool backdropObstacles = true;   // the "Backdrops cast shadows" property, or Set shadows on backdrop obstacles
 	bool backdropReset = true;       // clear and read again on the next Handle

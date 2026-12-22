@@ -618,9 +618,9 @@ void Engine::gpuFrame(GpuFrame& f) {
 	} else if (!gpuDirty_.empty()) {
 		// Only what changed: a moving shadow caster or newly read backdrops touch a few cells, not the whole mask.
 		long area = 0;
-		for (const IRect& d : gpuDirty_) {
-			const int x0 = std::max(m.l, floorDiv(d.l, C)), x1 = std::min(m.r, ceilDiv(d.r, C));
-			const int y0 = std::max(m.t, floorDiv(d.t, C)), y1 = std::min(m.b, ceilDiv(d.b, C));
+		for (const IRect& dr : gpuDirty_) {
+			const int x0 = std::max(m.l, floorDiv(dr.l, C)), x1 = std::min(m.r, ceilDiv(dr.r, C));
+			const int y0 = std::max(m.t, floorDiv(dr.t, C)), y1 = std::min(m.b, ceilDiv(dr.b, C));
 			if (x1 <= x0 || y1 <= y0) continue;
 			f.maskUpdates.push_back({ x0 - m.l, y0 - m.t, x1 - x0, y1 - y0 });
 			area += (long)(x1 - x0) * (y1 - y0);
@@ -846,7 +846,6 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 		AreaRegion R; { auto it = regions_.find(g.id); if (it != regions_.end()) R = std::move(it->second); }
 		int sx = (int)std::floor(g.x / cell) - f.arX, sy = (int)std::floor(g.y / cell) - f.arY;
 		const int layer = L ? L->layer : 0;
-		if (R.cur.empty() && !areaWallsReady_) { keep[g.id] = std::move(R); continue; }   // a new fill waits for the walls
 		// The light's own object (the player carrying it) is no wall for its own fill: standing in a narrow passage it
 		// cut its area in two (a closing fade, then an opening one), and the area it left kept its shape as a hole.
 		std::vector<std::uint8_t> ownFree;

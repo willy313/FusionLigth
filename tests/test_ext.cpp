@@ -1140,7 +1140,7 @@ int main() {
 		CHECK(x.LightAmountAtObject(0x7777, 0) == -1 && x.LightAmountAtObjectByLight(1, 0x7777, 0) == -1);   // no such object
 		// bounced light from the graphics card: copied back when a level was asked for, also in a frame with nothing drawn
 		{
-			if (!x.lx->gfx) x.lx->gfx = std::make_unique<LumenGfx>();
+			if (!x.lx->gfx) x.lx->gfx.reset(new LumenGfx());
 			auto fake = std::make_unique<FakeGpu>(); FakeGpu* fg = fake.get(); x.lx->gfx->gpu = std::move(fake);
 			const float before = x.LightAmountAtPosition(300, 200);              // (asks: the next Display gets the grids)
 			lumenSyncGpuGrids(*x.lx);                                   // (what LumenDisplay does each frame)

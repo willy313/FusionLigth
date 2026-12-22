@@ -283,7 +283,6 @@ public:
 	static constexpr int kMaxWallWait = 60;
 	void setAreaUnread(std::function<bool(int px, int py)> unread) { areaUnread_ = std::move(unread); }
 	void areaTileRead(const IRect& r) { if (!regions_.empty()) { ++wallsVersion_; areaDirty_.push_back(r); dirty_ = true; } }
-	void setAreaWallsReady(bool ready) { if (ready != areaWallsReady_) { areaWallsReady_ = ready; if (ready && !regions_.empty()) dirty_ = true; } }
 	// light images in slot 0 or 1 (null removes it; slot -1 with null: both)
 	bool setMask(int id, int slot, std::shared_ptr<const LightImage> image);
 	bool setProjection(int id, int slot, std::shared_ptr<const LightImage> image);
@@ -505,7 +504,6 @@ private:
 	std::vector<IRect> freshReads_;                  // backdrop tiles read for the first time this frame
 	std::vector<IRect> areaChanged_;                 // wall changes (not first reads) not yet looked at by the area lights (doors)
 	std::vector<IRect> areaDirty_;                   // wall changes (frame pixels) not yet in the wall grids
-	bool areaWallsReady_ = true;
 	std::function<bool(int, int)> areaUnread_;
 	std::unordered_map<int, std::vector<std::uint8_t>> solidCache_;   // key: Lumen layer, or -2 for walls of any layer
 	std::shared_ptr<const std::vector<float>> regionCache_;

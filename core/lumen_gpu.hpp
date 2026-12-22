@@ -460,10 +460,7 @@ public:
 	// so later, never waiting for the card): true when new ones are here (an empty grid: none in that pass).
 	virtual void refreshGridCopies() {}
 	virtual bool takeGridCopies(GpuGridCopy& gi, GpuGridCopy& spill) { (void)gi; (void)spill; return false; }
-#ifdef _WIN32
-	// device: ID3D11Device*, context: ID3D11DeviceContext* (from Fusion's GetDriverInfo). Null + error if it cannot start.
-	static std::unique_ptr<GpuRenderer> createD3D11(void* device, void* context, std::string& error);
-#endif
+	// (Each runtime makes its own: createD3D11Renderer in LumenGfx.hpp for Windows.)
 };
 
 // Tile culling: the output is cut into kGpuTile x kGpuTile pixel tiles; each tile lists the lights whose circle reaches one

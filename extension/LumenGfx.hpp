@@ -6,6 +6,10 @@
 #include <memory>
 #include <string>
 
+// The Direct3D 11 renderer (lumen_gpu_d3d11.cpp). device: ID3D11Device*, context: ID3D11DeviceContext* (from Fusion's
+// GetDriverInfo). Null and the reason in error if it cannot start.
+std::unique_ptr<lumen::GpuRenderer> createD3D11Renderer(void* device, void* context, std::string& error);
+
 // Fusion surfaces made with cSurface::Create must be released with Delete() before they are freed (as DarkEdif does).
 struct CSurfaceDelete { void operator()(cSurface* s) const { if (s) { s->Delete(); delete s; } } };
 

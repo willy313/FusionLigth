@@ -1669,18 +1669,6 @@ static void test_area_light() {
 		CHECK(run(true, 170, 200) == run(false, 170, 200));             // in the pillar's shadow: the fill alone either way
 		CHECK(run(false, 300, 200) == 255 && run(true, 300, 200) == 255);   // the room next door: dark either way
 	}
-	{   // a new fill waits until the walls round the window are read: it never shows through walls not read yet
-		Engine e(400, 400, S(2));
-		Light L = mk(1, 60, 200, 50); L.edge = 0; e.setLight(L);
-		e.setAreaWallsReady(false);
-		e.setArea(1, 0.5f); e.setAreaFill(1, 0, true); e.render(V);
-		GpuFrame f0; e.gpuFrame(f0); float c[3];
-		CHECK(gpuRegionValue(f0, 100, 200, c) == 0 && gpuRegionValue(f0, 330, 200, c) == 0);   // waiting
-		e.addObstacle(0, { 200, 0, 216, 400 }); e.render(V);   // the walls come in
-		e.setAreaWallsReady(true); CHECK(e.render(V));
-		GpuFrame f1; e.gpuFrame(f1);
-		CHECK(gpuRegionValue(f1, 100, 200, c) > 0.45f && gpuRegionValue(f1, 330, 200, c) == 0);   // only its side, at once
-	}
 	{   // a small wall change (a caster moving in the room) changes only its cells: sent alone, same as a full fill
 		auto scene = [](Engine& e, int px) {
 			e.addObstacle(0, { 200, 0, 216, 400 });

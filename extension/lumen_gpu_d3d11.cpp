@@ -947,13 +947,13 @@ private:
 };
 
 } // namespace
+} // namespace lumen
 
-std::unique_ptr<GpuRenderer> GpuRenderer::createD3D11(void* device, void* context, std::string& error) {
+std::unique_ptr<lumen::GpuRenderer> createD3D11Renderer(void* device, void* context, std::string& error) {
+	using namespace lumen;
 	if (!device || !context) { error = "Fusion gave no Direct3D 11 device"; return nullptr; }
 	auto r = std::make_unique<D3D11Renderer>(static_cast<ID3D11Device*>(device), static_cast<ID3D11DeviceContext*>(context));
 	if (!r->init(error)) return nullptr;
 	return r;
 }
-
-} // namespace lumen
 #endif // _WIN32
