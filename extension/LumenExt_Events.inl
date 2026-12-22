@@ -227,7 +227,7 @@ static bool isOtherExtension(Extension& e, RunObject* ro) {
 	return ro && ro->get_rHo()->hoType >= kKpxBase && ro->get_rHo() != e.rdPtr->get_rHo();   // not Lumen itself
 }
 
-// (Lumen layer: 0 for an object added now; one already casting shadows keeps its own. Set active object Lumen layer
+// (Lumen layer: 0 for an object added now; one already casting shadows keeps its own. Set object Lumen layer
 // changes it.)
 void Extension::AddShadowAtObject(RunObject* p0) {
 	if (!p0) { lx->extLastNote = "the action got no object"; return; }
@@ -544,7 +544,7 @@ static float imagePlace(LumenState& S, int id, int kind, int slot, int what) {
 
 float Extension::LightMaskX(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 0); }
 float Extension::LightMaskY(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 1); }
-float Extension::LightMaskAngle(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 2); }
+float Extension::LightMaskRotation(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 2); }
 float Extension::LightMaskScaleX(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 3); }
 float Extension::LightMaskScaleY(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 4); }
 float Extension::LightMaskSpeedX(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 5); }
@@ -553,7 +553,7 @@ float Extension::LightMaskTurnSpeed(int p0, int p1) { return imagePlace(*lx, p0,
 int Extension::LightProjectionFrame(int p0, int p1) { return imageFrame(*lx, p0, 1, p1); }
 float Extension::LightProjectionX(int p0, int p1) { return imagePlace(*lx, p0, 1, p1, 0); }
 float Extension::LightProjectionY(int p0, int p1) { return imagePlace(*lx, p0, 1, p1, 1); }
-float Extension::LightProjectionAngle(int p0, int p1) { return imagePlace(*lx, p0, 1, p1, 2); }
+float Extension::LightProjectionRotation(int p0, int p1) { return imagePlace(*lx, p0, 1, p1, 2); }
 float Extension::LightProjectionScaleX(int p0, int p1) { return imagePlace(*lx, p0, 1, p1, 3); }
 float Extension::LightProjectionScaleY(int p0, int p1) { return imagePlace(*lx, p0, 1, p1, 4); }
 float Extension::LightProjectionSpeedX(int p0, int p1) { return imagePlace(*lx, p0, 1, p1, 5); }
@@ -582,13 +582,13 @@ float Extension::LightAmountAtObject(int p0, int p1) {
 	return ro ? objectLevel(*this, *lx, ro, p1, -1) : -1.0f;
 }
 
-float Extension::LightAmountAtObjectFromLight(int p0, int p1, int p2) {
+float Extension::LightAmountAtObjectByLight(int p0, int p1, int p2) {
 	RunObject* ro = Runtime.RunObjPtrFromFixed(p1);
 	return ro ? objectLevel(*this, *lx, ro, p2, p0 < 0 ? 0 : p0) : -1.0f;
 }
 
 float Extension::LightAmountAtPosition(float p0, float p1) { return lx->engine.lightLevel(p0, p1) * 100.0f; }
-float Extension::LightAmountAtPositionFromLight(int p0, float p1, float p2) { return lx->engine.lightLevel(p1, p2, p0 < 0 ? 0 : p0) * 100.0f; }
+float Extension::LightAmountAtPositionByLight(int p0, float p1, float p2) { return lx->engine.lightLevel(p1, p2, p0 < 0 ? 0 : p0) * 100.0f; }
 float Extension::AmbientBrightness() { return lx->engine.ambient() * 100.0f; }
 int Extension::AmbientColor() { return (int)toColorRef(lx->engine.ambientColor()); }
 

@@ -76,7 +76,7 @@ Worth knowing (found in Fusion):
 
 ## Diagnosing a crash
 
-Lumen writes no files by default. "Create crash report" (Light debug) arms an unhandled-exception filter that writes a
+Lumen writes no files by default. "Create crash report" (Lumen debug) arms an unhandled-exception filter that writes a
 text report and a minidump to the game's chosen path at a crash; the report text is kept ready in memory (refreshed once
 a second) so the handler only calls CreateFile/WriteFile and MiniDumpWriteDump. "Create log file" writes the same state
 once. See `docs/INSTALL.txt`.

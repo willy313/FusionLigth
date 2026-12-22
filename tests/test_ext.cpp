@@ -798,21 +798,21 @@ int main() {
 			x.AddLightProjection(3, &big, 0, 0, 0, 1, 0, 1, 1); CHECK(x.LightProjectionFrame(3, 1) == 0 && x.LightProjectionFrame(3, 0) == -1);
 			// position (pixels from the light's center), angle and motion; read back
 			x.SetLightMaskPosition(3, 0, 25, 10); x.SetLightMaskRotation(3, 0, 30); x.SetLightMaskMotion(3, 0, 50, 0, 90);
-			CHECK(std::fabs(x.LightMaskX(3, 0) - 25) < 0.01f && std::fabs(x.LightMaskY(3, 0) - 10) < 0.01f && std::fabs(x.LightMaskAngle(3, 0) - 30) < 0.01f);
+			CHECK(std::fabs(x.LightMaskX(3, 0) - 25) < 0.01f && std::fabs(x.LightMaskY(3, 0) - 10) < 0.01f && std::fabs(x.LightMaskRotation(3, 0) - 30) < 0.01f);
 			CHECK(x.LightMaskSpeedX(3, 0) == 50 && x.LightMaskSpeedY(3, 0) == 0 && x.LightMaskTurnSpeed(3, 0) == 90);
 			x.lx->engine.advanceTime(0.5);
-			CHECK(std::fabs(x.LightMaskX(3, 0) - 50) < 0.01f && std::fabs(x.LightMaskAngle(3, 0) - 75) < 0.01f);
+			CHECK(std::fabs(x.LightMaskX(3, 0) - 50) < 0.01f && std::fabs(x.LightMaskRotation(3, 0) - 75) < 0.01f);
 			x.SetLightMaskPosition(3, 0, 0, 0);                            // set while moving: jumps there, keeps moving
-			x.lx->engine.advanceTime(0.5); CHECK(std::fabs(x.LightMaskX(3, 0) - 25) < 0.01f && std::fabs(x.LightMaskAngle(3, 0) - 120) < 0.01f);
+			x.lx->engine.advanceTime(0.5); CHECK(std::fabs(x.LightMaskX(3, 0) - 25) < 0.01f && std::fabs(x.LightMaskRotation(3, 0) - 120) < 0.01f);
 			x.SetLightMaskMotion(3, 0, 0, 0, 0);                           // motion 0: stops where it is
-			x.lx->engine.advanceTime(1); CHECK(std::fabs(x.LightMaskX(3, 0) - 25) < 0.01f && std::fabs(x.LightMaskAngle(3, 0) - 120) < 0.01f);
+			x.lx->engine.advanceTime(1); CHECK(std::fabs(x.LightMaskX(3, 0) - 25) < 0.01f && std::fabs(x.LightMaskRotation(3, 0) - 120) < 0.01f);
 			x.SetLightMaskScale(3, 0, 2, 0.5f, 1);
 			CHECK(x.LightMaskScaleX(3, 0) == 2 && x.LightMaskScaleY(3, 0) == 0.5f && x.lx->engine.find(3)->masks[0].tile);
 			x.SetLightMaskScale(3, 0, 0, 1, 0); CHECK(x.LightMaskScaleX(3, 0) == 0.01f);   // (never 0)
 			x.SetLightMaskScale(3, 0, -0.5f, -3, 0);                       // below 0: the smallest, as Fusion's scale (no mirror)
 			CHECK(x.LightMaskScaleX(3, 0) == 0.01f && x.LightMaskScaleY(3, 0) == 0.01f);
 			x.AddLightMask(3, &big, 0, 0, 0, 1, 0, 0, 2);          // another image in the slot: place and motion kept
-			CHECK(std::fabs(x.LightMaskX(3, 0) - 25) < 0.01f && std::fabs(x.LightMaskAngle(3, 0) - 120) < 0.01f && x.lx->engine.find(3)->masks[0].tile == false);
+			CHECK(std::fabs(x.LightMaskX(3, 0) - 25) < 0.01f && std::fabs(x.LightMaskRotation(3, 0) - 120) < 0.01f && x.lx->engine.find(3)->masks[0].tile == false);
 			x.SetLightProjectionPosition(3, 1, 10, 0); x.SetLightProjectionMotion(3, 1, -20, 0, 0); x.lx->engine.advanceTime(1);
 			CHECK(std::fabs(x.LightProjectionX(3, 1) + 10) < 0.01f && x.LightProjectionSpeedX(3, 1) == -20);   // (moves on past the middle)
 			CHECK(x.LightMaskX(3, 1) == 0 && x.LightMaskX(99, 0) == 0 && x.LightMaskScaleX(99, 0) == 1 && x.LightMaskSpeedX(99, 0) == 0);   // (empty slot, no light)
@@ -1126,8 +1126,8 @@ int main() {
 		CHECK(x.ObjectIsLit(thief.fixed, 10, 0) && !x.ObjectIsLit(thief.fixed, 11, 0));   // in the shadows: the ambient 10
 		CHECK(x.ObjectIsLitBy(guard.fixed, 1, 30, 1) && !x.ObjectIsLitBy(thief.fixed, 1, 1, 1));
 		CHECK(x.PointIsLit(120, 200, 30) && !x.PointIsLit(150, 200, 30) /* inside the guard: a wall for points */ && !x.PointIsLit(300, 200, 11) && x.PointIsLitBy(1, 120, 200, 30) && !x.PointIsLitBy(1, 300, 200, 1));
-		CHECK(std::fabs(x.LightAmountAtPosition(300, 200) - 10) < 0.5f && x.LightAmountAtPosition(120, 200) > 30 && x.LightAmountAtPositionFromLight(1, 300, 200) == 0);
-		CHECK(x.LightAmountAtPositionFromLight(1, 120, 200) < x.LightAmountAtPosition(120, 200));   // (no ambient from one light)
+		CHECK(std::fabs(x.LightAmountAtPosition(300, 200) - 10) < 0.5f && x.LightAmountAtPosition(120, 200) > 30 && x.LightAmountAtPositionByLight(1, 300, 200) == 0);
+		CHECK(x.LightAmountAtPositionByLight(1, 120, 200) < x.LightAmountAtPosition(120, 200));   // (no ambient from one light)
 		// where to check: an arm in the light counts with 2 (the most lit of its box's corners and middle)
 		RunObject edge = makeObj(0x20003, 240, 260, 60, 20, 50, 10);   // box 190..250: hot spot and middle behind the wall, left corners in the light
 		x.Runtime.objects[edge.fixed] = &edge;
@@ -1136,8 +1136,8 @@ int main() {
 		// the same by fixed value, as numbers (per instance with Fixed( in an object's action)
 		CHECK(x.LightAmountAtObject(guard.fixed, 0) > 30 && std::fabs(x.LightAmountAtObject(thief.fixed, 0) - 10) < 0.5f);
 		CHECK(x.LightAmountAtObject(edge.fixed, 0) < 15 && x.LightAmountAtObject(edge.fixed, 2) > 15);
-		CHECK(x.LightAmountAtObjectFromLight(1, guard.fixed, 0) > 20 && x.LightAmountAtObjectFromLight(1, thief.fixed, 1) == 0);
-		CHECK(x.LightAmountAtObject(0x7777, 0) == -1 && x.LightAmountAtObjectFromLight(1, 0x7777, 0) == -1);   // no such object
+		CHECK(x.LightAmountAtObjectByLight(1, guard.fixed, 0) > 20 && x.LightAmountAtObjectByLight(1, thief.fixed, 1) == 0);
+		CHECK(x.LightAmountAtObject(0x7777, 0) == -1 && x.LightAmountAtObjectByLight(1, 0x7777, 0) == -1);   // no such object
 		// bounced light from the graphics card: copied back when a level was asked for, also in a frame with nothing drawn
 		{
 			if (!x.lx->gfx) x.lx->gfx = new LumenGfx();
