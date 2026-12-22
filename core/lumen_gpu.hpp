@@ -308,6 +308,9 @@ constexpr int kGpuMaxRays = 4096;    // rays per light at most (row width of the
 
 // The cells of a light's own object (Engine::ownObjectCells): a rectangle, x0..x1 and y0..y1 exclusive, in grid cells,
 // within 127 cells of the light's own cell (the graphics card gets it as four bytes; see LightData.b.w). Empty: none.
+// The cells where something can block a ray (x1, y1 exclusive): a ray outside them, heading further away, meets nothing
+// more (walkRay stops there instead of stepping on to its reach).
+struct CellBox { int x0 = 0, y0 = 0, x1 = 0, y1 = 0; };
 struct OwnCells {
 	int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
 	bool any() const { return x1 > x0 && y1 > y0; }
@@ -580,7 +583,7 @@ inline float shortShadowEnd(float exit, float lightHeight, float h) { return exi
 // cell(cx, cy, h) gives the cell's RayCell and, for the short ones, writes its height.
 template <class CellFn>
 inline RayHit walkRay(const CellFn& cell, float C, float ox, float oy, float dx, float dy, float maxDist, const OwnCells& own, float lightHeight,
-                      int maxSteps = 1 << 30) {
+                      const CellBox& box, int maxSteps = 1 << 30) {
 	RayHit r;
 	int cx = (int)std::floor(ox / C), cy = (int)std::floor(oy / C);
 	const int sx = dx > 0 ? 1 : -1, sy = dy > 0 ? 1 : -1;
@@ -638,7 +641,10 @@ inline RayHit walkRay(const CellFn& cell, float C, float ox, float oy, float dx,
 			k = k == kRayShortObject ? kRayObject : kRayWall;         // as tall as the light, or more: a full hit
 		}
 		if (inShort) close(t, shortShadowEnd(t, lightHeight, shortH));
-		if (k == kRayOpen) continue;
+		if (k == kRayOpen) {
+			if ((cx < box.x0 && dx <= 0) || (cx >= box.x1 && dx >= 0) || (cy < box.y0 && dy <= 0) || (cy >= box.y1 && dy >= 0)) return done();   // left them
+			continue;
+		}
 		r.full = t;
 		return done();
 	}
@@ -698,6 +704,7 @@ inline float gpuReferenceRay(const GpuFrame& f, const GpuLight& L, int k, float*
 	if (!rayInShape(L.sp, dx, dy, L.rays)) return kGpuNoHit;   // outside a cone: not cast
 	const float maxDist = L.radius + C + L.edge;
 	const RayHit r = walkRay([&](int cx, int cy, float& h) { return gpuCellFor(f, L, cx, cy, h); }, C, L.x, L.y, dx, dy, maxDist, L.own, L.height,
+	                         CellBox{ f.maskX, f.maskY, f.maskX + f.maskW, f.maskY + f.maskH },
 	                         (int)(2 * maxDist / C) + 4);
 	if (shortOut) for (int q = 0; q < kShortShadows; ++q) { shortOut[q * 2] = r.shortExit[q]; shortOut[q * 2 + 1] = r.shortEnd[q]; }
 	return r.full;

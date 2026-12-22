@@ -92,12 +92,11 @@ void Extension::LumenInit(float ambientPercent, int ambientColor,
 }
 
 // Once per frame: what the previous frame cost, and every second the rates and the warnings. A warning appears at the
-// front of DebugInformation and in LastErrorMessage: Lumen doing more to the machine than it should (disk writes above all: Lumen
-// writes a few kilobytes per run, never per frame).
+// front of DebugInformation and in LastErrorMessage: Lumen doing more to the machine than it should.
 static void hardwareFrame(LumenState& S) {
 	auto& H = S.hw;
 	const auto now = std::chrono::steady_clock::now();
-	if (H.windowStart == std::chrono::steady_clock::time_point{}) { H.windowStart = now; H.diskAtWindow = g_diskBytes; return; }
+	if (H.windowStart == std::chrono::steady_clock::time_point{}) { H.windowStart = now; return; }
 	const double cost = S.handleMs + S.drawMs;           // Handle + Display of the previous frame
 	H.cpuSum += cost; H.cpuMax = (std::max)(H.cpuMax, cost); ++H.frames;
 	const double secs = std::chrono::duration<double>(now - H.windowStart).count();
@@ -105,16 +104,10 @@ static void hardwareFrame(LumenState& S) {
 	H.cpuAvg = H.frames ? H.cpuSum / H.frames : 0; H.cpuWorst = H.cpuMax;
 	H.gpuMBps = H.gpuWindow / secs / 1e6; H.gpuKBPerPass = H.passesWindow ? H.gpuWindow / 1024.0 / H.passesWindow : 0;
 	H.passesPerSec = H.passesWindow / secs;
-	H.diskSecond[H.diskIdx] = g_diskBytes - H.diskAtWindow; H.diskAtWindow = g_diskBytes; H.diskIdx = (H.diskIdx + 1) % 60;
-	H.diskLastMinute = 0; for (std::uint64_t b : H.diskSecond) H.diskLastMinute += b;
 	H.cpuSum = H.cpuMax = 0; H.frames = 0; H.gpuWindow = 0; H.passesWindow = 0; H.windowStart = now;
 	++H.windows;
 	std::string w;
 	char t[256];
-	if (H.diskLastMinute > 64 * 1024) {
-		std::snprintf(t, sizeof t, "WARNING disk: Lumen wrote %.0f KB in the last minute; it should write a few KB per run. Please report this. ", H.diskLastMinute / 1024.0);
-		w += t;
-	}
 	if (H.windows > 3) {                                     // the first seconds include start-up work (shapes, first rays)
 		if (H.gpuMBps > 500) {
 			std::snprintf(t, sizeof t, "WARNING graphics card: Lumen sends %.0f MB per second. A larger lightmap pixel size or frame skipping lowers it. ", H.gpuMBps);

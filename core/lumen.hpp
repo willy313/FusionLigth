@@ -159,6 +159,8 @@ constexpr int kBackdropLayer = -1;
 // layer and height, so a ray can tell a crate from a wall and how tall it is. They are not walls for anything else (area
 // fills, bounced light, the graphics card's wall map). LIMITATION (edge case): Lumen layers above 16383 share one.
 constexpr int kShortLayerBase = 1 << 24;
+constexpr float kMaxRadius = 16384;   // pixels: the largest light (reach); larger ones are this size
+constexpr float kMaxCoord = 1e6f;     // pixels: positions further out than this are this far
 constexpr int kMaxHeight = 4095;    // pixels, whole (the graphics card keeps a light's height in 12 bits beside its ray count)
 inline int shortLayerId(int layer, int height) {
 	return kShortLayerBase + ((layer < 0 ? 0 : layer > 16383 ? 16383 : layer) << 16) + (height < 1 ? 1 : height > kMaxHeight ? kMaxHeight : height);

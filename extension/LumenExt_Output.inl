@@ -1,7 +1,7 @@
 // Lumen extension, part of LumenExt.cpp: Getting the lightmap on screen with the graphics card (Direct3D 11).
 // (LumenExt.cpp includes its parts in order, as one source file: each part uses what the parts before it define.)
 
-LumenState::~LumenState() { delete gfx; }
+LumenState::~LumenState() = default;   // here, where LumenGfx is complete
 
 // ------------------------------------------------------------------ the wall grid's cell size ("Shadow precision")
 // The size asked for, or the next larger one if the wall grids would go over the memory budget. A wall grid holds 1 byte
@@ -123,7 +123,7 @@ static bool drawnCoversView(const LumenState& S, int camX, int camY) {
 static bool drawLightmap(Extension& e, LumenState& S) {
 	using clk = std::chrono::steady_clock;
 	const auto t0 = clk::now();
-	if (!S.gfx) S.gfx = new LumenGfx();
+	if (!S.gfx) S.gfx = std::make_unique<LumenGfx>();
 	LumenGfx& G = *S.gfx;
 	Surface& D = frameSurface(e, S);
 	if (!gpuSetup(S, D.surf)) return false;

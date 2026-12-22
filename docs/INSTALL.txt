@@ -148,7 +148,7 @@ half its width and height), Cone (reach, width in degrees). "Set light rotation"
 (0 = a hard outline). The shape is the area the light covers: shadows are still cast from the light's center. A cone
 casts only the rays inside it, so it is cheaper than a full light. "Create emissive light at object" makes the light
 come from an object's whole shape instead. Expressions: LightShape$(, LightReach(, LightRadiusX(, LightRadiusY(,
-LightConeWidth(, LightRotation(, LightEdgeFade(.
+LightConeWidth(, LightAngle(, LightEdgeFade(.
 
 Light effects
 -------------

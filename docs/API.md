@@ -57,9 +57,9 @@ In the order of the action menu.
   - Integer: Light ID
   - Float: X position
   - Float: Y position
-- **Set light rotation**: Set rotation of light <Light ID> to <Rotation in degrees>
+- **Set light angle**: Set angle of light <Light ID> to <Angle in degrees>
   - Integer: Light ID
-  - Float: Rotation in degrees (0 = right, 90 = up)
+  - Float: Angle in degrees (0 = right, 90 = up)
 - *Brightness and color*
 - **Enable / disable light**: Set light <Light ID> on: <On or off>
   - Integer: Light ID
@@ -101,10 +101,10 @@ In the order of the action menu.
   - Integer: Mask slot (0 or 1)
   - Float: X offset in pixels from the light's center (positive = right)
   - Float: Y offset in pixels from the light's center (positive = down)
-- **Set mask rotation**: Set rotation of mask <Mask slot> of light <Light ID> to <Rotation in degrees> degrees
+- **Set mask angle**: Set angle of mask <Mask slot> of light <Light ID> to <Angle in degrees> degrees
   - Integer: Light ID
   - Integer: Mask slot (0 or 1)
-  - Float: Rotation in degrees (counter-clockwise)
+  - Float: Angle in degrees (counter-clockwise)
 - **Set mask scale**: Set scale of mask <Mask slot> of light <Light ID> to X <X scale>, Y <Y scale>, tile <Tile>
   - Integer: Light ID
   - Integer: Mask slot (0 or 1)
@@ -137,10 +137,10 @@ In the order of the action menu.
   - Integer: Projection slot (0 or 1)
   - Float: X offset in pixels from the light's center (positive = right)
   - Float: Y offset in pixels from the light's center (positive = down)
-- **Set projection rotation**: Set rotation of projection <Projection slot> of light <Light ID> to <Rotation in degrees> degrees
+- **Set projection angle**: Set angle of projection <Projection slot> of light <Light ID> to <Angle in degrees> degrees
   - Integer: Light ID
   - Integer: Projection slot (0 or 1)
-  - Float: Rotation in degrees (counter-clockwise)
+  - Float: Angle in degrees (counter-clockwise)
 - **Set projection scale**: Set scale of projection <Projection slot> of light <Light ID> to X <X scale>, Y <Y scale>, tile <Tile>
   - Integer: Light ID
   - Integer: Projection slot (0 or 1)
@@ -315,30 +315,30 @@ In the order of the action menu.
 - **X radius**: `LightRadiusX(Light ID)` returns Float
 - **Y radius**: `LightRadiusY(Light ID)` returns Float
 - **Cone width**: `LightConeWidth(Light ID)` returns Float
-- **Rotation**: `LightRotation(Light ID)` returns Float
+- **Angle**: `LightAngle(Light ID)` returns Float
 - **Enabled**: `LightEnabled(Light ID)` returns Integer
 - **Brightness**: `LightBrightness(Light ID)` returns Float
 - **Color**: `LightColor(Light ID)` returns Integer
 - **Center fade**: `LightCenterFade(Light ID)` returns Float
 - **Edge fade**: `LightEdgeFade(Light ID)` returns Float
 - **Mask frame**: `LightMaskFrame(Light ID, Mask slot)` returns Integer
-- **Mask X offset (pixels)**: `LightMaskX(Light ID, Light mask slot)` returns Float
-- **Mask Y offset (pixels)**: `LightMaskY(Light ID, Light mask slot)` returns Float
-- **Mask rotation (degrees)**: `LightMaskRotation(Light ID, Light mask slot)` returns Float
-- **Mask scale X**: `LightMaskScaleX(Light ID, Light mask slot)` returns Float
-- **Mask scale Y**: `LightMaskScaleY(Light ID, Light mask slot)` returns Float
-- **Mask speed X (pixels per second)**: `LightMaskSpeedX(Light ID, Light mask slot)` returns Float
-- **Mask speed Y (pixels per second)**: `LightMaskSpeedY(Light ID, Light mask slot)` returns Float
-- **Mask turning speed (degrees per second)**: `LightMaskTurnSpeed(Light ID, Light mask slot)` returns Float
+- **Mask X offset (pixels)**: `LightMaskX(Light ID, Mask slot)` returns Float
+- **Mask Y offset (pixels)**: `LightMaskY(Light ID, Mask slot)` returns Float
+- **Mask angle (degrees)**: `LightMaskAngle(Light ID, Mask slot)` returns Float
+- **Mask scale X**: `LightMaskScaleX(Light ID, Mask slot)` returns Float
+- **Mask scale Y**: `LightMaskScaleY(Light ID, Mask slot)` returns Float
+- **Mask speed X (pixels per second)**: `LightMaskSpeedX(Light ID, Mask slot)` returns Float
+- **Mask speed Y (pixels per second)**: `LightMaskSpeedY(Light ID, Mask slot)` returns Float
+- **Mask turning speed (degrees per second)**: `LightMaskTurnSpeed(Light ID, Mask slot)` returns Float
 - **Projection frame**: `LightProjectionFrame(Light ID, Projection slot)` returns Integer
-- **Projection X offset (pixels)**: `LightProjectionX(Light ID, Light projection slot)` returns Float
-- **Projection Y offset (pixels)**: `LightProjectionY(Light ID, Light projection slot)` returns Float
-- **Projection rotation (degrees)**: `LightProjectionRotation(Light ID, Light projection slot)` returns Float
-- **Projection scale X**: `LightProjectionScaleX(Light ID, Light projection slot)` returns Float
-- **Projection scale Y**: `LightProjectionScaleY(Light ID, Light projection slot)` returns Float
-- **Projection speed X (pixels per second)**: `LightProjectionSpeedX(Light ID, Light projection slot)` returns Float
-- **Projection speed Y (pixels per second)**: `LightProjectionSpeedY(Light ID, Light projection slot)` returns Float
-- **Projection turning speed (degrees per second)**: `LightProjectionTurnSpeed(Light ID, Light projection slot)` returns Float
+- **Projection X offset (pixels)**: `LightProjectionX(Light ID, Projection slot)` returns Float
+- **Projection Y offset (pixels)**: `LightProjectionY(Light ID, Projection slot)` returns Float
+- **Projection angle (degrees)**: `LightProjectionAngle(Light ID, Projection slot)` returns Float
+- **Projection scale X**: `LightProjectionScaleX(Light ID, Projection slot)` returns Float
+- **Projection scale Y**: `LightProjectionScaleY(Light ID, Projection slot)` returns Float
+- **Projection speed X (pixels per second)**: `LightProjectionSpeedX(Light ID, Projection slot)` returns Float
+- **Projection speed Y (pixels per second)**: `LightProjectionSpeedY(Light ID, Projection slot)` returns Float
+- **Projection turning speed (degrees per second)**: `LightProjectionTurnSpeed(Light ID, Projection slot)` returns Float
 - **Soft shadow**: `LightSoftShadow(Light ID)` returns Float
 - **Haze**: `LightHaze(Light ID)` returns Float
 - **Haze streaks**: `LightHazeStreaks(Light ID)` returns Float

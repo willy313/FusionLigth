@@ -1,13 +1,10 @@
-// Lumen extension, part of LumenExt.cpp: Diagnostics: breadcrumbs, disk write counts, the crash report and the log file.
+// Lumen extension, part of LumenExt.cpp: Diagnostics: breadcrumbs, the crash report and the log file.
 // (LumenExt.cpp includes its parts in order, as one source file: each part uses what the parts before it define.)
 
-// ------------------------------------------------------------------ breadcrumbs and disk counts
+// ------------------------------------------------------------------ breadcrumbs
 // Lumen writes no files unless the game asks: "Create crash report" (written only at a crash) and "Create log file"
 // (written once, when called). Breadcrumbs (the steps of risky paths) are kept in memory for both.
 static const std::string kBuildId = std::string(__DATE__) + " " + __TIME__;
-// Everything Lumen writes to disk is counted here (DebugInformation "disk", and a warning when it is more than it should be).
-static std::uint64_t g_diskBytes = 0, g_diskWrites = 0;
-static void diskWrote(std::uint64_t bytes) { g_diskBytes += bytes; ++g_diskWrites; }
 static std::deque<std::string> g_recent;     // the last breadcrumbs, for crash reports and log files
 static void crumb(const std::string& msg) {
 	g_recent.push_back(msg);
@@ -61,6 +58,16 @@ static LONG WINAPI lumenCrashFilter(EXCEPTION_POINTERS* ep) {
 	}
 	return g_prevFilter ? g_prevFilter(ep) : EXCEPTION_CONTINUE_SEARCH;
 }
+// When Lumen's DLL is unloaded (its statics are destroyed), the handler before Lumen's is put back: Windows would
+// otherwise call into unloaded code at a later crash.
+static struct CrashFilterRestore {
+	~CrashFilterRestore() {
+		if (!g_filterSet) return;
+		const LPTOP_LEVEL_EXCEPTION_FILTER now = SetUnhandledExceptionFilter(g_prevFilter);
+		if (now != lumenCrashFilter) SetUnhandledExceptionFilter(now);   // another one was set after Lumen's: left in place
+		g_filterSet = false;
+	}
+} g_crashFilterRestore;
 #endif
 static std::string ascii(const TCHAR* t) { std::string o; if (t) for (; *t; ++t) o += (*t > 0 && *t < 128) ? (char)*t : '?'; return o; }
 // Lumen's state as text (each part copied before the next: the expressions share one text buffer).

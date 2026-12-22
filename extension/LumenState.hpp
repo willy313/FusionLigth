@@ -14,7 +14,7 @@ struct LumenGfx;   // the graphics card objects; defined in LumenGfx.hpp
 
 struct LumenState {
 	lumen::Engine engine;
-	LumenGfx* gfx = nullptr;
+	std::unique_ptr<LumenGfx> gfx;   // made at the first drawing (prepareGfx); LumenGfx is complete only in LumenExt.cpp
 	// Backdrop obstacles, read from Fusion's background collision mask (see LumenExt_Backdrops.inl)
 	bool backdropObstacles = true;   // the "Backdrops cast shadows" property, or Set shadows on backdrop obstacles
 	bool backdropReset = true;       // clear and read again on the next Handle
@@ -88,7 +88,6 @@ struct LumenState {
 		double cpuAvg = 0, cpuWorst = 0;         // ms per frame over the last full second
 		std::uint64_t gpuBytes = 0, gpuWindow = 0; long passes = 0, passesWindow = 0;
 		double gpuMBps = 0, gpuKBPerPass = 0, passesPerSec = 0;
-		std::uint64_t diskSecond[60] = {}; int diskIdx = 0; std::uint64_t diskAtWindow = 0, diskLastMinute = 0;
 		std::string warnings;
 	} hw;
 	// Light images (masks, projections): each light slot plays its own copy of an animation, or follows an object's image.

@@ -95,7 +95,7 @@ void Extension::SetLightShapeEllipse(int p0, float p1, float p2) { if (!lx->engi
 void Extension::SetLightShapeRectangle(int p0, float p1, float p2) { if (!lx->engine.setShape(p0, lumen::SHAPE_RECTANGLE, p1, p2)) fail(*lx, "Rectangle: no such light", p0); }
 void Extension::SetLightShapeCone(int p0, float p1, float p2) { if (!lx->engine.setShape(p0, lumen::SHAPE_CONE, p1, p2)) fail(*lx, "Cone: no such light", p0); }
 void Extension::SetLightPosition(int p0, float p1, float p2) { if (!lx->engine.setPosition(p0, p1, p2)) fail(*lx, "Move: no such light", p0); }
-void Extension::SetLightRotation(int p0, float p1) { if (!lx->engine.setRotation(p0, p1)) fail(*lx, "Rotation: no such light", p0); }
+void Extension::SetLightAngle(int p0, float p1) { if (!lx->engine.setRotation(p0, p1)) fail(*lx, "Rotation: no such light", p0); }
 void Extension::SetLightEnabled(int p0, int p1) { if (!lx->engine.setEnabled(p0, p1 != 0)) fail(*lx, "Enable: no such light", p0); }
 void Extension::SetLightBrightness(int p0, float p1) { if (!lx->engine.setBrightness(p0, p1 / 100.0f)) fail(*lx, "Brightness: no such light", p0); }
 
@@ -173,7 +173,7 @@ static void imageRotation(LumenState& S, int kind, int id, int slot, float angle
 	noImageNote(S, kind, id, slot, "rotation");
 }
 
-void Extension::SetLightMaskRotation(int p0, int p1, float p2) { imageRotation(*lx, 0, p0, p1, p2); }
+void Extension::SetLightMaskAngle(int p0, int p1, float p2) { imageRotation(*lx, 0, p0, p1, p2); }
 
 static void imageScale(LumenState& S, int kind, int id, int slot, float sx, float sy, int tile) {
 	if (!imageSlotOk(S, kind, slot, "scale")) return;
@@ -193,7 +193,7 @@ void Extension::SetLightMaskMotion(int p0, int p1, float p2, float p3, float p4)
 void Extension::AddLightProjection(int p0, RunObject* p1, int p2, int p3, float p4, int p5, int p6, int p7, int p8) { setImageAnimation(*this, *lx, 1, p0, p1, p2, p3, p4, p5, p6, p7, p8); }
 void Extension::RemoveLightProjection(int p0, int p1) { removeImage(*lx, 1, p0, p1); }
 void Extension::SetLightProjectionPosition(int p0, int p1, float p2, float p3) { imagePosition(*lx, 1, p0, p1, p2, p3); }
-void Extension::SetLightProjectionRotation(int p0, int p1, float p2) { imageRotation(*lx, 1, p0, p1, p2); }
+void Extension::SetLightProjectionAngle(int p0, int p1, float p2) { imageRotation(*lx, 1, p0, p1, p2); }
 void Extension::SetLightProjectionScale(int p0, int p1, float p2, float p3, int p4) { imageScale(*lx, 1, p0, p1, p2, p3, p4); }
 void Extension::SetLightProjectionMotion(int p0, int p1, float p2, float p3, float p4) { imageMotion(*lx, 1, p0, p1, p2, p3, p4); }
 void Extension::SetLightSoftShadow(int p0, float p1) { if (!lx->engine.setShadowSoftness(p0, p1)) fail(*lx, "Soft shadow: no such light", p0); }
@@ -255,8 +255,14 @@ void Extension::AddShadowAtObject(RunObject* p0) {
 	lx->engine.addCaster(fixed, had >= 0 ? had : 0);
 }
 
+// A rectangle from an event's left, top, width and height (kept within reach of int: no overflow at extreme values).
+static lumen::IRect rectFrom(int x, int y, int w, int h) {
+	auto c = [](long long v) { return (int)(std::max)(-1000000000LL, (std::min)(1000000000LL, v)); };
+	return lumen::IRect{ c(x), c(y), c((long long)x + w), c((long long)y + h) };
+}
+
 void Extension::AddShadowAtRectangle(int p0, int p1, int p2, int p3, int p4) {
-	lx->engine.addObstacle(lumenLayer(p4), lumen::IRect{ p0, p1, p0 + p2, p1 + p3 });
+	lx->engine.addObstacle(lumenLayer(p4), rectFrom(p0, p1, p2, p3));
 }
 
 void Extension::SetBackdropObstacleShadows(int p0, int p1) {
@@ -293,7 +299,7 @@ void Extension::RemoveShadowAtObject(RunObject* p0) {
 }
 
 void Extension::RemoveShadowAtRectangle(int p0, int p1, int p2, int p3) {
-	if (!lx->engine.removeObstacleAnyLayer(lumen::IRect{ p0, p1, p0 + p2, p1 + p3 }))
+	if (!lx->engine.removeObstacleAnyLayer(rectFrom(p0, p1, p2, p3)))
 		lx->lastError = "Remove shadow at custom rectangle: no rectangle with exactly that position and size";
 }
 
@@ -399,7 +405,7 @@ void Extension::CreateLogFile(const TCHAR* p0) {
 	const std::string t = "Lumen log\n" + stateText(*this, "\n");
 	std::ofstream f(path, std::ios::trunc);
 	if (!f) { lx->lastError = "Create log file: cannot write to " + path.string(); return; }
-	f << t; diskWrote(t.size()); ++lx->logFilesWritten;
+	f << t; ++lx->logFilesWritten;
 }
 
 // ------------------------------------------------------------------ conditions (in the order of the condition menu)
@@ -511,7 +517,7 @@ float Extension::LightRadiusY(int p0) {
 }
 
 float Extension::LightConeWidth(int p0) { auto* l = lx->engine.find(p0); return l && l->shape == lumen::SHAPE_CONE ? l->sx : 0.0f; }
-float Extension::LightRotation(int p0) { auto* l = lx->engine.find(p0); return l ? l->rotation : 0.0f; }
+float Extension::LightAngle(int p0) { auto* l = lx->engine.find(p0); return l ? l->rotation : 0.0f; }
 int Extension::LightEnabled(int p0) { auto* l = lx->engine.find(p0); return l && l->enabled ? 1 : 0; }
 float Extension::LightBrightness(int p0) { auto* l = lx->engine.find(p0); return l ? l->brightness * 100.0f : 0.0f; }
 int Extension::LightColor(int p0) { auto* l = lx->engine.find(p0); return l ? (int)toColorRef(l->color) : 0; }
@@ -544,7 +550,7 @@ static float imagePlace(LumenState& S, int id, int kind, int slot, int what) {
 
 float Extension::LightMaskX(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 0); }
 float Extension::LightMaskY(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 1); }
-float Extension::LightMaskRotation(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 2); }
+float Extension::LightMaskAngle(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 2); }
 float Extension::LightMaskScaleX(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 3); }
 float Extension::LightMaskScaleY(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 4); }
 float Extension::LightMaskSpeedX(int p0, int p1) { return imagePlace(*lx, p0, 0, p1, 5); }
@@ -553,7 +559,7 @@ float Extension::LightMaskTurnSpeed(int p0, int p1) { return imagePlace(*lx, p0,
 int Extension::LightProjectionFrame(int p0, int p1) { return imageFrame(*lx, p0, 1, p1); }
 float Extension::LightProjectionX(int p0, int p1) { return imagePlace(*lx, p0, 1, p1, 0); }
 float Extension::LightProjectionY(int p0, int p1) { return imagePlace(*lx, p0, 1, p1, 1); }
-float Extension::LightProjectionRotation(int p0, int p1) { return imagePlace(*lx, p0, 1, p1, 2); }
+float Extension::LightProjectionAngle(int p0, int p1) { return imagePlace(*lx, p0, 1, p1, 2); }
 float Extension::LightProjectionScaleX(int p0, int p1) { return imagePlace(*lx, p0, 1, p1, 3); }
 float Extension::LightProjectionScaleY(int p0, int p1) { return imagePlace(*lx, p0, 1, p1, 4); }
 float Extension::LightProjectionSpeedX(int p0, int p1) { return imagePlace(*lx, p0, 1, p1, 5); }
@@ -599,7 +605,7 @@ static MemoryParts memoryParts(LumenState& S) {
 	MemoryParts r; r.m = S.engine.memory();
 	r.images = S.imageCacheBytes;
 	for (const auto& kv : S.extCasters) r.ext += kv.second.tiles.capacity() * sizeof(kv.second.tiles[0]);
-	if (const LumenGfx* G = S.gfx) {
+	if (const LumenGfx* G = S.gfx.get()) {
 		if (G->gpu) r.gpu += (std::size_t)G->gpu->memoryBytes();
 		r.gpu += (std::size_t)G->targetW * G->targetH * 4;          // the render target
 	}
@@ -632,16 +638,15 @@ template <class... A> static std::string fmt(const char* f, A... a) {
 const TCHAR* Extension::DebugInformation() {
 	LumenState& S = *lx;
 	const lumen::Stats& st = S.engine.stats();
-	const LumenGfx* G = S.gfx;
+	const LumenGfx* G = S.gfx.get();
 	std::string t = S.hw.warnings;
 	{   // what Lumen costs the machine (last full second)
 		const auto& H = S.hw;
 		std::uint64_t gmem = 0;
 		if (G) { if (G->gpu) gmem += G->gpu->memoryBytes(); gmem += (std::uint64_t)G->targetW * G->targetH * 4; }
 		t += fmt("hardware: processor %.3f ms per frame (worst %.3f), graphics card %.2f MB/s sent (%.1f KB per pass, %.0f passes/s), "
-			"graphics memory %.1f MB, disk %llu bytes in %llu writes this run (%llu in the last minute), %s. ",
-			H.cpuAvg, H.cpuWorst, H.gpuMBps, H.gpuKBPerPass, H.passesPerSec, gmem / 1048576.0,
-			(unsigned long long)g_diskBytes, (unsigned long long)g_diskWrites, (unsigned long long)H.diskLastMinute, S.precisionNote.c_str());
+			"graphics memory %.1f MB, %s. ",
+			H.cpuAvg, H.cpuWorst, H.gpuMBps, H.gpuKBPerPass, H.passesPerSec, gmem / 1048576.0, S.precisionNote.c_str());
 	}
 	t += fmt("lights %d (visible %d, rebuilt %d", st.lightsTotal, st.lightsVisible, st.lightsRecomputed);
 	if (S.engine.lightsWaiting()) t += fmt(", waiting for walls to be read %d", S.engine.lightsWaiting());

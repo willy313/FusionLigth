@@ -229,7 +229,28 @@ bool Engine::sameShape(const Light& a, const Light& b) {
 		a.emitImg == b.emitImg && a.emitRadius == b.emitRadius && a.glow == b.glow && a.emitPerPixel == b.emitPerPixel;
 }
 
-bool Engine::setLight(const Light& l) {
+// Every light passes through here (setLight): a value that is not a number or infinite (an event that divides by zero)
+// would make the shadow rays walk for ever and the graphics card's ray pass run until Windows resets the driver, so such
+// a value becomes a safe one, and sizes and positions stay within limits no game needs to pass.
+static Light saneLight(Light l) {
+	auto fin = [](float v, float lo, float hi, float bad) { return std::isfinite(v) ? std::max(lo, std::min(hi, v)) : bad; };
+	l.x = fin(l.x, -kMaxCoord, kMaxCoord, 0); l.y = fin(l.y, -kMaxCoord, kMaxCoord, 0);
+	l.offX = fin(l.offX, -kMaxCoord, kMaxCoord, 0); l.offY = fin(l.offY, -kMaxCoord, kMaxCoord, 0);
+	l.radius = fin(l.radius, 0, kMaxRadius, 1);
+	l.sx = fin(l.sx, 0, kMaxRadius, 0); l.sy = fin(l.sy, 0, kMaxRadius, 0);
+	l.emitRadius = fin(l.emitRadius, 0, kMaxRadius, 1);
+	l.brightness = fin(l.brightness, 0, 100, 0);
+	l.falloff = fin(l.falloff, 0.1f, 100, 2);
+	l.rotation = fin(l.rotation, 0, 360, 0);
+	l.edge = fin(l.edge, 0, 64, 0);
+	l.softness = fin(l.softness, 0, 10000, 0);
+	l.areaFade = fin(l.areaFade, 0, 60, 0);
+	l.height = fin(l.height, 0, (float)kMaxHeight, 0);
+	return l;
+}
+
+bool Engine::setLight(const Light& given) {
+	const Light l = saneLight(given);
 	auto it = lights_.find(l.id);
 	if (it == lights_.end()) {
 		if ((int)lights_.size() >= s_.maxLights) return false;
@@ -1113,6 +1134,9 @@ void Engine::resizeFrame(int w, int h, int cell) {
 
 void Engine::addObstacle(int layer, const IRect& r) {
 	if (r.empty()) return;
+	// the same rectangle again (an add action in an event that runs every frame): already there; else the list grew
+	// every frame for as long as the game ran
+	for (const auto& x : rects_) if (x.first == layer && x.second == r) return;
 	grid_.addRect(layer, r);
 	rects_.push_back({ layer, r });
 }
@@ -1297,11 +1321,13 @@ RayHit Engine::levelRay(const Light& L, float dx, float dy, float maxDist, const
 		for (auto& s : w.shorts) if (s.first == own) s.first = nullptr;
 		return w.cell(x, y, h);
 	};
-	return walkRay(cell, (float)ic, L.x, L.y, dx, dy, maxDist, ownObjectCells(L), L.height);
+	return walkRay(cell, (float)ic, L.x, L.y, dx, dy, maxDist, ownObjectCells(L), L.height, CellBox{ 0, 0, g.cw, g.ch });
 }
 
 float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) const {
 	levelAsked_ = true;
+	if (!std::isfinite(x) || !std::isfinite(y)) return 0;   // (no such place)
+	x = std::max(-kMaxCoord, std::min(kMaxCoord, x)); y = std::max(-kMaxCoord, std::min(kMaxCoord, y));
 	const float C = (float)grid_.cell(), soft = C * 0.5f;
 	const Caster* ignore = nullptr;
 	if (ignoreCaster) { auto it = casters_.find(ignoreCaster); if (it != casters_.end()) ignore = &it->second; }
@@ -1484,7 +1510,10 @@ RayHit Engine::castRay(const RayGrids& g, const Light& L, float dx, float dy, fl
 			float t;
 			if (tmx < tmy) { t = tmx; cx += sx; tmx += tdx; } else { t = tmy; cy += sy; tmy += tdy; }
 			if (t > maxDist) return r;
-			if (cx < 0 || cy < 0 || cx >= cw || cy >= ch) continue;
+			if (cx < 0 || cy < 0 || cx >= cw || cy >= ch) {
+				if ((cx < 0 && dx <= 0) || (cx >= cw && dx >= 0) || (cy < 0 && dy <= 0) || (cy >= ch && dy >= 0)) return r;   // left the grid
+				continue;
+			}
 			const size_t i = (size_t)cy * cw + cx;
 			const bool wall = b && b[i];
 			if (!wall && !(a && a[i])) continue;
@@ -1494,7 +1523,7 @@ RayHit Engine::castRay(const RayGrids& g, const Light& L, float dx, float dy, fl
 			return r;
 		}
 	}
-	return walkRay([&](int x, int y, float& h) { return g.cell(x, y, h); }, (float)grid_.cell(), L.x, L.y, dx, dy, maxDist, own, L.height);
+	return walkRay([&](int x, int y, float& h) { return g.cell(x, y, h); }, (float)grid_.cell(), L.x, L.y, dx, dy, maxDist, own, L.height, CellBox{ 0, 0, g.cw, g.ch });
 }
 
 // The shadow rays of light L: N rays round it, each to the first wall (and its short shadows, with heights), for the

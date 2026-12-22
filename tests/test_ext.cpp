@@ -713,9 +713,9 @@ int main() {
 		Extension x(&r, &so, &eds);
 		x.CreateLightAtPosition(1, 200, 200, 120, 100);
 		CHECK(std::wcscmp(x.LightShape(1), L"circle") == 0 && x.LightRadiusX(1) == 120.0f && x.LightConeWidth(1) == 0.0f);
-		x.SetLightShapeCone(1, 180, 50); x.SetLightRotation(1, 450); x.SetLightEdgeFade(1, 10);
+		x.SetLightShapeCone(1, 180, 50); x.SetLightAngle(1, 450); x.SetLightEdgeFade(1, 10);
 		CHECK(std::wcscmp(x.LightShape(1), L"cone") == 0 && x.LightReach(1) == 180.0f && x.LightConeWidth(1) == 50.0f);
-		CHECK(x.LightRotation(1) == 90.0f && x.LightEdgeFade(1) == 10.0f);
+		CHECK(x.LightAngle(1) == 90.0f && x.LightEdgeFade(1) == 10.0f);
 		x.LumenHandle();
 		CHECK(x.lx->engine.darknessAtWorld(200, 120) < 250 && x.lx->engine.darknessAtWorld(200, 280) == 255);   // pointing up
 		x.SetLightShapeEllipse(1, 90, 30);
@@ -797,26 +797,26 @@ int main() {
 			x.RemoveLightMask(3, 1); CHECK(x.LightMaskFrame(3, 1) == -1 && x.LightMaskFrame(3, 0) == 0);
 			x.AddLightProjection(3, &big, 0, 0, 0, 1, 0, 1, 1); CHECK(x.LightProjectionFrame(3, 1) == 0 && x.LightProjectionFrame(3, 0) == -1);
 			// position (pixels from the light's center), angle and motion; read back
-			x.SetLightMaskPosition(3, 0, 25, 10); x.SetLightMaskRotation(3, 0, 30); x.SetLightMaskMotion(3, 0, 50, 0, 90);
-			CHECK(std::fabs(x.LightMaskX(3, 0) - 25) < 0.01f && std::fabs(x.LightMaskY(3, 0) - 10) < 0.01f && std::fabs(x.LightMaskRotation(3, 0) - 30) < 0.01f);
+			x.SetLightMaskPosition(3, 0, 25, 10); x.SetLightMaskAngle(3, 0, 30); x.SetLightMaskMotion(3, 0, 50, 0, 90);
+			CHECK(std::fabs(x.LightMaskX(3, 0) - 25) < 0.01f && std::fabs(x.LightMaskY(3, 0) - 10) < 0.01f && std::fabs(x.LightMaskAngle(3, 0) - 30) < 0.01f);
 			CHECK(x.LightMaskSpeedX(3, 0) == 50 && x.LightMaskSpeedY(3, 0) == 0 && x.LightMaskTurnSpeed(3, 0) == 90);
 			x.lx->engine.advanceTime(0.5);
-			CHECK(std::fabs(x.LightMaskX(3, 0) - 50) < 0.01f && std::fabs(x.LightMaskRotation(3, 0) - 75) < 0.01f);
+			CHECK(std::fabs(x.LightMaskX(3, 0) - 50) < 0.01f && std::fabs(x.LightMaskAngle(3, 0) - 75) < 0.01f);
 			x.SetLightMaskPosition(3, 0, 0, 0);                            // set while moving: jumps there, keeps moving
-			x.lx->engine.advanceTime(0.5); CHECK(std::fabs(x.LightMaskX(3, 0) - 25) < 0.01f && std::fabs(x.LightMaskRotation(3, 0) - 120) < 0.01f);
+			x.lx->engine.advanceTime(0.5); CHECK(std::fabs(x.LightMaskX(3, 0) - 25) < 0.01f && std::fabs(x.LightMaskAngle(3, 0) - 120) < 0.01f);
 			x.SetLightMaskMotion(3, 0, 0, 0, 0);                           // motion 0: stops where it is
-			x.lx->engine.advanceTime(1); CHECK(std::fabs(x.LightMaskX(3, 0) - 25) < 0.01f && std::fabs(x.LightMaskRotation(3, 0) - 120) < 0.01f);
+			x.lx->engine.advanceTime(1); CHECK(std::fabs(x.LightMaskX(3, 0) - 25) < 0.01f && std::fabs(x.LightMaskAngle(3, 0) - 120) < 0.01f);
 			x.SetLightMaskScale(3, 0, 2, 0.5f, 1);
 			CHECK(x.LightMaskScaleX(3, 0) == 2 && x.LightMaskScaleY(3, 0) == 0.5f && x.lx->engine.find(3)->masks[0].tile);
 			x.SetLightMaskScale(3, 0, 0, 1, 0); CHECK(x.LightMaskScaleX(3, 0) == 0.01f);   // (never 0)
 			x.SetLightMaskScale(3, 0, -0.5f, -3, 0);                       // below 0: the smallest, as Fusion's scale (no mirror)
 			CHECK(x.LightMaskScaleX(3, 0) == 0.01f && x.LightMaskScaleY(3, 0) == 0.01f);
 			x.AddLightMask(3, &big, 0, 0, 0, 1, 0, 0, 2);          // another image in the slot: place and motion kept
-			CHECK(std::fabs(x.LightMaskX(3, 0) - 25) < 0.01f && std::fabs(x.LightMaskRotation(3, 0) - 120) < 0.01f && x.lx->engine.find(3)->masks[0].tile == false);
+			CHECK(std::fabs(x.LightMaskX(3, 0) - 25) < 0.01f && std::fabs(x.LightMaskAngle(3, 0) - 120) < 0.01f && x.lx->engine.find(3)->masks[0].tile == false);
 			x.SetLightProjectionPosition(3, 1, 10, 0); x.SetLightProjectionMotion(3, 1, -20, 0, 0); x.lx->engine.advanceTime(1);
 			CHECK(std::fabs(x.LightProjectionX(3, 1) + 10) < 0.01f && x.LightProjectionSpeedX(3, 1) == -20);   // (moves on past the middle)
 			CHECK(x.LightMaskX(3, 1) == 0 && x.LightMaskX(99, 0) == 0 && x.LightMaskScaleX(99, 0) == 1 && x.LightMaskSpeedX(99, 0) == 0);   // (empty slot, no light)
-			x.SetLightMaskRotation(3, 5, 0); CHECK(std::wcsstr(x.LastErrorMessage(), L"slot is 0 or 1") != nullptr);
+			x.SetLightMaskAngle(3, 5, 0); CHECK(std::wcsstr(x.LastErrorMessage(), L"slot is 0 or 1") != nullptr);
 			x.SetLightMaskMotion(99, 0, 1, 1, 1); CHECK(std::wcsstr(x.LastErrorMessage(), L"Mask motion: no such light") != nullptr);
 			x.SetLightMaskScale(99, 0, 1, 1, 0); CHECK(std::wcsstr(x.LastErrorMessage(), L"no such light") != nullptr);
 			x.SetLightMaskPosition(3, 1, 0, 0); CHECK(std::wcsstr(x.LastErrorMessage(), L"holds no mask yet") != nullptr);
@@ -1140,7 +1140,7 @@ int main() {
 		CHECK(x.LightAmountAtObject(0x7777, 0) == -1 && x.LightAmountAtObjectByLight(1, 0x7777, 0) == -1);   // no such object
 		// bounced light from the graphics card: copied back when a level was asked for, also in a frame with nothing drawn
 		{
-			if (!x.lx->gfx) x.lx->gfx = new LumenGfx();
+			if (!x.lx->gfx) x.lx->gfx = std::make_unique<LumenGfx>();
 			auto fake = std::make_unique<FakeGpu>(); FakeGpu* fg = fake.get(); x.lx->gfx->gpu = std::move(fake);
 			const float before = x.LightAmountAtPosition(300, 200);              // (asks: the next Display gets the grids)
 			lumenSyncGpuGrids(*x.lx);                                   // (what LumenDisplay does each frame)

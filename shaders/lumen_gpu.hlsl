@@ -1093,7 +1093,12 @@ float WalkRay(uint row, int k, out float4 sh)
 			c = c == RAY_SHORT_OBJECT ? RAY_OBJECT : RAY_WALL;          // as tall as the light, or more: a full hit
 		}
 		if (inShort) { ShortClose(sh, s2, n, cur, shortIn, t, t * lightHeight / (lightHeight - shortH), C); inShort = false; }
-		if (c == RAY_OPEN) continue;
+		if (c == RAY_OPEN)
+		{
+			const int2 m = int2(cx, cy) - gMask.xy;   // outside the mask, heading further away: nothing more to meet (walkRay)
+			if ((m.x < 0 && dx <= 0) || (m.x >= gMask.z && dx >= 0) || (m.y < 0 && dy <= 0) || (m.y >= gMask.w && dy >= 0)) break;
+			continue;
+		}
 		return t;
 	}
 	if (inShort) ShortClose(sh, s2, n, cur, shortIn, maxDist, maxDist, C);

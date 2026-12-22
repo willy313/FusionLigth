@@ -8,6 +8,7 @@
 #include <memory>
 #include <cstdio>
 #include <cmath>
+#include <limits>
 #include <cstdlib>
 using namespace lumen;
 
@@ -395,7 +396,7 @@ static void test_heights() {
  e.setGpuRays(true); e.render(View{ 0, 0, 800, 600 });
 				GpuFrame f; e.gpuFrame(f);
 				const GpuLight& L = f.lights[0];
-				for (int k = 0; k < L.rays; ++k) { float sh[2] = { kGpuNoHit, kGpuNoHit }; gpuReferenceRay(f, L, k, sh); if (sh[0] < 1e29f && !(sh[1] > sh[0])) ++bad; }
+				for (int k = 0; k < L.rays; ++k) { float sh[kShortFloats]; gpuReferenceRay(f, L, k, sh); if (sh[0] < 1e29f && !(sh[1] > sh[0])) ++bad; }
 				// against the geometry itself: the line from the light down to a floor point passes over the diamond (32 high) or
 				// not; points near a shadow's edge (it differs a little way to either side) are left out
 				auto inDiamond = [](float x, float y) { return std::fabs(x - 476) + std::fabs(y - 396) < 16; };
@@ -660,9 +661,11 @@ static void test_clear_obstacles_and_resize() {
 	// overlapping rectangles and object shadows on the same layer: removing one rectangle keeps the rest
 	e.addObstacle(0, { 240, 100, 256, 300 }); e.addObstacle(0, { 240, 100, 256, 300 }); e.addObstacle(1, { 240, 100, 256, 300 });
 	e.addCaster(9, 0); e.updateCastersRects([](long, IRect& r) { r = { 240, 180, 256, 220 }; return true; });
-	CHECK(!e.removeObstacle(0, { 240, 100, 256, 301 }) && e.obstacleCount() == 3);   // not an exact match: nothing removed
-	e.removeObstacle(0, { 240, 100, 256, 300 }); e.render(V);
-	CHECK(e.darknessAtWorld(300, 200) == 255);               // the second copy still blocks
+	CHECK(!e.removeObstacle(0, { 240, 100, 256, 301 }) && e.obstacleCount() == 2);   // not an exact match: nothing removed
+	// (the same rectangle twice on a layer is one: an add action that runs every frame does not pile them up)
+	e.addObstacle(2, { 240, 100, 256, 300 }); CHECK(e.obstacleCount() == 3);
+	e.removeObstacle(2, { 240, 100, 256, 300 }); e.render(V);
+	CHECK(e.darknessAtWorld(300, 200) == 255);               // the object shadow and layer 0's rectangle still block
 	e.clearObstacles(0); e.render(V);
 	CHECK(e.obstacleCount() == 1 && e.grid().solid(0, 248 / 8, 200 / 8) && !e.grid().solid(0, 248 / 8, 120 / 8));   // the object shadow stays
 	e.clearAllObstacles(); CHECK(e.obstacleCount() == 0 && !e.grid().solid(1, 248 / 8, 120 / 8));
@@ -2347,10 +2350,28 @@ static void test_emissive() {
 	CHECK(e.setShape(1, SHAPE_CIRCLE, 60) && !e.find(1)->emitImg && e.find(1)->shape == SHAPE_CIRCLE);   // a plain light again
 }
 
+// Values an event can make that are not numbers (0 / 0) or are huge: kept within limits, no endless ray walks.
+static void test_bad_values() {
+	Engine e(400, 400, S(2));
+	e.addObstacle(0, { 100, 100, 120, 300 });
+	const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+	Light L = mk(1, nan, inf, inf); L.brightness = nan; L.falloff = -inf; L.rotation = nan; L.height = inf;
+	CHECK(e.setLight(L));
+	const Light* g = e.find(1);
+	CHECK(g && std::isfinite(g->x) && std::isfinite(g->y) && g->radius <= kMaxRadius && std::isfinite(g->brightness) &&
+	      g->falloff >= 0.1f && std::isfinite(g->rotation) && g->height <= kMaxHeight);
+	CHECK(e.setRadius(1, 1e30f) && e.find(1)->radius == kMaxRadius);
+	CHECK(e.setPosition(1, -1e30f, 200) && e.find(1)->x == -kMaxCoord);
+	e.render(V);                                        // (a light this large far away: the rays leave the grid and stop)
+	CHECK(e.lightLevel(nan, 200, -1, 0) == 0 && std::isfinite(e.lightLevel(1e30f, -1e30f, -1, 0)));
+	CHECK(e.setPosition(1, 200, 200) && e.setRadius(1, 200) && e.setBrightness(1, 1) && e.lightLevel(300, 200, -1, 0) > 0);   // (brightness: not a number became 0)
+	e.addObstacle(0, { 100, 100, 120, 300 }); CHECK(e.obstacleCount() == 1);   // the same rectangle again: still one
+}
+
 int main() {
 	test_grid_counting(); test_grid_count_saturates(); test_open_light(); test_ambient(); test_shadow(); test_layers();
 	test_light_inside_caster();
-	test_light_against_wall(); test_heights(); test_two_short_shadows(); test_short_shadow_gaps(); test_short_shadow_on_top(); test_lens_flare(); test_emissive(); test_covered_light(); test_culling_and_cache(); test_selective_invalidation();
+	test_light_against_wall(); test_bad_values(); test_heights(); test_two_short_shadows(); test_short_shadow_gaps(); test_short_shadow_on_top(); test_lens_flare(); test_emissive(); test_covered_light(); test_culling_and_cache(); test_selective_invalidation();
 	test_upsert_and_limits(); test_brightness_sum_clamps(); test_attachment(); test_dynamic_caster();
 	test_clear_obstacles_and_resize(); test_divisors(); test_set_divisor(); test_offscreen_changes(); test_huge_radius(); test_shaped_casters(); test_resize_changes_cell();
 	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_backdrop_recheck(); test_mask_decoders(); test_gpu_frame(); test_uniform_scroll(); test_gpu_tiles_edges(); test_gpu_rays(); test_light_shapes(); test_light_images(); test_light_effects(); test_dust_and_streaks(); test_global_illumination(); test_area_light();
