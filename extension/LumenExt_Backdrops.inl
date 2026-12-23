@@ -90,6 +90,7 @@ static void scanBackdrops(Extension& e, LumenState& S, const lumen::View& v) {
 	// they count as open space and the bounced light lights them up). Off: only the lights' own reach, as before.
 	const float gr = S.engine.giStrength() > 0 ? S.engine.giReach() : 0.0f;
 	std::vector<lumen::IRect> reach;
+	S.scanner.clearUrgent();   // (requested again below for the lights still waiting)
 	S.engine.forEachEnabledLight([&](const lumen::Light& L) {
 		const float R = L.radius + L.edge + gr;   // (its depth into walls too: a new light waits for the walls there)
 		const int l = (int)std::floor((L.x - R) / tile) * tile, t = (int)std::floor((L.y - R) / tile) * tile;
@@ -110,14 +111,13 @@ static void scanBackdrops(Extension& e, LumenState& S, const lumen::View& v) {
 			if (!box.empty()) { S.scanner.request(box); reach.push_back(box); }
 		}
 	}
-	const bool trueIsObstacle0 = S.bdTrueMeans > 0;
-	const bool platforms0 = S.backdropPlatforms;
-	auto hitTest = [&](int x, int y, int w, int h) {
+	const bool trueIsObstacle = S.bdTrueMeans > 0, platforms = S.backdropPlatforms;
+	const lumen::BackdropScanner::HitTest hit = [&](int x, int y, int w, int h) {
 		auto obstacle = [&](int plane) {
-			for (int l : layers) if ((test(ho, x, y, w, h, l, plane) != FALSE) == trueIsObstacle0) return true;
+			for (int l : layers) if ((test(ho, x, y, w, h, l, plane) != FALSE) == trueIsObstacle) return true;
 			return false;
 		};
-		return obstacle(0) || (platforms0 && obstacle(1));
+		return obstacle(0) || (platforms && obstacle(1));
 	};
 	if (S.scanner.idle()) {
 		// Everything in reach has been read: look again, a little per frame within a time budget, so backdrops added or
@@ -126,7 +126,7 @@ static void scanBackdrops(Extension& e, LumenState& S, const lumen::View& v) {
 			const auto now = std::chrono::steady_clock::now();
 			const double dt = S.bdLastRecheck.time_since_epoch().count() ? std::chrono::duration<double>(now - S.bdLastRecheck).count() : 0;
 			S.bdLastRecheck = now;
-			const auto rc = S.scanner.recheck(S.engine, hitTest, reach, S.backdropRecheckMs, dt, S.recheckSweepSec);
+			const auto rc = S.scanner.recheck(S.engine, hit, reach, S.backdropRecheckMs, dt, S.recheckSweepSec);
 			S.bdRecheckMs = rc.ms;
 			if (rc.tests > 0) S.bdTestUs = S.bdTestUs > 0 ? S.bdTestUs * 0.8 + rc.ms * 1000.0 / rc.tests * 0.2 : rc.ms * 1000.0 / rc.tests;
 		} else S.bdRecheckMs = 0;
@@ -134,15 +134,6 @@ static void scanBackdrops(Extension& e, LumenState& S, const lumen::View& v) {
 	}
 	static int logged = 0;
 	if (logged < 2) { ++logged; crumb("backdrops: scanning, " + std::to_string(S.scanner.tilesQueued()) + " tiles queued, total mask " + (total ? "1" : "0")); }
-	const bool trueIsObstacle = S.bdTrueMeans > 0;
-	const bool platforms = S.backdropPlatforms;
-	const lumen::BackdropScanner::HitTest hit = [&](int x, int y, int w, int h) {
-		auto obstacle = [&](int plane) {
-			for (int l : layers) if ((test(ho, x, y, w, h, l, plane) != FALSE) == trueIsObstacle) return true;
-			return false;
-		};
-		return obstacle(0) || (platforms && obstacle(1));
-	};
 	// The walls of new lights (they wait for them) are read now, within a time limit, not a little per frame: with a
 	// big light at a low frame rate that took up to a second. The rest goes on at the usual pace.
 	if (S.scanner.hasUrgent()) {

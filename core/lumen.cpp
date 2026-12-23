@@ -165,15 +165,13 @@ private:
 Engine::~Engine() = default;
 
 void Engine::setThreads(int n) {
-	n = std::max(0, std::min(15, n));
-	if (n == 0) { pool_.reset(); return; }
-	if (!pool_ || pool_->size() != n) { pool_.reset(); pool_ = std::make_unique<WorkerPool>(n); }
+	threads_ = std::max(0, std::min(15, n));
+	if (pool_ && pool_->size() != threads_) pool_.reset();
 }
 
-int Engine::threads() const { return pool_ ? pool_->size() : 0; }
-
 void Engine::parallelFor(int count, int minPerPiece, const std::function<void(int, int)>& fn) {
-	if (!pool_ || count < 2 * minPerPiece) { if (count > 0) fn(0, count); return; }
+	if (threads_ == 0 || count < 2 * minPerPiece) { if (count > 0) fn(0, count); return; }
+	if (!pool_) pool_ = std::make_unique<WorkerPool>(threads_);   // started when first needed: usually the graphics card casts the rays
 	const int pieces = std::min((pool_->size() + 1) * 4, std::max(1, count / std::max(1, minPerPiece)));
 	pool_->run(count, pieces, fn);
 }
@@ -421,10 +419,11 @@ bool Engine::setLayer(int id, int layer) { LUMEN_EDIT(id, n.layer = std::max(0, 
 bool Engine::attach(int id, long obj, float ox, float oy, bool del) {
 	LUMEN_EDIT(id, n.attachedObj = obj; n.offX = ox; n.offY = oy; n.deleteWithObject = del)
 }
-int Engine::findAttached(long obj, float ox, float oy, float radius, int layer) const {
+int Engine::findAttached(long obj, float ox, float oy, float radius, bool emissive) const {
 	for (const auto& kv : lights_) {
 		const Light& L = kv.second;
-		if (L.attachedObj == obj && L.offX == ox && L.offY == oy && L.radius == radius && (layer < 0 || L.layer == layer)) return kv.first;
+		if (L.attachedObj == obj && L.offX == ox && L.offY == oy && (L.shape == SHAPE_EMISSIVE) == emissive &&
+			(emissive ? L.emitRadius : L.radius) == radius) return kv.first;
 	}
 	return -1;
 }
@@ -1081,6 +1080,9 @@ void Engine::setObjectHeight(long obj, float px) {
 	auto it = casters_.find(obj);
 	if (it != casters_.end() && it->second.has && it->second.gridLayer != gridLayerFor(it->second, obj)) unstamp(it->second);   // stamped again at the next update
 }
+void Engine::dropObjectHeights(const std::function<bool(long)>& exists) {
+	for (auto it = objectHeights_.begin(); it != objectHeights_.end();) if (exists(it->first)) ++it; else it = objectHeights_.erase(it);
+}
 float Engine::objectHeight(long obj) const { auto it = objectHeights_.find(obj); return it == objectHeights_.end() ? 0.0f : it->second; }
 int Engine::heightLayer(int layer, long obj) const {
 	auto it = objectHeights_.find(obj);
@@ -1164,8 +1166,7 @@ void Engine::clearAllObstacles() {
 
 void Engine::setCasterLayer(long obj, int layer) {
 	auto it = casters_.find(obj);
-	if (it == casters_.end()) { addCaster(obj, layer); return; }
-	if (it->second.layer == layer) return;
+	if (it == casters_.end() || it->second.layer == layer) return;
 	unstamp(it->second);
 	it->second.layer = layer;                    // stamped on the new layer at the next updateCasters
 }

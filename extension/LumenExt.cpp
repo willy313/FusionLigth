@@ -29,6 +29,14 @@ static_assert(sizeof(TCHAR) == sizeof(wchar_t), "Lumen is built for the Unicode 
 // Surface and BlitOptions live in the DarkEdif namespace in this SDK.
 using namespace DarkEdif;
 
+// Fusion colours (COLORREF) are 0x00BBGGRR; Lumen's are 0xRRGGBB.
+static std::uint32_t fromColorRef(std::uint32_t c) { return ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF); }
+static std::uint32_t toColorRef(std::uint32_t c) { return fromColorRef(c); }   // the same swap both ways
+static std::uint32_t rgbFrom(int r, int g, int b) {
+	auto c = [](int v) { return (std::uint32_t)(std::max)(0, (std::min)(255, v)); };
+	return (c(r) << 16) | (c(g) << 8) | c(b);
+}
+
 // The parts, in order (one source file; see each part's first line):
 #include "LumenExt_Diagnostics.inl"
 #include "LumenExt_Output.inl"
@@ -40,14 +48,6 @@ using namespace DarkEdif;
 
 static int lumenLayer(int n) { return (std::max)(0, (std::min)(1000, n)); }   // Lumen layers start at 0, the usual one
 
-// Fusion colours (COLORREF) are 0x00BBGGRR; Lumen's are 0xRRGGBB.
-static std::uint32_t fromColorRef(std::uint32_t c) { return ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF); }
-static std::uint32_t toColorRef(std::uint32_t c) { return fromColorRef(c); }   // the same swap both ways
-static std::uint32_t rgbFrom(int r, int g, int b) {
-	auto c = [](int v) { return (std::uint32_t)(std::max)(0, (std::min)(255, v)); };
-	return (c(r) << 16) | (c(g) << 8) | c(b);
-}
-
 // Start of a frame: the editor properties (read by title in the generated LumenCtor.inc), the engine and the object size.
 void Extension::LumenInit(float ambientPercent, int ambientColor,
 	bool backdropObstacles, bool exactShapes,
@@ -57,7 +57,7 @@ void Extension::LumenInit(float ambientPercent, int ambientColor,
 	const int ps = (int)std::lround(pixelSize);
 	st.divisor = (ps >= 1 && ps <= 16) ? ps : 2;
 	const int mr = (int)std::lround(maxRays);
-	st.maxRays = (mr >= 32 && mr <= 4096) ? mr : 1024;
+	st.maxRays = mr >= 32 ? (std::min)(lumen::kGpuMaxRays, mr) : 1024;
 	int fw = 1024, fh = 768;
 #ifdef FUSION_INTERNAL_ACCESS
 	fw = rhPtr->rhFrame->hdr.Width;
@@ -136,7 +136,13 @@ REFLAG Extension::LumenHandle() {
 		S.clockAt = now;
 	}
 	hardwareFrame(S);
-	refreshCrashSnapshot(*this, false);
+	while (!S.created.empty() && S.created.front().frame + 2 < S.handles) S.created.pop_front();   // (their event has run)
+	refreshCrashSnapshot(S, false);
+	if ((S.handles & 63) == 0) {   // what was set for objects that are gone by now
+		auto exists = [this](long o) { return Runtime.RunObjPtrFromFixed((int)o) != nullptr; };
+		S.engine.dropObjectHeights(exists);
+		for (auto it = S.objectLayers.begin(); it != S.objectLayers.end();) if (exists(it->first)) ++it; else it = S.objectLayers.erase(it);
+	}
 	static int handleCalls = 0;
 	if (handleCalls < 3) crumb("handle #" + std::to_string(++handleCalls));
 	const auto t0 = std::chrono::steady_clock::now();
@@ -147,7 +153,7 @@ REFLAG Extension::LumenHandle() {
 	if (fw != S.frameW || fh != S.frameH) {
 		S.frameW = fw; S.frameH = fh;
 		S.engine.resizeFrame(fw, fh, cellFor(fw, fh, S.precisionRequested, S.engine.grid().layerCount(), &S.precisionNote));
-		for (auto& kv : S.extCasters) { kv.second.tiles.clear(); kv.second.tilesX = kv.second.tilesY = 0; kv.second.read = false; kv.second.solidCells = 0; }
+		extReadAgain(S);
 		S.backdropReset = true;                          // the grid was cleared, backdrops included
 	}
 #endif
@@ -241,7 +247,7 @@ REFLAG Extension::LumenDisplay() {
 			// frames to skip next: enough to keep calculation + drawing near 4 ms per frame on average, at most frameSkipMax
 			const double cost = S.gpuMs + S.calcMs;
 			S.skipLeft = S.frameSkipMax > 0 ? (std::max)(0, (std::min)(S.frameSkipMax, (int)std::ceil(cost / 4.0) - 1)) : 0;
-		}
+		} else if (!S.gfx->failed) S.lightmapChanged = true;   // not drawn this time: again at the next draw
 	}
 	if (!S.gfx || !S.gfx->drawn) return (REFLAG)0;
 	Surface& D = frameSurface(*this, S);

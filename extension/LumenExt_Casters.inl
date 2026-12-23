@@ -205,6 +205,17 @@ static const sMask* extensionMask(Extension& e, LumenState& S, RunObject* ro, st
 #endif
 }
 
+// Bytes per row of another extension's mask, or 0 when its size makes no sense (not filled in yet, or wrong): reading it
+// would then go outside its memory. mkWidthBytes may be a count of 16-bit words.
+static int maskStride(const LumenState& S, const sMask* m) {
+	const int w = m->mkWidth, h = m->mkHeight;
+	if (w <= 0 || h <= 0 || w > 65536 || h > 65536 || (long long)w * h > (1LL << 29) || m->mkWidthBytes > 65536) return 0;
+	const int bytes = (w + 7) / 8, words = (w + 15) / 16 * 2, need = S.maskLayout == lumen::MASK_WORD_MSB ? words : bytes;
+	int stride = (int)m->mkWidthBytes;
+	if (stride < bytes && stride * 2 >= words) stride *= 2;
+	return stride >= need ? stride : 0;
+}
+
 // Solid cells of one tile, from the mask (a cell is solid when at least half of its pixels are).
 static std::array<std::uint64_t, 4> extTileBits(const LumenState& S, const LumenState::ExtCaster& X, const sMask* m, int stride, int tx, int ty) {
 	std::array<std::uint64_t, 4> bits{};
@@ -270,6 +281,11 @@ static void extClear(LumenState& S, LumenState::ExtCaster& X) {
 	X.tiles.clear(); X.tilesX = X.tilesY = 0; X.read = false; X.solidCells = 0;
 }
 
+// The obstacle grid was cleared (another size or precision): every mask is read again.
+static void extReadAgain(LumenState& S) {
+	for (auto& kv : S.extCasters) { auto& X = kv.second; X.tiles.clear(); X.tilesX = X.tilesY = 0; X.read = false; X.solidCells = 0; }
+}
+
 // Once per frame: read new or changed masks, and re-check read ones a little at a time.
 static void updateExtCasters(Extension& e, LumenState& S) {
 	if (S.extCasters.empty()) return;
@@ -290,7 +306,6 @@ static void updateExtCasters(Extension& e, LumenState& S) {
 	// With global illumination on, bounced light travels its reach beyond the light: walls there matter too.
 	const float gr = S.engine.giStrength() > 0 ? S.engine.giReach() : 0.0f;
 	std::vector<lumen::IRect> reach;
-	S.scanner.clearUrgent();
 	S.engine.forEachEnabledLight([&](const lumen::Light& L) {
 		const float R = L.radius + L.edge + gr;   // (its depth into walls too: a new light waits for the walls there)
 		reach.push_back(lumen::IRect{ (int)std::floor(L.x - R), (int)std::floor(L.y - R), (int)std::ceil(L.x + R), (int)std::ceil(L.y + R) });
@@ -303,13 +318,12 @@ static void updateExtCasters(Extension& e, LumenState& S) {
 		if (!ro) { extClear(S, X); S.engine.setObjectHeight(it->first, 0); it = S.extCasters.erase(it); continue; }   // the object is gone
 		std::string why;
 		const sMask* m = extensionMask(e, S, ro, why);
-		if (!m || m->mkWidth <= 0 || m->mkHeight <= 0 || m->mkWidth > 65536 || m->mkHeight > 65536) {
+		const int stride = m ? maskStride(S, m) : 0;
+		if (stride == 0) {
 			if (X.read || !X.tiles.empty()) extClear(S, X);
 			X.note = m ? "mask size not usable" : why;
 			++it; continue;
 		}
-		int stride = (int)m->mkWidthBytes;
-		if (stride < (m->mkWidth + 7) / 8 && stride * 2 >= (m->mkWidth + 15) / 16 * 2) stride *= 2;   // a count of 16-bit words
 		HeaderObject* h = ro->get_rHo();
 		const int ox = h->get_X() - h->get_ImgXSpot(), oy = h->get_Y() - h->get_ImgYSpot();
 		if (!X.read || ox != X.ox || oy != X.oy || m->mkWidth != X.w || m->mkHeight != X.h) {

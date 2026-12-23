@@ -69,23 +69,24 @@ static struct CrashFilterRestore {
 	}
 } g_crashFilterRestore;
 #endif
+// A path as plain text for messages ('?' for other letters). Not std::filesystem's path::string(): on Windows it throws
+// for letters outside the system's code page, and nothing would catch that.
 static std::string ascii(const TCHAR* t) { std::string o; if (t) for (; *t; ++t) o += (*t > 0 && *t < 128) ? (char)*t : '?'; return o; }
-// Lumen's state as text (each part copied before the next: the expressions share one text buffer).
-static std::string stateText(Extension& e, const char* nl) {
-	const std::string info = ascii(e.DebugInformation());
-	const std::string mem = ascii(e.MemoryReport());
-	const std::string err = ascii(e.LastErrorMessage());
+// Lumen's state as text: DebugInformation, the memory by part, the recent steps and the last error.
+static std::string debugText(LumenState& S);      // (LumenExt_Events.inl)
+static std::string memoryText(LumenState& S);
+static std::string stateText(LumenState& S, const char* nl) {
 	std::string steps; for (const auto& l : g_recent) steps += std::string("  ") + l + nl;
-	return std::string("Lumen build ") + kBuildId + nl + nl + "DebugInformation:" + nl + info + nl + nl + mem + nl + nl +
-		"Recent steps:" + nl + steps + nl + "Last error: " + err + nl;
+	return std::string("Lumen build ") + kBuildId + nl + nl + "DebugInformation:" + nl + debugText(S) + nl + nl + memoryText(S) + nl + nl +
+		"Recent steps:" + nl + steps + nl + "Last error: " + S.lastError + nl;
 }
 // The report text kept ready for a crash: Lumen's state now, and its recent steps.
-static void refreshCrashSnapshot(Extension& e, bool force) {
+static void refreshCrashSnapshot(LumenState& S, bool force) {
 	if (g_crashPath.empty()) return;
 	const auto now = std::chrono::steady_clock::now();
 	if (!force && std::chrono::duration<double>(now - g_crashSnapAt).count() < 1.0) return;
 	g_crashSnapAt = now;
-	const std::string t = stateText(e, "\r\n");
+	const std::string t = stateText(S, "\r\n");
 	const long next = (g_crashSnapIdx + 1) & 1;
 	char* dst = g_crashSnap[next];
 	const size_t len = (std::min)(t.size(), sizeof g_crashSnap[0] - 1);

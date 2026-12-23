@@ -1,7 +1,7 @@
 #!/bin/sh
 # Portable checks, no Fusion needed. Run on Linux/macOS with any C++17 compiler.
 #   1. core unit tests + benchmark
-#   2. extension layer against a mock of the DarkEdif API (both with and without object access)
+#   2. extension layer against a mock of the DarkEdif API
 #   3. spec/C++ consistency, and the CI assembly script against a mock template
 set -e
 cd "$(dirname "$0")"

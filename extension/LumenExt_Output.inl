@@ -80,8 +80,9 @@ static bool gpuSetup(LumenState& S, cSurface* fs) {
 	LumenGfx& G = *S.gfx;
 	if (G.gpu) return true;
 	if (G.failed) return false;
-	std::string why = "no frame surface";
-	if (fs) G.gpu = startRenderer(fs, why);
+	if (!fs) { G.note = "waiting for Fusion's frame surface"; return false; }   // (tried again at the next draw)
+	std::string why;
+	G.gpu = startRenderer(fs, why);
 	if (!G.gpu) {
 		// Tried once: the display mode does not change while the application runs.
 		G.failed = true;

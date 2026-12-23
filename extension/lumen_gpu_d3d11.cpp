@@ -180,9 +180,9 @@ public:
 	std::uint64_t lastPassBytes() const override { return passBytes_; }
 	bool canCastRays() const override { return rayOk_; }
 	std::uint64_t memoryBytes() const override {
-		return (std::uint64_t)kGpuMaxRays * hitsRows_ * 4 + (std::uint64_t)maskW_ * maskH_ * 2 + (std::uint64_t)tilesW_ * tilesH_ * 8 +
+		return (std::uint64_t)kGpuRayRow * hitsRows_ * 4 + (std::uint64_t)maskW_ * maskH_ * 2 + (std::uint64_t)tilesW_ * tilesH_ * 8 +
 			(std::uint64_t)indexCap_ * 2 + sizeof(FrameCB) + sizeof(LightCB) * kGpuMaxLights + (cbFx_ ? sizeof(float) * 16 * kGpuMaxLights : 0) + (cbFlare_ ? sizeof(float) * 4 * (1 + 2 * kGpuMaxFlares) : 0) + imageBytes() + (std::uint64_t)layersCap_ * 16 + (std::uint64_t)giW_ * giH_ * 8 * 2 + (std::uint64_t)arTexW_ * arTexH_ * 8 * 2 +
-			(std::uint64_t)kGpuMaxRays * shRows_ * kShortFloats * 4;   // (the short shadows' texture)
+			(std::uint64_t)kGpuRayRow * shRows_ * kShortFloats * 4;   // (the short shadows' texture)
 	}
 	std::string stats() const override {
 		return std::string(rayOk_ ? "ray pass ready" : "ray pass not available") + ", light rows recast on the card " + std::to_string(raysCast_) +
@@ -198,8 +198,15 @@ public:
 		return std::string("Direct3D 11, graphics level ") + lv;
 	}
 
-
 	bool render(const GpuFrame& f, std::string& err) override {
+		if (renderPass(f, err)) return true;
+		// A failed pass may have noted rays or walls as sent that never were: all of it goes again with the next one.
+		rowIds_.assign(rowIds_.size(), -1); maskFilled_ = false;
+		return false;
+	}
+
+private:
+	bool renderPass(const GpuFrame& f, std::string& err) {
 		if (f.width <= 0 || f.height <= 0) { err = "empty frame"; return false; }
 		const int n = (int)(std::min)((size_t)kGpuMaxLights, f.lights.size());
 		passBytes_ = 0;
@@ -341,8 +348,9 @@ public:
 			LightCB& c = lights_[i];
 			c = LightCB{};
 			c.x = L.x; c.y = L.y; c.radius = L.radius; c.brightness = L.brightness;
-			c.falloff = L.falloff; c.edge = L.edge; c.rays = (float)((L.hits || f.raysOnGpu) ? L.rays : 0); c.own = L.own.pack((int)std::floor(L.x / f.cell), (int)std::floor(L.y / f.cell));
-			if (heights) c.rays += 4096.0f * (float)(int)(std::min)(4095.0f, (std::max)(0.0f, L.height));   // its height beside the count   // rays on the card: no processor hits, still rays
+			c.falloff = L.falloff; c.edge = L.edge; c.rays = (float)((L.hits || f.raysOnGpu) ? L.rays : 0);   // (rays on the card: no processor hits, still rays)
+			c.own = L.own.pack((int)std::floor(L.x / f.cell), (int)std::floor(L.y / f.cell));
+			if (heights) c.rays += 4096.0f * (float)(int)(std::min)(4095.0f, (std::max)(0.0f, L.height));   // its height beside the count
 			// per light effects ride in the spare high bits: soft shadow size (pixels) above the colour, haze above the mask
 			c.color = (L.color & 0xFFFFFF) | ((UINT)(std::min)(255.0f, (std::max)(0.0f, L.shadowSoft)) << 24);
 			c.solidMask = (L.solidMask & 0xFFFF) | ((UINT)(std::min)(255.0f, (std::max)(0.0f, L.haze * 255.0f + 0.5f)) << 16) |
@@ -412,7 +420,7 @@ public:
 		if (!castRows_.empty()) {
 			// ray pass: the rows to recast, as instances, into the ray texture (not bound for reading while written)
 			RayCB rc = {};
-			rc.texW = (UINT)kGpuMaxRays; rc.texH = (UINT)hitsRows_;
+			rc.texW = (UINT)kGpuRayRow; rc.texH = (UINT)hitsRows_;
 			for (size_t q = 0; q < castRows_.size() && q < (size_t)kGpuMaxLights; ++q) rc.rows[q] = castRows_[q];
 			ctx_->UpdateSubresource(cbRays_, 0, nullptr, &rc, 0, 0);
 			passBytes_ += sizeof rc;
@@ -422,7 +430,7 @@ public:
 			ctx_->PSSetShaderResources(15, 2, noShort);
 			ID3D11RenderTargetView* rts[2] = { hitsRtv_, shRtv_ };
 			ctx_->OMSetRenderTargets(heights ? 2 : 1, rts, nullptr);   // with heights the short shadows go to the second
-			D3D11_VIEWPORT rvp = { 0, 0, (FLOAT)kGpuMaxRays, (FLOAT)hitsRows_, 0, 1 };
+			D3D11_VIEWPORT rvp = { 0, 0, (FLOAT)kGpuRayRow, (FLOAT)hitsRows_, 0, 1 };
 			ctx_->RSSetViewports(1, &rvp);
 			ctx_->VSSetShader(rayVs_, nullptr, 0); ctx_->PSSetShader(heights ? rayHPs_ : rayPs_, nullptr, 0);
 			ID3D11Buffer* vcb[3] = { cbFrame_, cbLights_, cbRays_ };
@@ -601,7 +609,6 @@ public:
 		return true;
 	}
 
-private:
 	// ---- light images: one texture array per quality (32 to 512 pixels, with smaller copies), made when first used and
 	// grown (doubling) within kImageBudget of graphics memory for all of them; images are kept in the least recently used
 	// slices. Growing happens before a pass hands out slices (ensureImages), never during it.
@@ -720,10 +727,11 @@ private:
 		want = (std::min)(want, kGpuMaxLights);
 		release(hitsRtv_); release(hitsSrv_); release(hitsTex_);
 		D3D11_TEXTURE2D_DESC td = {};
-		td.Width = kGpuMaxRays; td.Height = (UINT)want; td.MipLevels = 1; td.ArraySize = 1;
+		td.Width = kGpuRayRow; td.Height = (UINT)want; td.MipLevels = 1; td.ArraySize = 1;
 		td.Format = DXGI_FORMAT_R32_FLOAT; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;
 		td.BindFlags = D3D11_BIND_SHADER_RESOURCE | (rayOk_ ? D3D11_BIND_RENDER_TARGET : 0);
 		if (FAILED(dev_->CreateTexture2D(&td, nullptr, &hitsTex_)) || FAILED(dev_->CreateShaderResourceView(hitsTex_, nullptr, &hitsSrv_))) {
+			release(hitsSrv_); release(hitsTex_); hitsRows_ = 0;   // (made again at the next pass)
 			err = "ray texture not created"; return false;
 		}
 		if (rayOk_ && FAILED(dev_->CreateRenderTargetView(hitsTex_, nullptr, &hitsRtv_))) rayOk_ = false;
@@ -738,6 +746,7 @@ private:
 			td.Width = (UINT)(std::max)(1, tw); td.Height = (UINT)(std::max)(1, th); td.MipLevels = 1; td.ArraySize = 1;
 			td.Format = DXGI_FORMAT_R32G32_UINT; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 			if (FAILED(dev_->CreateTexture2D(&td, nullptr, &tilesTex_)) || FAILED(dev_->CreateShaderResourceView(tilesTex_, nullptr, &tilesSrv_))) {
+				release(tilesSrv_); release(tilesTex_); tilesW_ = tilesH_ = 0;
 				err = "tile texture not created"; return false;
 			}
 			tilesW_ = tw; tilesH_ = th;
@@ -751,40 +760,33 @@ private:
 			D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
 			sd.Format = DXGI_FORMAT_R16_UINT; sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER; sd.Buffer.FirstElement = 0; sd.Buffer.NumElements = (UINT)cap;
 			if (FAILED(dev_->CreateBuffer(&bd, nullptr, &indexBuf_)) || FAILED(dev_->CreateShaderResourceView(indexBuf_, &sd, &indexSrv_))) {
+				release(indexSrv_); release(indexBuf_); indexCap_ = 0;
 				err = "light index buffer not created"; return false;
 			}
 			indexCap_ = cap;
 		}
 		return true;
 	}
-	// The two global illumination grid textures (16-bit float RGBA, render targets), kept while the size fits.
-	// The two area light grid textures (16-bit float RGBA, render targets), kept while the size fits.
-	bool ensureArea(int w, int h) {
-		if (arTex_[0] && w <= arTexW_ && h <= arTexH_) { arW_ = w; arH_ = h; return true; }
-		for (int i = 0; i < 2; ++i) { release(arRtv_[i]); release(arSrv_[i]); release(arTex_[i]); }
+	// The two grid textures of area lights or global illumination (16-bit float RGBA, render targets: the passes go back and
+	// forth between them), kept while the size fits. usedW, usedH: the part this pass uses. False: not made, and ok off.
+	bool ensureGridPair(ID3D11Texture2D* (&tex)[2], ID3D11ShaderResourceView* (&srv)[2], ID3D11RenderTargetView* (&rtv)[2],
+	                    int& texW, int& texH, int& usedW, int& usedH, bool& ok, int w, int h) {
+		usedW = w; usedH = h;
+		if (tex[0] && w <= texW && h <= texH) return true;
+		auto drop = [&] { for (int i = 0; i < 2; ++i) { release(rtv[i]); release(srv[i]); release(tex[i]); } texW = texH = 0; };
+		drop();
 		D3D11_TEXTURE2D_DESC td = {};
 		td.Width = (UINT)w; td.Height = (UINT)h; td.MipLevels = 1; td.ArraySize = 1;
 		td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;
 		td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
 		for (int i = 0; i < 2; ++i)
-			if (FAILED(dev_->CreateTexture2D(&td, nullptr, &arTex_[i])) || FAILED(dev_->CreateShaderResourceView(arTex_[i], nullptr, &arSrv_[i])) ||
-			    FAILED(dev_->CreateRenderTargetView(arTex_[i], nullptr, &arRtv_[i]))) { arOk_ = false; arTexW_ = arTexH_ = 0; return false; }
-		arTexW_ = w; arTexH_ = h; arW_ = w; arH_ = h;
+			if (FAILED(dev_->CreateTexture2D(&td, nullptr, &tex[i])) || FAILED(dev_->CreateShaderResourceView(tex[i], nullptr, &srv[i])) ||
+			    FAILED(dev_->CreateRenderTargetView(tex[i], nullptr, &rtv[i]))) { drop(); ok = false; return false; }
+		texW = w; texH = h;
 		return true;
 	}
-	bool ensureGi(int w, int h) {
-		if (giTex_[0] && w <= giTexW_ && h <= giTexH_) { giW_ = w; giH_ = h; return true; }
-		for (int i = 0; i < 2; ++i) { release(giRtv_[i]); release(giSrv_[i]); release(giTex_[i]); }
-		D3D11_TEXTURE2D_DESC td = {};
-		td.Width = (UINT)w; td.Height = (UINT)h; td.MipLevels = 1; td.ArraySize = 1;
-		td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;
-		td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-		for (int i = 0; i < 2; ++i)
-			if (FAILED(dev_->CreateTexture2D(&td, nullptr, &giTex_[i])) || FAILED(dev_->CreateShaderResourceView(giTex_[i], nullptr, &giSrv_[i])) ||
-			    FAILED(dev_->CreateRenderTargetView(giTex_[i], nullptr, &giRtv_[i]))) { giOk_ = false; giTexW_ = giTexH_ = 0; return false; }
-		giTexW_ = w; giTexH_ = h; giW_ = w; giH_ = h;
-		return true;
-	}
+	bool ensureArea(int w, int h) { return ensureGridPair(arTex_, arSrv_, arRtv_, arTexW_, arTexH_, arW_, arH_, arOk_, w, h); }
+	bool ensureGi(int w, int h) { return ensureGridPair(giTex_, giSrv_, giRtv_, giTexW_, giTexH_, giW_, giH_, giOk_, w, h); }
 	// ---- heights: the short casters' map (as the mask, 32 bits a cell) and the short shadows per ray (as the ray texture,
 	// 2 floats a ray), made when heights are first used
 	bool ensureShort(int w, int h) {
@@ -794,7 +796,7 @@ private:
 		td.Width = (UINT)w; td.Height = (UINT)h; td.MipLevels = 1; td.ArraySize = 1;
 		td.Format = DXGI_FORMAT_R32_UINT; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 		if (FAILED(dev_->CreateTexture2D(&td, nullptr, &shortTex_)) || FAILED(dev_->CreateShaderResourceView(shortTex_, nullptr, &shortSrv_))) {
-			release(shortTex_); shortW_ = shortH_ = 0; return false;
+			release(shortSrv_); release(shortTex_); shortW_ = shortH_ = 0; return false;
 		}
 		shortW_ = w; shortH_ = h; maskFilled_ = false;          // sent whole with the mask
 		return true;
@@ -803,7 +805,7 @@ private:
 		if (shTex_ && rows == shRows_) return true;
 		release(shRtv_); release(shSrv_); release(shTex_);
 		D3D11_TEXTURE2D_DESC td = {};
-		td.Width = kGpuMaxRays; td.Height = (UINT)rows; td.MipLevels = 1; td.ArraySize = 1;
+		td.Width = kGpuRayRow; td.Height = (UINT)rows; td.MipLevels = 1; td.ArraySize = 1;
 		td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;   // kShortFloats per ray
 		td.BindFlags = D3D11_BIND_SHADER_RESOURCE | (rayOk_ ? D3D11_BIND_RENDER_TARGET : 0);
 		if (FAILED(dev_->CreateTexture2D(&td, nullptr, &shTex_)) || FAILED(dev_->CreateShaderResourceView(shTex_, nullptr, &shSrv_)) ||
@@ -825,6 +827,7 @@ private:
 		td.Width = (UINT)w; td.Height = (UINT)h; td.MipLevels = 1; td.ArraySize = 1;
 		td.Format = DXGI_FORMAT_R16_UINT; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 		if (FAILED(dev_->CreateTexture2D(&td, nullptr, &maskTex_)) || FAILED(dev_->CreateShaderResourceView(maskTex_, nullptr, &maskSrv_))) {
+			release(maskSrv_); release(maskTex_); maskW_ = maskH_ = 0;
 			err = "obstacle texture not created"; return false;
 		}
 		maskW_ = w; maskH_ = h; maskFilled_ = false;

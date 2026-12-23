@@ -5,6 +5,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <memory>
 #include <string>
@@ -57,15 +58,20 @@ struct LumenState {
 	int shapeFrom[4] = { 0, 0, 0, 0 }; // images by source: [0] box, [1] copy alpha, [2] copy mask, [3] bank mask
 	std::string shapeLast = "none";    // what the last image read looked like (DebugInformation)
 	std::map<int, std::shared_ptr<const lumen::PixelMask>> maskCache;   // by image bank ID; null = use the box
+	// Lights created whose "On light created" has not run yet: the number sent along with it, the light, the frame
+	struct Created { long ticket; int id; long frame; };
+	std::deque<Created> created;
+	unsigned createdCount = 0;
 	int lastLightId = 0, nextAutoId = 1;
 	// What new lights start with: white, center fade 1 (even), depth into walls 16 px. Not properties: "On light created"
 	// sets other starting values.
 	std::uint32_t defaultColor = 0xFFFFFF;   // 0xRRGGBB
 	float defaultFalloff = 1, defaultEdge = 16;
-	long logFilesWritten = 0;                // Create log file
+	long logFilesWritten = 0;                // Create log file: how many, the last one and when
+	std::wstring logPath;
+	std::chrono::steady_clock::time_point logAt{};
 	std::chrono::steady_clock::time_point clockAt{};   // last Handle, for the engine's clock
 	std::string lastError;
-	std::wstring scratchW;           // backing store for text expressions
 	// Times in ms: the whole Handle, its light calculation, the graphics card pass (in Display) and the whole Display
 	double handleMs = 0, calcMs = 0, gpuMs = 0, drawMs = 0;
 	double gpuPrepMs = 0;            // building the frame description (rays, obstacle map) on the processor
@@ -99,8 +105,8 @@ struct LumenState {
 		std::vector<int> imageIds;                                    // the animation's frames (image numbers)
 		int quality = 2;                                              // 0..4 (lumen::kLightImageSizes)
 		double fps = 0; bool loop = true; int startFrame = 0;
-		std::chrono::steady_clock::time_point start{};
-		bool follow = false; long objFixed = 0; int lastImg = 0;       // "Use object's image": follow it (or a snapshot)
+		double start = 0;                                             // the engine's clock when it started
+		bool follow = false; long objFixed = 0; int lastImg = 0;       // animation not readable: follow the object's own image
 		int current = -1;                                             // frame shown now
 	};
 	std::map<std::pair<int, int>, ImagePlayer> imagePlayers;
@@ -130,6 +136,7 @@ struct LumenState {
 		long solidCells = 0;
 	};
 	std::map<long, ExtCaster> extCasters;        // by object (Fixed value)
+	std::map<long, int> objectLayers;            // Set object Lumen layer on objects that cast no shadow yet (Fixed value -> layer)
 	std::map<int, void*> extMaskFns;             // per object type: the extension's GetRunObjectCollisionMask (null: not found)
 	std::map<int, std::string> extMaskWhy;
 	std::string kpjNote = "extension table not checked";

@@ -75,7 +75,7 @@ need("Texture2D<uint> gShortTex : register(t15);" in hlsl and "Texture2D<float4>
      "constexpr int kShortShadows = 2, kShortFloats = 2 * kShortShadows;" in hpp and "float4 sh : SV_Target1;" in hlsl and "out float4 sh" in hlsl,
      "heights: short casters' map (32 bits a cell) at t15, short shadows (2 per ray: 4 floats) at t16, written by the ray pass as float4")
 need(len(re.findall(r"\batan2\(", hlsl)) == 1, "the shader uses Atan2 (0 at the light's center), not atan2, which gave NaN there")
-need("c.rays += 4096.0f *" in d3d and "(uint)L.b.z & 0xFFF" in hlsl and "(uint)L.b.z >> 12" in hlsl and "constexpr int kMaxHeight = 4095;" in rd("core/lumen.hpp") and "kGpuMaxRays = 4096;" in hpp,
+need("c.rays += 4096.0f *" in d3d and "(uint)L.b.z & 0xFFF" in hlsl and "(uint)L.b.z >> 12" in hlsl and "constexpr int kMaxHeight = 4095;" in rd("core/lumen.hpp") and "kGpuMaxRays = 4095;" in hpp and "kGpuRayRow = 4096;" in hpp,
      "a light's height rides above its ray count (12 bits each)")
 need("float gBackdropHeight;" in hlsl and "uint gHeights;" in hlsl and "static_assert(sizeof(FrameCB) == 96" in d3d, "frame constants: heights row on both sides")
 need('"RayHeightsPS"' in asm and "g_LumenRayHeightsPS" in d3d, "the ray pass with heights compiled and used")

@@ -59,7 +59,7 @@ struct Light {
 	float sx = 0, sy = 0;        // ellipse / rectangle: X and Y radius; cone: sx = width in degrees
 	float rotation = 0;          // degrees, counter-clockwise from the right (Fusion's angles)
 	float softness = 0;          // pixels over which the light fades out at its outline ("edge fade")
-	// Per light effects (Direct3D 11 graphics card shading only; other render methods ignore them):
+	// Per light effects (each costs nothing while it is 0):
 	float shadowSoftness = 0;    // soft shadow: the light's size in pixels (0 = hard shadows, up to 255)
 	float haze = 0;              // haze: 0..1, a veil of the light's colour over what it lights (light in the air)
 	float hazeStreaks = 0;       // haze streaks: 0..1, rays of thicker and thinner haze round the light, slowly drifting
@@ -192,8 +192,10 @@ public:
 	~Engine();
 	Engine(const Engine&) = delete;
 	Engine& operator=(const Engine&) = delete;
-	void setThreads(int n);                    // worker threads besides the caller; default: CPU cores - 1, at most 7
-	int threads() const;
+	// worker threads besides the caller; default: CPU cores - 1, at most 7. Started when first needed (parallelFor)
+	void setThreads(int n);
+	int threads() const { return threads_; }
+	bool threadsStarted() const { return pool_ != nullptr; }
 	// runs fn(begin, end) over [0, count) in pieces on the worker threads; serially for small counts
 	void parallelFor(int count, int minPerPiece, const std::function<void(int, int)>& fn);
 	// render() casts the shadow rays of changed lights; gpuFrame() then describes everything the shader needs.
@@ -248,6 +250,7 @@ public:
 	bool setLightHeight(int id, float px);      // 0 = none
 	void setObjectHeight(long obj, float px);   // a shadow caster's height (0 = full height); may be set before it casts
 	float objectHeight(long obj) const;
+	void dropObjectHeights(const std::function<bool(long)>& exists);   // forgets the heights of objects that are gone
 	// The grid layer an object's obstacle cells go on for its height (its Lumen layer, or a short one): for obstacles
 	// written as cells (addLayerCells), such as other extensions' objects.
 	int heightLayer(int layer, long obj) const;
@@ -267,11 +270,6 @@ public:
 	void setGiReadback(GridCopy g) { giCopy_ = std::move(g); }
 	void setSpillReadback(GridCopy g) { spillCopy_ = std::move(g); }
 	bool takeLevelAsked() { const bool b = levelAsked_; levelAsked_ = false; return b; }
-	// Area lights: whether the walls round the window have all been read (the extension's backdrop reading). A new area
-	// light's fill waits for it, so it never shows through walls that are not read yet.
-	// Area lights: where backdrop walls have not been read yet (frame pixels; null = everywhere read). Such space counts
-	// as closed for the fill, so it never leaks round a room through walls not read yet; areaTileRead says a part has
-	// been read (the fill then grows into it).
 	// area light fades started so far, by cause (DebugInformation)
 	struct AreaFades { long entered = 0, opened = 0, shut = 0; };
 	const AreaFades& areaFades() const { return areaFades_; }
@@ -281,6 +279,9 @@ public:
 	int lightsWaiting() const { return lightsWaiting_; }
 	bool lightShown(int id) const { return shownIds_.count(id) != 0; }
 	static constexpr int kMaxWallWait = 60;
+	// Area lights: where backdrop walls have not been read yet (frame pixels; null = everywhere read). Such space counts
+	// as closed for the fill, so it never leaks round a room through walls not read yet; areaTileRead says a part has
+	// been read (the fill then grows into it).
 	void setAreaUnread(std::function<bool(int px, int py)> unread) { areaUnread_ = std::move(unread); }
 	void areaTileRead(const IRect& r) { if (!regions_.empty()) { ++wallsVersion_; areaDirty_.push_back(r); dirty_ = true; } }
 	// light images in slot 0 or 1 (null removes it; slot -1 with null: both)
@@ -301,7 +302,8 @@ public:
 	bool attach(int id, long obj, float offX, float offY, bool deleteWithObject);
 	// The light attached to object obj at this offset, with this radius and layer (-1: none). Creating one more like it
 	// would add an identical light in the same place.
-	int findAttached(long obj, float offX, float offY, float radius, int layer = -1) const;   // (layer -1: any)
+	// (emissive: only emissive lights, radius from the shape's edge; else only the others)
+	int findAttached(long obj, float offX, float offY, float radius, bool emissive = false) const;
 	int lightOn(long obj) const;                 // a light attached to object obj (-1: none)
 	bool detach(int id);
 	// resolver(obj, x, y): fill the object's centre and return true, or false if it is gone.
@@ -346,7 +348,7 @@ public:
 	bool lightCovered(const Light& L) const;
 	int casterLayer(long obj) const { auto it = casters_.find(obj); return it == casters_.end() ? -1 : it->second.layer; }   // -1: none
 	void removeCaster(long obj);
-	void setCasterLayer(long obj, int layer);   // moves a caster to another layer (adds it if it is not one yet)
+	void setCasterLayer(long obj, int layer);   // moves a caster to another layer
 	void clearCasters();
 	size_t casterCount() const { return casters_.size(); }
 	using RectResolver = std::function<bool(long obj, IRect& rect)>;
@@ -435,8 +437,8 @@ private:
 	RayGrids rayGrids(const Light& L) const;
 	RayHit castRay(const RayGrids& g, const Light& L, float dx, float dy, float maxDist, const OwnCells& own) const;
 	// The cells of a light's own object, which never shadows it (walkRay): attached to an object, that object's rectangle
-	// (if it casts shadows on the light's layer); not attached and without a height, the objects of its layer it sits in
-	// (a light placed by events inside a lamp); else none. Clamped to 127 cells around the light (OwnCells).
+	// (if it casts shadows on the light's layer); else none (a light placed by events inside an object is covered by it:
+	// lightCovered). Clamped to 127 cells around the light (OwnCells).
 	OwnCells ownObjectCells(const Light& L) const;
 	static bool sameShape(const Light& a, const Light& b);
 	// (the light images are not compared: the graphics card applies them while shading, so a new frame needs no new rays)
@@ -469,7 +471,7 @@ private:
 	bool dirty_ = true;
 	std::uint64_t movesVersion_ = 0;
 	float viewCX_ = 0, viewCY_ = 0, viewW_ = 640, viewH_ = 480;   // the view of the last render (lens flares)
-	// Area lights in mode 1 (the whole enclosed space): per light, the cells its fill covers now and, while fading, before.
+	// Area lights: per light, the cells its fill covers now and, while fading, before.
 	struct AreaRegion {
 		int gx0 = 0, gy0 = 0, w = 0, h = 0;          // grid of `cur` (absolute cells of `cell` pixels)
 		float cell = 0;
@@ -530,6 +532,7 @@ private:
 	int ox_ = 0, oy_ = 0, gw_ = 0, gh_ = 0;
 	Stats stats_;
 	std::unique_ptr<WorkerPool> pool_;
+	int threads_ = 0;
 	std::vector<int> visibleIds_;
 	std::unordered_set<int> touched_;          // lights changed since the last render (redrawn only when on screen)
 	bool gpuRays_ = false;                 // the graphics card casts the rays (see setGpuRays)

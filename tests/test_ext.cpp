@@ -16,7 +16,7 @@
 #include <string>
 
 std::vector<Stretch> g_stretches; int g_renderBegins = 0, g_renderEnds = 0;
-std::map<int, MockBankImage> g_bank; int g_bankLocks = 0, g_bankOpen = 0, g_alphaOpen = 0, g_maskCalls = 0, g_copies = 0;
+std::map<int, MockBankImage> g_bank; int g_bankLocks = 0, g_bankOpen = 0, g_alphaOpen = 0, g_bufferOpen = 0, g_maskCalls = 0, g_copies = 0, g_colourRows = 0, g_pixelReads = 0;
 int g_maskLayout = 2; bool g_maskInverted = false;
 static const std::map<std::string, std::wstring> kDefaultProps = {
 	{ "Ambient brightness (percent)", L"0" }, { "Ambient color", L"0" }, { "Backdrops cast shadows", L"1" },
@@ -117,6 +117,157 @@ static RunObject makeActive(int fixed, int x, int y, int w, int h, int image) {
 	o.ho.hoType = (short)OBJ::ACTIVE; o.hasRoc = true; o.roc.image = image; return o;
 }
 
+// A mask of w x h pixels for an extension object, its first byte solid.
+static void giveMask(RunObject& o, int w, int h) {
+	const int st = (w + 15) / 16 * 2;
+	o.extMask.assign((sizeof(sMask) + (size_t)st * h) / 4 + 2, 0); o.extMaskMissing = false;
+	sMask* m = reinterpret_cast<sMask*>(o.extMask.data());
+	m->mkWidth = w; m->mkHeight = h; m->mkWidthBytes = (std::uint32_t)st;
+	std::uint8_t* bits = reinterpret_cast<std::uint8_t*>(m) + sizeof(sMask);
+	for (int y = 0; y < h / 4; ++y) std::memset(bits + (size_t)y * st, 0xFF, (size_t)st);
+}
+
+// Things that went wrong once (found in the review before the first release).
+static void test_review_fixes() {
+	g_props = kDefaultProps;
+	g_bank[901] = MockBankImage{ diamondRows(21), true, 0 };
+	Frame fr; RunHeader r; r.rhFrame = &fr; EDITDATA ed;
+	auto start = [&](RunObject& self) { return std::make_unique<Extension>(&r, &self, &ed); };
+	{   // text expressions: each answer keeps its own memory
+		RunObject self; auto x = start(self);
+		x->CreateLightAtPosition(1, 100, 100, 50, 100); x->lx->lastError = std::string(3000, 'x');
+		const wchar_t* a = x->LightShape(1); const wchar_t* b = x->LastErrorMessage(); const wchar_t* c = x->DebugInformation();
+		CHECK(std::wcscmp(a, L"circle") == 0 && std::wcslen(b) == 3000 && b[0] == L'x' && std::wcsstr(c, L"lights ") != nullptr);
+	}
+	{   // file paths with other letters: '?' in messages, nothing thrown
+		RunObject self; auto x = start(self);
+		x->CreateLogFile(L"/no-such-folder/l\u0142og.txt"); CHECK(std::wcsstr(x->LastErrorMessage(), L"/no-such-folder/l?og.txt") != nullptr);
+		x->CreateCrashReport(L"/no-such-folder/l\u0142og.txt"); CHECK(std::wcsstr(x->LastErrorMessage(), L"cannot write to /no-such-folder/l?og.txt") != nullptr);
+	}
+	{   // shadow rays: what is sent fits the 12 bits the shader reads
+		RunObject self; auto x = start(self);
+		x->SetShadowRaysPerLight(9999); x->SetLightmapPixelSize(1);
+		CHECK(x->lx->engine.settings().maxRays == 4095);
+		x->AddShadowAtRectangle(400, 300, 20, 20, 0); x->CreateLightAtPosition(1, 300, 300, 900, 100); x->LumenHandle(); x->LumenDisplay();
+		CHECK(g_gpu && g_gpu->last.lights.size() == 1 && g_gpu->last.lights[0].rays == 4095 && (g_gpu->last.lights[0].rays & 0xFFF) == 4095);
+		g_props["Shadow rays per light"] = L"4096";          // (saved in an application before the limit was 4095)
+		RunObject self2; auto y = start(self2); CHECK(y->lx->engine.settings().maxRays == 4095);
+		g_props = kDefaultProps;
+	}
+	{   // a light's ID used again: nothing of the old light comes back
+		RunObject self; auto x = start(self);
+		RunObject a = makeActive(0x31001, 300, 200, 21, 21, 901); a.anims[{ 0, 0 }] = { 901, 901 }; x->Runtime.objects[a.fixed] = &a;
+		x->CreateLightAtPosition(5, 100, 100, 100, 100); x->AddLightMask(5, &a, 0, 0, 1000, 1, 0, 0, 2); x->LumenHandle();
+		CHECK(x->lx->engine.find(5)->masks[0].img != nullptr);
+		x->RemoveLight(5); x->CreateLightAtPosition(5, 100, 100, 100, 100); CHECK(x->lx->imagePlayers.empty());
+		x->lx->engine.advanceTime(0.1); x->LumenHandle(); CHECK(x->lx->engine.find(5)->masks[0].img == nullptr);
+		x->CreateEmissiveLightAtObject(6, &a, 80, 100, 100, 0); x->RemoveAllLights(); CHECK(x->lx->emitters.empty());
+	}
+	{   // another extension's object: its rectangle, then its mask: only the mask; a layer asked for before is kept
+		RunObject self; auto x = start(self);
+		RunObject m = makeObj(0x31002, 0, 0, 640, 320, 0, 0); m.ho.hoType = 40; m.extMaskMissing = true; x->Runtime.objects[m.fixed] = &m;
+		x->AddShadowAtObject(&m); x->SetObjectLumenLayer(&m, 1); x->LumenHandle(); CHECK(x->lx->engine.casterCount() == 1);
+		giveMask(m, 640, 320); x->AddShadowAtObject(&m); x->LumenHandle();
+		CHECK(x->lx->engine.casterCount() == 0 && x->lx->extCasters.size() == 1 && x->ObjectLumenLayer(m.fixed) == 1);
+		CHECK(x->lx->engine.grid().solid(1, 100, 10) && !x->lx->engine.grid().solid(1, 100, 120));   // (its lower part is empty)
+		x->RemoveShadowAtObject(&m); CHECK(x->ObjectLumenLayer(m.fixed) == -1);
+		x->SetObjectLumenLayer(&m, 3); x->LumenHandle(); CHECK(x->lx->engine.casterCount() == 0 && x->lx->extCasters.empty());
+		x->AddShadowAtObject(&m); CHECK(x->ObjectLumenLayer(m.fixed) == 3 && x->lx->objectLayers.empty());
+	}
+	{   // updating a light: its shape grows with it
+		RunObject self; auto x = start(self);
+		x->CreateLightAtPosition(1, 100, 100, 100, 100); x->SetLightShapeEllipse(1, 100, 50); x->CreateLightAtPosition(1, 100, 100, 300, 100);
+		CHECK(x->LightRadiusX(1) == 300 && x->LightRadiusY(1) == 150 && x->LightReach(1) == 300);
+		RunObject a = makeActive(0x31001, 300, 200, 21, 21, 901); x->Runtime.objects[a.fixed] = &a;
+		x->CreateEmissiveLightAtObject(2, &a, 80, 100, 100, 0); x->CreateLightAtPosition(2, 300, 200, 200, 100); CHECK(x->LightReach(2) == 200);
+		// ID -1 again and again on one object: one emissive light, one plain light
+		for (int i = 0; i < 10; ++i) { x->CreateEmissiveLightAtObject(-1, &a, 90, 100, 100, 0); x->LumenHandle(); }
+		CHECK(x->NumberOfLights() == 3);
+		for (int i = 0; i < 10; ++i) x->CreateLightAtObject(-1, &a, 90, 100, 0, 0);
+		CHECK(x->NumberOfLights() == 4 && x->lx->engine.find(x->LastCreatedLightID())->shape == lumen::SHAPE_CIRCLE);
+	}
+	{   // the light limit: no other light is attached or changed instead
+		RunObject self; auto x = start(self);
+		lumen::Engine::Settings st; st.maxLights = 1; x->lx = std::make_unique<LumenState>(2000, 1500, st);
+		RunObject a = makeActive(0x31001, 300, 200, 21, 21, 901); x->Runtime.objects[a.fixed] = &a;
+		x->CreateLightAtPosition(1, 10, 10, 50, 100); x->CreateLightAtObject(2, &a, 50, 100, 0, 0); x->CreateEmissiveLightAtObject(3, &a, 50, 100, 100, 0);
+		CHECK(x->lx->engine.find(1)->attachedObj == 0 && x->lx->engine.find(1)->shape == lumen::SHAPE_CIRCLE && x->NumberOfLights() == 1);
+		CHECK(std::wcsstr(x->LastErrorMessage(), L"Light limit reached") != nullptr);
+	}
+	{   // On light created: LastCreatedLightID is the light each event is about, in every event line
+		RunObject self; auto x = start(self);
+		for (int i = 0; i < 3; ++i) x->CreateLightAtPosition(-1, (float)i, 1, 50, 100);
+		CHECK(self.ho.pushed.size() == 3 && x->LastCreatedLightID() == 3);
+		bool ok = true;
+		for (int i = 0; i < 3; ++i) { r.rhCurParam[0] = self.ho.pushed[i]; for (int line = 0; line < 2; ++line) ok = ok && x->OnLightCreated() && x->LastCreatedLightID() == i + 1; }
+		CHECK(ok);
+		r.rhCurParam[0] = 1; CHECK(x->OnLightCreated() && x->LastCreatedLightID() == 3);   // another event's number: nothing changes
+		r.rhCurParam[0] = 0; for (int i = 0; i < 4; ++i) x->LumenHandle(); CHECK(x->lx->created.empty());
+	}
+	{   // an extension mask whose size makes no sense is not read (its rectangle casts the shadow)
+		for (int bad = 0; bad < 3; ++bad) {
+			RunObject self; auto x = start(self);
+			RunObject m = makeObj(0x31002, 0, 0, 64, 64, 0, 0); m.ho.hoType = 40; giveMask(m, 64, 64); x->Runtime.objects[m.fixed] = &m;
+			sMask* k = reinterpret_cast<sMask*>(m.extMask.data());
+			if (bad == 0) k->mkWidthBytes = 1; else if (bad == 1) k->mkWidthBytes = 0x7FFFFFFF; else { k->mkWidth = k->mkHeight = 60000; k->mkWidthBytes = 7500; }
+			x->CreateLightAtPosition(1, 100, 100, 200, 100); x->AddShadowAtObject(&m); x->LumenHandle();
+			x->CreateEmissiveLightAtObject(2, &m, 80, 100, 100, 0); x->LumenHandle(); x->LumenDisplay();
+			CHECK(std::wcsstr(x->LastErrorMessage(), L"mask") != nullptr);
+		}
+		RunObject self; auto x = start(self);                         // (a row length in 16-bit words is still understood)
+		RunObject m = makeObj(0x31002, 0, 0, 64, 64, 0, 0); m.ho.hoType = 40; giveMask(m, 64, 64); reinterpret_cast<sMask*>(m.extMask.data())->mkWidthBytes = 4;
+		x->Runtime.objects[m.fixed] = &m; x->AddShadowAtObject(&m); x->LumenHandle(); CHECK(x->lx->engine.grid().solid(0, 30, 2) && !x->lx->engine.grid().solid(0, 30, 28));
+	}
+	{   // a failed pass is tried again
+		RunObject self; auto x = start(self);
+		x->CreateLightAtPosition(1, 200, 150, 100, 100); x->LumenHandle(); x->LumenDisplay();
+		const long passes = x->lx->gpuPasses; CHECK(passes >= 1 && g_gpu);
+		g_gpu->fail = true; x->SetLightPosition(1, 220, 150); x->LumenHandle(); x->LumenDisplay();
+		CHECK(x->lx->gpuPasses == passes && std::wcsstr(x->LastErrorMessage(), L"graphics card pass failed") != nullptr);
+		g_gpu->fail = false; x->LumenHandle(); x->LumenDisplay(); CHECK(x->lx->gpuPasses == passes + 1);        // (nothing changed since, but it was never shown)
+		x->LumenHandle(); x->LumenDisplay(); CHECK(x->lx->gpuPasses == passes + 1);
+	}
+	{   // image pixels: read from memory whichever way round it lies, the same as pixel by pixel, and never one at a time
+		std::vector<std::uint32_t> want;
+		std::vector<std::string> rows(33, std::string(37, 'X'));
+		for (int y = 0; y < 33; ++y) for (int i = 0; i < 37; ++i) if ((i * 7 + y * y) % 5 < 2 || (y > 20 && i > 9)) rows[y][i] = '.';
+		for (int alpha = 0; alpha < 2; ++alpha) {
+			want.clear();
+			for (int layout : { 2, 0, 1 }) {                         // 2: cannot be locked, each pixel is asked for
+				g_colourRows = layout; g_bank[902] = MockBankImage{ rows, alpha == 1, 0, RGB(255, 0, 255), RGB(200, 100, 50) };
+				RunObject self; auto x = start(self);
+				RunObject a = makeActive(0x31001, 300, 200, 37, 33, 902); a.anims[{ 0, 0 }] = { 902 }; x->Runtime.objects[a.fixed] = &a;
+				const int reads = g_pixelReads;
+				x->CreateLightAtPosition(1, 100, 100, 100, 100); x->AddLightProjection(1, &a, 0, 0, 0, 1, 0, 0, 2);
+				const auto im = x->lx->engine.find(1)->projs[0].img;
+				CHECK(im != nullptr); if (!im) continue;
+				if (layout == 2) { want = im->mips[0]; CHECK(g_pixelReads - reads >= 37 * 33); }
+				else CHECK(im->mips[0] == want && g_pixelReads - reads <= 2);
+			}
+			CHECK(std::count_if(want.begin(), want.end(), [](std::uint32_t v) { return (v & 0xFFFFFF) == 0xC86432; }) > 50);
+		}
+		g_colourRows = 0; CHECK(g_bufferOpen == 0 && g_alphaOpen == 0 && g_bankOpen == 0);
+	}
+	{   // heights and layers of objects that are gone are forgotten; those of living ones stay
+		RunObject self; auto x = start(self);
+		RunObject a = makeActive(0x31001, 300, 200, 21, 21, 901), b = makeActive(0x31003, 400, 200, 21, 21, 901);
+		x->Runtime.objects[a.fixed] = &a; x->Runtime.objects[b.fixed] = &b;
+		for (RunObject* o : { &a, &b }) { x->SetObjectHeight(o, 40); x->SetObjectLumenLayer(o, 2); }
+		x->Runtime.objects.erase(a.fixed); for (int i = 0; i < 70; ++i) x->LumenHandle();
+		CHECK(x->ObjectHeight(a.fixed) == 0 && x->ObjectHeight(b.fixed) == 40 && x->lx->objectLayers.size() == 1);
+	}
+	{   // Create log file and Create crash report in an event that runs every frame
+		const std::string dir = makeDir("lumen_every_frame"), log = dir + "/log.txt", crash = dir + "/crash.txt";
+		const std::wstring wlog(log.begin(), log.end()), wcrash(crash.begin(), crash.end());
+		RunObject self; auto x = start(self);
+		for (int i = 0; i < 20; ++i) x->CreateLogFile(wlog.c_str());
+		CHECK(x->lx->logFilesWritten == 1);
+		x->lx->logAt -= std::chrono::seconds(2); x->CreateLogFile(wlog.c_str()); CHECK(x->lx->logFilesWritten == 2);
+		x->CreateCrashReport(wcrash.c_str()); std::filesystem::remove_all(dir);
+		x->lx->lastError.clear(); x->CreateCrashReport(wcrash.c_str()); CHECK(x->lx->lastError.empty());   // (armed: the disk is not touched again)
+	}
+}
+
 int main() {
 	Frame frame; RunHeader rh; rh.rhFrame = &frame;
 	EDITDATA ed;
@@ -130,12 +281,12 @@ int main() {
 
 	e.SetAmbientBrightness(0);
 	e.CreateLightAtPosition(1, 200, 150, 100, 100);
-	CHECK(e.Runtime.events == 1 && e.LastCreatedLightID() == 1 && e.NumberOfLights() == 1);
+	CHECK(e.rdPtr->get_rHo()->pushed.size() == 1 && e.LastCreatedLightID() == 1 && e.NumberOfLights() == 1);
 	CHECK(e.Runtime.generated == 0);                           // queued, never generated from inside the action
 	e.CreateLightAtPosition(1, 210, 150, 100, 100);                 // update: no second event
-	CHECK(e.Runtime.events == 1 && e.LightX(1) == 210.0f);
+	CHECK(e.rdPtr->get_rHo()->pushed.size() == 1 && e.LightX(1) == 210.0f);
 	e.CreateLightAtPosition(-1, 400, 300, 60, 50);                  // auto id
-	CHECK(e.LastCreatedLightID() != 1 && e.NumberOfLights() == 2 && e.Runtime.events == 2);
+	CHECK(e.LastCreatedLightID() != 1 && e.NumberOfLights() == 2 && e.rdPtr->get_rHo()->pushed.size() == 2);
 	CHECK(e.LightExists(1) && !e.LightExists(77));
 
 	CHECK(e.LumenHandle() == REFLAG::DISPLAY);
@@ -744,13 +895,13 @@ int main() {
 			CHECK(im.size == 32 && im.px().size() == 32u * 32 && im.px()[0] == 0xFFFF0000u && im.uid > 0 && im.mips.size() == 6);   // red, opaque (a 4 x 4 picture: the smallest size)
 		}
 		auto& P = x.lx->imagePlayers[{ 1, 2 }];
-		P.start -= std::chrono::milliseconds(250); x.LumenHandle();                   // 10 frames per second: 0.25 s -> frame 2
+		P.start -= 0.25; x.LumenHandle();                   // 10 frames per second: 0.25 s -> frame 2
 		CHECK(x.LightProjectionFrame(1, 0) == 2);
 		{
 			const auto& im = *x.lx->engine.find(1)->projs[0].img;
 			CHECK((im.px()[0] >> 24) == 0);                                              // image 503: transparent (its transparent colour)
 		}
-		P.start -= std::chrono::milliseconds(200); x.LumenHandle();                   // 0.45 s -> frame 4 -> loops to 1
+		P.start -= 0.2; x.LumenHandle();                   // 0.45 s -> frame 4 -> loops to 1
 		CHECK(x.LightProjectionFrame(1, 0) == 1);
 		{
 			const auto& im = *x.lx->engine.find(1)->projs[0].img;
@@ -1008,7 +1159,7 @@ int main() {
 			CHECK(L->x == 510 && L->radius == 70 && L->color == 0x00FF00 && L->falloff == 3.0f && L->edge == 5.0f && L->layer == 1);
 			x.SetLightDepthIntoWalls(20, 9); x.SetLightLumenLayer(20, 3);
 			L = x.lx->engine.find(20); CHECK(L->edge == 9.0f && L->layer == 3);
-			x.SetLightDepthIntoWalls(99, 1); CHECK(std::wcsstr(x.LastErrorMessage(), L"Edge lighting: no such light") != nullptr);
+			x.SetLightDepthIntoWalls(99, 1); CHECK(std::wcsstr(x.LastErrorMessage(), L"Depth into walls: no such light") != nullptr);
 			x.SetLightLumenLayer(99, 1); CHECK(std::wcsstr(x.LastErrorMessage(), L"Lumen layer: no such light") != nullptr);
 			RunObject c2 = makeObj(0x30003, 600, 600, 20, 20, 10, 10); x.Runtime.objects[c2.fixed] = &c2;
 			x.AddShadowAtObject(&c2); x.SetObjectLumenLayer(&c2, 1); x.AddShadowAtRectangle(700, 700, 10, 10, 1); x.LumenHandle();
@@ -1021,10 +1172,10 @@ int main() {
 			x.SetObjectLumenLayer(&d2, 0); x.LumenHandle();                                    // moved back to the usual layer
 			CHECK(g.solid(0, 860 / CELL, 600 / CELL) && !g.solid(1, 860 / CELL, 600 / CELL));
 			RunObject d3 = makeObj(0x30006, 900, 600, 20, 20, 10, 10); x.Runtime.objects[d3.fixed] = &d3;
-			x.SetObjectLumenLayer(&d3, 2); x.LumenHandle();                                   // not casting yet: starts casting on that layer
-			CHECK(g.solid(2, 900 / CELL, 600 / CELL) && x.lx->engine.casterCount() == 4);
+			x.SetObjectLumenLayer(&d3, 2); x.LumenHandle();                                   // not casting yet: only the layer is kept
+			CHECK(!g.solid(2, 900 / CELL, 600 / CELL) && x.lx->engine.casterCount() == 3 && x.ObjectLumenLayer(d3.fixed) == -1);
 			x.SetObjectLumenLayer(nullptr, 2);                                                // no crash
-			x.AddShadowAtObject(&d3); x.LumenHandle();                                 // added again: keeps its layer
+			x.AddShadowAtObject(&d3); x.LumenHandle();                                 // casts now: on that layer
 			CHECK(g.solid(2, 900 / CELL, 600 / CELL));
 			x.SetObjectLumenLayer(&d3, -5); x.LumenHandle();                              // negative: clamped to 0
 			CHECK(g.solid(0, 900 / CELL, 600 / CELL));
@@ -1163,6 +1314,7 @@ int main() {
 		g_props = kDefaultProps;
 		CHECK(g_unknownProps == 0);
 	}
+	test_review_fixes();
 	std::printf("%d checks, %d failed\n", g_checks, g_fail);
 	return g_fail ? 1 : 0;
 }

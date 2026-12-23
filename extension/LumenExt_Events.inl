@@ -7,33 +7,56 @@ static void fail(LumenState& S, const char* what, int id) {
 	char b[96]; std::snprintf(b, sizeof b, "%s (light %d)", what, id); S.lastError = b;
 }
 
-static const TCHAR* text(LumenState& S, const std::string& s) {
-	S.scratchW.assign(s.begin(), s.end());   // ASCII only
-	return (const TCHAR*)S.scratchW.c_str();
+// A text expression's answer: a copy of its own in Fusion's memory. (One buffer for all of them was wrong: Fusion keeps the
+// address, so two texts in one event both showed the second one.)
+static const TCHAR* text(Extension& e, const std::string& s) {
+	return e.Runtime.CopyString((const TCHAR*)std::wstring(s.begin(), s.end()).c_str());   // ASCII only
+}
+
+// A light goes: its light images and emissive shape go with it (another light may get the same ID).
+static void forgetLight(LumenState& S, int id) {
+	S.emitters.erase(id);
+	for (int k = 0; k < 2 * lumen::kLightImageLayers; ++k) S.imagePlayers.erase({ id, k });
 }
 
 // ------------------------------------------------------------------ actions (in the order of the action menu)
 // A new light takes the defaults (color, center fade, depth into walls) and Lumen layer 0; updating an existing light
 // changes its position, radius and brightness and keeps the rest (its Lumen layer too: Set light Lumen layer changes it).
-void Extension::CreateLightAtPosition(int p0, float p1, float p2, float p3, float p4) {
-	LumenState& S = *lx;
-	int id = p0;
+static constexpr long kCreatedTicket = 0x4C550000;       // (tells Lumen's numbers from what other events leave there)
+// Gives the light's ID, or -1 when the light limit is reached.
+static int createLight(Extension& e, int id, float x, float y, float radius, float brightness) {
+	LumenState& S = *e.lx;
 	if (id < 0) { while (S.engine.find(S.nextAutoId)) ++S.nextAutoId; id = S.nextAutoId++; }
 	const lumen::Light* ex = S.engine.find(id);
 	const bool isNew = ex == nullptr;
 	lumen::Light l;
 	if (ex) l = *ex;
 	else { l.color = S.defaultColor; l.falloff = S.defaultFalloff; l.edge = S.defaultEdge; l.layer = 0; }
-	l.id = id; l.x = p1; l.y = p2;
-	l.radius = (std::max)(1.0f, p3);
-	l.brightness = (std::max)(0.0f, p4 / 100.0f);
-	if (!S.engine.setLight(l)) { S.lastError = "Light limit reached (" + std::to_string(S.engine.settings().maxLights) + " lights per Lumen object)"; return; }
+	l.id = id; l.x = x; l.y = y;
+	if (isNew) l.radius = (std::max)(1.0f, radius);
+	l.brightness = (std::max)(0.0f, brightness / 100.0f);
+	if (!S.engine.setLight(l)) { S.lastError = "Light limit reached (" + std::to_string(S.engine.settings().maxLights) + " lights per Lumen object)"; return -1; }
+	if (!isNew) S.engine.setRadius(id, radius);          // as Set light shape sees it: an ellipse, a rectangle or an emissive light changes with it
 	S.lastLightId = id;
 	// Condition 0, On light created, is queued to run after the current event's actions. Generating it here (GenerateEvent)
 	// re-enters the event loop from inside an action, which DarkEdif calls unintended use; it crashed the runtime at random
 	// when lights were created at Start of Frame (reported in pull request 1).
-	if (isNew) Runtime.PushEvent(0);
+	if (isNew) {
+		// Which light it is about goes with it, as a ticket: lights made in one event each get their own ID (OnLightCreated).
+		// (Runtime.PushEvent(0) is this same call without the number.)
+		const long ticket = kCreatedTicket + (long)(S.createdCount++ & 0xFFFF);
+		S.created.push_back({ ticket, id, S.handles });
+#ifdef FUSION_INTERNAL_ACCESS
+		HeaderObject* const ho = e.rdPtr->get_rHo();
+		CallRunTimeFunction2(ho, RFUNCTION::PUSH_EVENT, 0, ticket);
+#else
+		e.Runtime.PushEvent(0);
+#endif
+	}
+	return id;
 }
+
+void Extension::CreateLightAtPosition(int p0, float p1, float p2, float p3, float p4) { createLight(*this, p0, p1, p2, p3, p4); }
 
 // Fusion's object count at its maximum: an object just asked for was not created (see CreateLightAtObject).
 static bool objectLimitReached(Extension& e) {
@@ -44,39 +67,41 @@ static bool objectLimitReached(Extension& e) {
 #endif
 }
 
-// Object parameters: Fusion calls these once for every selected instance of the chosen object.
-void Extension::CreateLightAtObject(int p0, RunObject* p1, float p2, float p3, float p5, float p6) {
-	if (!p1) return;
-	const long fixed = Runtime.FixedFromRunObjPtr(p1);
+// Makes a light on an object (following it, deleted with it) and gives its ID, or -1 when no light was made.
+static int createLightOn(Extension& e, int id, RunObject* obj, float radius, float brightness, float offX, float offY, bool emissive) {
+	if (!obj) return -1;
+	LumenState& S = *e.lx;
+	const long fixed = e.Runtime.FixedFromRunObjPtr(obj);
 	float ox = 0, oy = 0;
-	if (!objPos(*this, fixed, ox, oy)) { lx->lastError = "Create light on object: object not found"; return; }
-	if (p0 < 0) {
+	if (!objPos(e, fixed, ox, oy)) { S.lastError = "Create light on object: object not found"; return -1; }
+	if (id < 0) {
 		// When Fusion cannot create an object (its object limit reached), the next action runs for every instance of the
 		// object instead of the new one: each time, every instance got one more light (tens of thousands, all drawn on top
 		// of each other, the game slowing to a crawl). So a new light (ID -1) is not added to an object that already has
 		// one while Fusion is at its object limit, nor anywhere when it would be the same as one the object has.
 		// (LastCreatedLightID then gives the object's light.)
-		int has = lx->engine.findAttached(fixed, p5, p6, (std::max)(1.0f, p2));   // (on any Lumen layer: it may have been changed)
-		if (has < 0 && objectLimitReached(*this)) {
-			has = lx->engine.lightOn(fixed);
-			if (has >= 0) lx->lastError = "Create light on object: Fusion's object limit reached, no light added to an object that has one";
+		int has = S.engine.findAttached(fixed, offX, offY, (std::max)(1.0f, radius), emissive);   // (on any Lumen layer: it may have been changed)
+		if (has < 0 && objectLimitReached(e)) {
+			has = S.engine.lightOn(fixed);
+			if (has >= 0) S.lastError = "Create light on object: Fusion's object limit reached, no light added to an object that has one";
 		}
-		if (has >= 0) { lx->lastLightId = has; return; }
+		if (has >= 0) { S.lastLightId = has; return -1; }
 	}
-	CreateLightAtPosition(p0, ox + p5, oy + p6, p2, p3);
-	lx->engine.attach(lx->lastLightId, fixed, p5, p6, true);   // follows the object; deleted when the object is destroyed
+	id = createLight(e, id, ox + offX, oy + offY, radius, brightness);
+	if (id >= 0) S.engine.attach(id, fixed, offX, offY, true);
+	return id;
 }
+
+// Object parameters: Fusion calls these once for every selected instance of the chosen object.
+void Extension::CreateLightAtObject(int p0, RunObject* p1, float p2, float p3, float p5, float p6) { createLightOn(*this, p0, p1, p2, p3, p5, p6, false); }
 
 // An emissive light: a light on the object (as Create and attach light at object), whose light comes from the object's
 // whole shape (its image, followed every frame: updateEmitters).
 void Extension::CreateEmissiveLightAtObject(int p0, RunObject* p1, float p2, float p3, float p4, int p5) {
-	if (!p1) return;
 	LumenState& S = *lx;
-	const long fixed = Runtime.FixedFromRunObjPtr(p1);
-	CreateLightAtObject(p0, p1, p2, p3, 0, 0);
-	const int id = S.lastLightId;
+	const int id = createLightOn(*this, p0, p1, p2, p3, 0, 0, true);
+	if (id < 0) return;
 	const lumen::Light* L = S.engine.find(id);
-	if (!L || L->attachedObj != fixed) return;
 	// colour: 0 = the object's average, 1 = each part its own (the light white), 2 = none (white; Set light colour changes it)
 	const int mode = p5 == 1 ? -2 : p5 == 2 ? 0 : -1;
 	if (L->shape != lumen::SHAPE_EMISSIVE) S.engine.setEmissive(id, nullptr, 1, 1, p4 / 100.0f, mode == -2);
@@ -84,18 +109,18 @@ void Extension::CreateEmissiveLightAtObject(int p0, RunObject* p1, float p2, flo
 	S.engine.setRadius(id, p2);                                    // from the shape's edge
 	if (mode != -1) S.engine.setColor(id, 0xFFFFFF);
 	LumenState::Emitter& m = S.emitters[id];
-	m = LumenState::Emitter(); m.objFixed = fixed; m.color = mode;
+	m = LumenState::Emitter(); m.objFixed = Runtime.FixedFromRunObjPtr(p1); m.color = mode;
 	updateEmitter(*this, S, id, m);                                // its shape now, not a frame late
 }
 
-void Extension::RemoveLight(int p0) { if (!lx->engine.removeLight(p0)) fail(*lx, "Remove light: no such light", p0); }
-void Extension::RemoveAllLights() { lx->engine.clearLights(); }
+void Extension::RemoveLight(int p0) { forgetLight(*lx, p0); if (!lx->engine.removeLight(p0)) fail(*lx, "Remove light: no such light", p0); }
+void Extension::RemoveAllLights() { lx->emitters.clear(); lx->imagePlayers.clear(); lx->engine.clearLights(); }
 void Extension::SetLightShapeCircle(int p0, float p1) { if (!lx->engine.setShape(p0, lumen::SHAPE_CIRCLE, p1)) fail(*lx, "Circle: no such light", p0); }
 void Extension::SetLightShapeEllipse(int p0, float p1, float p2) { if (!lx->engine.setShape(p0, lumen::SHAPE_ELLIPSE, p1, p2)) fail(*lx, "Ellipse: no such light", p0); }
 void Extension::SetLightShapeRectangle(int p0, float p1, float p2) { if (!lx->engine.setShape(p0, lumen::SHAPE_RECTANGLE, p1, p2)) fail(*lx, "Rectangle: no such light", p0); }
 void Extension::SetLightShapeCone(int p0, float p1, float p2) { if (!lx->engine.setShape(p0, lumen::SHAPE_CONE, p1, p2)) fail(*lx, "Cone: no such light", p0); }
 void Extension::SetLightPosition(int p0, float p1, float p2) { if (!lx->engine.setPosition(p0, p1, p2)) fail(*lx, "Move: no such light", p0); }
-void Extension::SetLightAngle(int p0, float p1) { if (!lx->engine.setRotation(p0, p1)) fail(*lx, "Rotation: no such light", p0); }
+void Extension::SetLightAngle(int p0, float p1) { if (!lx->engine.setRotation(p0, p1)) fail(*lx, "Angle: no such light", p0); }
 void Extension::SetLightEnabled(int p0, int p1) { if (!lx->engine.setEnabled(p0, p1 != 0)) fail(*lx, "Enable: no such light", p0); }
 void Extension::SetLightBrightness(int p0, float p1) { if (!lx->engine.setBrightness(p0, p1 / 100.0f)) fail(*lx, "Brightness: no such light", p0); }
 
@@ -103,8 +128,8 @@ void Extension::SetLightColor(int p0, int p1, int p2, int p3) {
 	if (!lx->engine.setColor(p0, rgbFrom(p1, p2, p3))) fail(*lx, "Color: no such light", p0);
 }
 
-void Extension::SetLightCenterFade(int p0, float p1) { if (!lx->engine.setFalloff(p0, p1)) fail(*lx, "Falloff: no such light", p0); }
-void Extension::SetLightEdgeFade(int p0, float p1) { if (!lx->engine.setSoftness(p0, p1)) fail(*lx, "Softness: no such light", p0); }
+void Extension::SetLightCenterFade(int p0, float p1) { if (!lx->engine.setFalloff(p0, p1)) fail(*lx, "Center fade: no such light", p0); }
+void Extension::SetLightEdgeFade(int p0, float p1) { if (!lx->engine.setSoftness(p0, p1)) fail(*lx, "Edge fade: no such light", p0); }
 
 // Light images. kind 0 = mask, 1 = projection.
 static void setImageAnimation(Extension& e, LumenState& S, int kind, int id, RunObject* obj, int anim, int dir, float fps, int loop, int startFrame, int slot, int quality) {
@@ -130,7 +155,7 @@ static void setImageAnimation(Extension& e, LumenState& S, int kind, int id, Run
 		seed = seed * 1664525u + 1013904223u + (std::uint32_t)id * 2654435761u;
 		P.startFrame = (int)((seed >> 8) % (std::uint32_t)n);
 	} else P.startFrame = (std::min)(n - 1, startFrame);
-	P.start = std::chrono::steady_clock::now();
+	P.start = S.engine.clock();
 	S.imageNote = "playing " + std::to_string(n) + " frames";
 	updateLightImages(e, S);
 }
@@ -145,7 +170,7 @@ static void removeImage(LumenState& S, int kind, int id, int slot) {
 
 void Extension::RemoveLightMask(int p0, int p1) { removeImage(*lx, 0, p0, p1); }
 
-// Light image position (pixels from the light's center), rotation, motion and scale (kind 0 = mask, 1 = projection).
+// Light image position (pixels from the light's center), angle, motion and scale (kind 0 = mask, 1 = projection).
 static bool imageSlotOk(LumenState& S, int kind, int slot, const char* what) {
 	if (slot >= 0 && slot < lumen::kLightImageLayers) return true;
 	fail(S, (std::string(kind ? "Projection " : "Mask ") + what + ": the slot is 0 or 1, not").c_str(), slot);
@@ -168,9 +193,9 @@ static void imagePosition(LumenState& S, int kind, int id, int slot, float x, fl
 void Extension::SetLightMaskPosition(int p0, int p1, float p2, float p3) { imagePosition(*lx, 0, p0, p1, p2, p3); }
 
 static void imageRotation(LumenState& S, int kind, int id, int slot, float angle) {
-	if (!imageSlotOk(S, kind, slot, "rotation")) return;
-	if (!S.engine.setImageRotation(id, kind, slot, angle)) { fail(S, kind ? "Projection rotation: no such light" : "Mask rotation: no such light", id); return; }
-	noImageNote(S, kind, id, slot, "rotation");
+	if (!imageSlotOk(S, kind, slot, "angle")) return;
+	if (!S.engine.setImageRotation(id, kind, slot, angle)) { fail(S, kind ? "Projection angle: no such light" : "Mask angle: no such light", id); return; }
+	noImageNote(S, kind, id, slot, "angle");
 }
 
 void Extension::SetLightMaskAngle(int p0, int p1, float p2) { imageRotation(*lx, 0, p0, p1, p2); }
@@ -212,7 +237,7 @@ void Extension::SetLightArea(int p0, float p1, float p2, int p3, int p4) {
 
 void Extension::SetLightSpill(int p0, float p1) { if (!lx->engine.setSpill(p0, p1 / 100.0f)) fail(*lx, "Light spill: no such light", p0); }
 void Extension::SetLightLensFlare(int p0, float p1, float p2, int p3) { if (!lx->engine.setLensFlare(p0, p1 / 100.0f, p2, p3)) fail(*lx, "Lens flare: no such light", p0); }
-void Extension::SetLightDepthIntoWalls(int p0, float p1) { if (!lx->engine.setEdge(p0, p1)) fail(*lx, "Edge lighting: no such light", p0); }
+void Extension::SetLightDepthIntoWalls(int p0, float p1) { if (!lx->engine.setEdge(p0, p1)) fail(*lx, "Depth into walls: no such light", p0); }
 void Extension::SetGlobalIllumination(float p0, float p1, float p2) { lx->engine.setGlobalIllumination(p0 / 100.0f, p1 > 0 ? p1 : 160.0f); lx->engine.setGiDepth(p2); }
 
 void Extension::AttachLightToObject(int p0, RunObject* p1, float p2, float p3) {
@@ -227,21 +252,32 @@ static bool isOtherExtension(Extension& e, RunObject* ro) {
 	return ro && ro->get_rHo()->hoType >= kKpxBase && ro->get_rHo() != e.rdPtr->get_rHo();   // not Lumen itself
 }
 
-// (Lumen layer: 0 for an object added now; one already casting shadows keeps its own. Set object Lumen layer
-// changes it.)
+// The Lumen layer an object's shadow is on: the one it casts on now, through its mask or its rectangle; -1 = it casts none.
+static int shadowLayer(LumenState& S, long fixed) {
+	auto it = S.extCasters.find(fixed);
+	return it != S.extCasters.end() ? it->second.layer : S.engine.casterLayer(fixed);
+}
+
+// (Lumen layer: 0 for an object added now, or what Set object Lumen layer said before; one already casting shadows keeps
+// its own.)
 void Extension::AddShadowAtObject(RunObject* p0) {
 	if (!p0) { lx->extLastNote = "the action got no object"; return; }
 	const long fixed = Runtime.FixedFromRunObjPtr(p0);
 	HeaderObject* h = p0->get_rHo();
 	const int type = h->hoType, mine = rdPtr->get_rHo()->hoType;
+	int layer = shadowLayer(*lx, fixed);
+	auto asked = lx->objectLayers.find(fixed);
+	if (asked != lx->objectLayers.end()) { if (layer < 0) layer = asked->second; lx->objectLayers.erase(asked); }
+	layer = (std::max)(0, layer);
 	const std::string who = "object type " + std::to_string(type) + " (Lumen " + std::to_string(mine) + "), rectangle " +
 		std::to_string(h->get_ImgWidth()) + "x" + std::to_string(h->get_ImgHeight());
 	if (isOtherExtension(*this, p0)) {
 		std::string why;
 		if (const sMask* m = extensionMask(*this, *lx, p0, why)) {
+			lx->engine.removeCaster(fixed);      // its rectangle, used while there was no mask
 			const bool had = lx->extCasters.count(fixed) != 0;
 			auto& X = lx->extCasters[fixed];
-			if (!had) X.layer = 0;
+			X.layer = layer;
 			if (!had || X.gridLayer != lx->engine.heightLayer(X.layer, fixed)) {
 				extClear(*lx, X); X.gridLayer = lx->engine.heightLayer(X.layer, fixed);
 			}
@@ -251,8 +287,9 @@ void Extension::AddShadowAtObject(RunObject* p0) {
 		lx->lastError = "Extension mask not used (" + why + "): its rectangle casts the shadow";
 		lx->extLastNote = who + ": " + why + ", using its rectangle";
 	} else lx->extLastNote = who + (type < kKpxBase ? ": a built-in object, not an extension" : ": Lumen itself");
-	const int had = lx->engine.casterLayer(fixed);
-	lx->engine.addCaster(fixed, had >= 0 ? had : 0);
+	auto old = lx->extCasters.find(fixed);          // (its mask, if it gave one before)
+	if (old != lx->extCasters.end()) { extClear(*lx, old->second); lx->extCasters.erase(old); }
+	lx->engine.addCaster(fixed, layer);
 }
 
 // A rectangle from an event's left, top, width and height (kept within reach of int: no overflow at extreme values).
@@ -340,14 +377,16 @@ void Extension::SetLightLumenLayer(int p0, int p1) { if (!lx->engine.setLayer(p0
 // reached the first instance.
 void Extension::SetObjectLumenLayer(RunObject* p0, int p1) {
 	if (!p0) return;
-	auto it = lx->extCasters.find(Runtime.FixedFromRunObjPtr(p0));
+	const long fixed = Runtime.FixedFromRunObjPtr(p0);
+	auto it = lx->extCasters.find(fixed);
 	if (it != lx->extCasters.end()) {
 		if (it->second.layer != lumenLayer(p1)) {
 			extClear(*lx, it->second); it->second.layer = lumenLayer(p1); it->second.gridLayer = lx->engine.heightLayer(it->second.layer, it->first);
 		}
 		return;
 	}
-	lx->engine.setCasterLayer(Runtime.FixedFromRunObjPtr(p0), lumenLayer(p1));
+	if (lx->engine.casterLayer(fixed) >= 0) lx->engine.setCasterLayer(fixed, lumenLayer(p1));
+	else lx->objectLayers[fixed] = lumenLayer(p1);      // casts no shadow yet: kept for Add shadow at object
 }
 
 // Brightness is 0 to 100 in events and properties (the engine works in 0 to 1). Above 100 is allowed: extra-bright lights.
@@ -366,7 +405,7 @@ void Extension::SetShadowPrecision(int p0) {
 	// a new grid: walls are read again (backdrops, other extensions' masks; objects and rectangles are stamped again)
 	S.engine.resizeFrame(S.frameW, S.frameH, c);
 	S.backdropReset = true;
-	for (auto& kv : S.extCasters) { kv.second.tiles.clear(); kv.second.tilesX = kv.second.tilesY = 0; kv.second.read = false; kv.second.solidCells = 0; }
+	extReadAgain(S);
 	S.lightmapChanged = true; S.forceRedraw = true;
 }
 
@@ -382,11 +421,12 @@ void Extension::CreateCrashReport(const TCHAR* p0) {
 	const std::wstring w = p0 ? std::wstring(p0) : std::wstring();
 	if (w.empty()) { lx->lastError = "Create crash report: no file path"; return; }
 	std::filesystem::path path(w);
+	if (path.wstring() == g_crashPath) return;     // armed already (an event that runs every frame)
 	// Can the file be written there? Checked now, not at the crash: open it for appending (an existing file is kept as it
 	// is), and take a file this check created away again.
 	std::error_code ec;
 	const bool existed = std::filesystem::exists(path, ec);
-	{ std::ofstream f(path, std::ios::app); if (!f) { lx->lastError = "Create crash report: cannot write to " + path.string(); return; } }
+	{ std::ofstream f(path, std::ios::app); if (!f) { lx->lastError = "Create crash report: cannot write to " + ascii(p0); return; } }
 	if (!existed) std::filesystem::remove(path, ec);
 	std::filesystem::path dump = path; dump.replace_extension(".dmp");
 	g_crashPath = path.wstring(); g_dumpPath = dump.wstring();
@@ -394,22 +434,31 @@ void Extension::CreateCrashReport(const TCHAR* p0) {
 	if (!g_miniDump) { HMODULE dh = LoadLibraryW(L"dbghelp.dll"); if (dh) g_miniDump = (MiniDumpWriteDumpFn)GetProcAddress(dh, "MiniDumpWriteDump"); }
 	if (!g_filterSet) { g_prevFilter = SetUnhandledExceptionFilter(lumenCrashFilter); g_filterSet = true; }
 #endif
-	crumb("crash report armed: " + path.string());
-	refreshCrashSnapshot(*this, true);
+	crumb("crash report armed: " + ascii(p0));
+	refreshCrashSnapshot(*lx, true);
 }
 
 void Extension::CreateLogFile(const TCHAR* p0) {
 	const std::wstring w = p0 ? std::wstring(p0) : std::wstring();
 	if (w.empty()) { lx->lastError = "Create log file: no file path"; return; }
-	std::filesystem::path path(w);
-	const std::string t = "Lumen log\n" + stateText(*this, "\n");
-	std::ofstream f(path, std::ios::trunc);
-	if (!f) { lx->lastError = "Create log file: cannot write to " + path.string(); return; }
-	f << t; ++lx->logFilesWritten;
+	// The same file at most once a second: an event that runs every frame would write to the disk all the time.
+	const auto now = std::chrono::steady_clock::now();
+	if (w == lx->logPath && now - lx->logAt < std::chrono::seconds(1)) return;
+	std::ofstream f(std::filesystem::path(w), std::ios::trunc);
+	if (!f) { lx->lastError = "Create log file: cannot write to " + ascii(p0); return; }
+	f << "Lumen log\n" + stateText(*lx, "\n");
+	++lx->logFilesWritten; lx->logPath = w; lx->logAt = now;
 }
 
 // ------------------------------------------------------------------ conditions (in the order of the condition menu)
-bool Extension::OnLightCreated() { return true; }
+// Fusion runs this once for every event line with this condition, for each light created; LastCreatedLightID gives that light.
+bool Extension::OnLightCreated() {
+#ifdef FUSION_INTERNAL_ACCESS
+	const long ticket = rhPtr->rhCurParam[0];         // (what createLight sent along)
+	for (const auto& c : lx->created) if (c.ticket == ticket) { lx->lastLightId = c.id; break; }
+#endif
+	return true;
+}
 bool Extension::LightExists(int p0) { return lx->engine.find(p0) != nullptr; }
 
 // The light's center is in a wall cell that blocks it: its own Lumen layer's walls, or backdrops when they block that layer.
@@ -493,7 +542,7 @@ float Extension::GlobalIlluminationDepth() { return lx->engine.giDepth(); }
 const TCHAR* Extension::LightShape(int p0) {
 	static const char* names[] = { "circle", "ellipse", "rectangle", "cone", "emissive" };
 	auto* l = lx->engine.find(p0);
-	return text(*lx, l && l->shape >= 0 && l->shape <= 4 ? names[l->shape] : "");
+	return text(*this, l && l->shape >= 0 && l->shape <= 4 ? names[l->shape] : "");
 }
 
 float Extension::LightX(int p0) { auto* l = lx->engine.find(p0); return l ? l->x : 0.0f; }
@@ -539,7 +588,7 @@ static int imageFrame(LumenState& S, int id, int kind, int slot) {
 
 int Extension::LightMaskFrame(int p0, int p1) { return imageFrame(*lx, p0, 0, p1); }
 
-// where a light image is now: what 0 = X, 1 = Y (percent of the light's size), 2 = angle (degrees), 3 = scale X, 4 = scale Y
+// where a light image is now: what 0 = X, 1 = Y (pixels from the light's center), 2 = angle (degrees), 3 = scale X, 4 = scale Y
 static float imagePlace(LumenState& S, int id, int kind, int slot, int what) {
 	const lumen::LightLayer* L = imageLayer(S, id, kind, slot);
 	if (!L) return (what == 3 || what == 4) ? 1.0f : 0.0f;
@@ -581,7 +630,7 @@ float Extension::LightHeight(int p0) { auto* l = lx->engine.find(p0); return l ?
 float Extension::ObjectHeight(int p0) { return lx->engine.objectHeight(p0); }
 float Extension::BackdropHeight() { return lx->engine.backdropHeight(); }
 int Extension::LightLumenLayer(int p0) { auto* l = lx->engine.find(p0); return l ? l->layer : 0; }
-int Extension::ObjectLumenLayer(int p0) { return lx->engine.casterLayer(p0); }
+int Extension::ObjectLumenLayer(int p0) { return shadowLayer(*lx, p0); }
 
 float Extension::LightAmountAtObject(int p0, int p1) {
 	RunObject* ro = Runtime.RunObjPtrFromFixed(p0);
@@ -624,7 +673,7 @@ float Extension::LightImageMemoryUse() { return (float)(lx->imageCacheBytes / 10
 // time is in DebugInformation.
 float Extension::ProcessingTimePerFrame() { return (float)(lx->handleMs + lx->drawMs); }
 
-const TCHAR* Extension::LastErrorMessage() { return text(*lx, lx->lastError); }
+const TCHAR* Extension::LastErrorMessage() { return text(*this, lx->lastError); }
 
 // printf into a std::string (DebugInformation)
 template <class... A> static std::string fmt(const char* f, A... a) {
@@ -635,18 +684,17 @@ template <class... A> static std::string fmt(const char* f, A... a) {
 
 // Everything Lumen knows about its state, as one line of text for bug reports: any warnings first, then what it costs the
 // machine, then each part (lights, drawing, walls and shadows, light images, effects, files).
-const TCHAR* Extension::DebugInformation() {
-	LumenState& S = *lx;
+const TCHAR* Extension::DebugInformation() { return text(*this, debugText(*lx)); }
+
+static std::string debugText(LumenState& S) {
 	const lumen::Stats& st = S.engine.stats();
 	const LumenGfx* G = S.gfx.get();
 	std::string t = S.hw.warnings;
 	{   // what Lumen costs the machine (last full second)
 		const auto& H = S.hw;
-		std::uint64_t gmem = 0;
-		if (G) { if (G->gpu) gmem += G->gpu->memoryBytes(); gmem += (std::uint64_t)G->targetW * G->targetH * 4; }
 		t += fmt("hardware: processor %.3f ms per frame (worst %.3f), graphics card %.2f MB/s sent (%.1f KB per pass, %.0f passes/s), "
 			"graphics memory %.1f MB, %s. ",
-			H.cpuAvg, H.cpuWorst, H.gpuMBps, H.gpuKBPerPass, H.passesPerSec, gmem / 1048576.0, S.precisionNote.c_str());
+			H.cpuAvg, H.cpuWorst, H.gpuMBps, H.gpuKBPerPass, H.passesPerSec, memoryParts(S).gpu / 1048576.0, S.precisionNote.c_str());
 	}
 	t += fmt("lights %d (visible %d, rebuilt %d", st.lightsTotal, st.lightsVisible, st.lightsRecomputed);
 	if (S.engine.lightsWaiting()) t += fmt(", waiting for walls to be read %d", S.engine.lightsWaiting());
@@ -700,9 +748,9 @@ const TCHAR* Extension::DebugInformation() {
 	t += fmt(", light spill on %d, lens flare on %d, global illumination ", spill, flare);
 	t += S.engine.giStrength() > 0 ? fmt("%.0f percent, reach %.0f px, depth %.0f", S.engine.giStrength() * 100.0f, S.engine.giReach(), S.engine.giDepth()) : std::string("off");
 	// files
-	t += ", files: crash report " + (g_crashPath.empty() ? std::string("not set up") : "armed (" + std::filesystem::path(g_crashPath).string() + ")");
+	t += ", files: crash report " + (g_crashPath.empty() ? std::string("not set up") : "armed (" + ascii(g_crashPath.c_str()) + ")");
 	t += fmt(", log files written %ld", S.logFilesWritten);
-	return text(S, t);
+	return t;
 }
 
 // ------------------------------------------------------------------ not in the menus: diagnostics and reports
@@ -731,8 +779,7 @@ void Extension::DebugShadowSource(int p0) {
 	++lx->shapeVersion;
 }
 
-const TCHAR* Extension::MemoryReport() {
-	LumenState& S = *lx;
+static std::string memoryText(LumenState& S) {
 	const MemoryParts p = memoryParts(S);
 	const auto& m = p.m;
 	const double MB = 1048576.0;
@@ -742,5 +789,7 @@ const TCHAR* Extension::MemoryReport() {
 		"light images %.1f MB (%d pictures), extension masks %.1f MB. Graphics card: %.1f MB.",
 		(p.cpu + p.gpu) / MB, m.wallGrids / MB, m.wallLayers, S.engine.grid().cell(), S.precisionNote.c_str(), m.lightCaches / MB,
 		p.images / MB, (int)S.imageCache.size(), p.ext / MB, p.gpu / MB);
-	return text(S, b);
+	return b;
 }
+
+const TCHAR* Extension::MemoryReport() { return text(*this, memoryText(*lx)); }

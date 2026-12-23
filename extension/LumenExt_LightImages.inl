@@ -2,8 +2,8 @@
 // (LumenExt.cpp includes its parts in order, as one source file: each part uses what the parts before it define.)
 
 // ------------------------------------------------------------------ light images (mask, projection)
-// A light image is read from Fusion's image bank (an Active's animation frame), shrunk to 128 x 128 and kept per image
-// number. Alpha channel or transparent colour, whichever the image has.
+// A light image is read from Fusion's image bank (an Active's animation frame), shrunk to its quality's size (32 to 512
+// pixels) and kept per image number. Alpha channel or transparent colour, whichever the image has.
 // Lets go of the images used least recently that no light holds, while the cache is over its limit.
 static void trimImageCache(LumenState& S) {
 	while (S.imageCacheBytes > S.imageCacheLimit) {
@@ -16,47 +16,126 @@ static void trimImageCache(LumenState& S) {
 		++S.imagesLetGo;
 	}
 }
+// Keeps an image made for (imageId, quality) in the cache. Null too (it could not be read): not tried again every frame.
+static std::shared_ptr<const lumen::LightImage> keepImage(LumenState& S, int imageId, int quality, std::shared_ptr<lumen::LightImage> im) {
+	if (im) im->uid = ++S.imageUid;
+	LumenState::CachedImage& c = S.imageCache[{ imageId, quality }];
+	c.im = im; c.used = ++S.imageTick; c.bytes = im ? im->bytes() : 0;
+	S.imageCacheBytes += c.bytes;
+	trimImageCache(S);
+	return im;
+}
+
+// A Fusion image's pixels (0xAARRGGBB) and its hot spot, in image widths.
+struct BankImage { int w = 0, h = 0; std::vector<std::uint32_t> argb; float hotX = 0.5f, hotY = 0.5f; };
+
+#ifdef FUSION_INTERNAL_ACCESS
+// The colours of a memory surface, row by row from its memory (asking for each pixel took long enough to see on large
+// images). How the memory lies is measured first: Lumen's own copy gets a known colour in its first bytes, which GetPixel
+// then finds in the top or the bottom row. False when that does not tell: the caller asks for each pixel.
+static bool readColourRows(cSurface& mem, int w, int h, std::vector<std::uint32_t>& rgb) {
+	const int bytes = mem.GetDepth() / 8, pitch = std::abs(mem.GetPitch());
+	if ((bytes != 3 && bytes != 4) || pitch < w * bytes) return false;
+	std::uint8_t* buf = mem.LockBuffer();
+	if (!buf) return false;
+	const std::uint8_t was[3] = { buf[0], buf[1], buf[2] };
+	buf[0] = 10; buf[1] = 20; buf[2] = 30;
+	mem.UnlockBuffer(buf);
+	COLORREF top = 0, bottom = 0;
+	const bool asked = mem.GetPixel(0, 0, top) && mem.GetPixel(0, h - 1, bottom);
+	buf = mem.LockBuffer();
+	if (!buf) return false;
+	buf[0] = was[0]; buf[1] = was[1]; buf[2] = was[2];
+	const COLORREF blueFirst = RGB(30, 20, 10), redFirst = RGB(10, 20, 30);
+	const bool atTop = top == blueFirst || top == redFirst, atBottom = bottom == blueFirst || bottom == redFirst;
+	const bool known = asked && (atTop != atBottom || (h == 1 && atTop));
+	if (known) {
+		const int r = (atTop ? top : bottom) == blueFirst ? 2 : 0, b = 2 - r;
+		for (int y = 0; y < h; ++y) {
+			const std::uint8_t* p = buf + (size_t)(atTop ? y : h - 1 - y) * pitch;
+			std::uint32_t* o = &rgb[(size_t)y * w];
+			for (int x = 0; x < w; ++x, p += bytes) o[x] = ((std::uint32_t)p[r] << 16) | ((std::uint32_t)p[1] << 8) | p[b];
+		}
+	}
+	mem.UnlockBuffer(buf);
+	return known;
+}
+#endif
+
+// Reads image imageId of Fusion's image bank. False when it cannot be read (or is over 4096 pixels a side).
+static bool readBankImage(Extension& e, int imageId, BankImage& out) {
+	bool ok = false;
+#ifdef FUSION_INTERNAL_ACCESS
+	cSurface bank;
+	if (imageId <= 0 || !LockImageSurface(e.rhPtr->rhIdAppli, (ULONG)imageId, bank, (int)LockImageSurfaceMode::ReadBlitOnly)) return false;
+	const int w = bank.GetWidth(), h = bank.GetHeight();
+	const bool hasAlpha = bank.HasAlpha() != FALSE;
+	const std::uint32_t key = fromColorRef(bank.GetTransparentColor() & 0xFFFFFF);
+	cSurface mem;
+	if (w > 0 && h > 0 && w <= 4096 && h <= 4096 && copyToMemory(bank, mem, hasAlpha)) {
+		out.w = w; out.h = h; out.argb.assign((size_t)w * h, 0);
+		if (!readColourRows(mem, w, h, out.argb))
+			for (int y = 0; y < h; ++y)
+				for (int x = 0; x < w; ++x) { COLORREF c = 0; if (mem.GetPixel(x, y, c)) out.argb[(size_t)y * w + x] = fromColorRef(c); }
+		const std::uint8_t* a = hasAlpha ? mem.LockAlpha() : nullptr;
+		const int ap = a ? mem.GetAlphaPitch() : 0;
+		for (int y = 0; y < h; ++y) {
+			std::uint32_t* o = &out.argb[(size_t)y * w];
+			const std::uint8_t* ar = a ? a + (std::ptrdiff_t)y * ap : nullptr;
+			for (int x = 0; x < w; ++x) o[x] |= (ar ? (std::uint32_t)ar[x] : o[x] == key ? 0u : 255u) << 24;
+		}
+		if (a) mem.UnlockAlpha();
+		Img info = {};
+		if (GetImageInfos(e.rhPtr->rhIdAppli, (ULONG)imageId, &info) && info.imgWidth > 0 && info.imgHeight > 0) {
+			out.hotX = (float)info.imgXSpot / info.imgWidth; out.hotY = (float)info.imgYSpot / info.imgHeight;
+		}
+		ok = true;
+	}
+	UnlockImageSurface(bank);
+#else
+	(void)e; (void)imageId; (void)out;
+#endif
+	return ok;
+}
+
 // An emissive light's shape image (lumen::makeEmissiveImage) of Fusion image imageId, kept in the light image cache
 // (its quality key -1). Null when the image cannot be read or has nothing solid.
 static std::shared_ptr<const lumen::LightImage> emissiveImageFor(Extension& e, LumenState& S, int imageId) {
 	auto it = S.imageCache.find({ imageId, -1 });
 	if (it != S.imageCache.end()) { it->second.used = ++S.imageTick; return it->second.im; }
-	std::shared_ptr<lumen::LightImage> out;
-#ifdef FUSION_INTERNAL_ACCESS
-	cSurface bank;
-	if (imageId > 0 && LockImageSurface(e.rhPtr->rhIdAppli, (ULONG)imageId, bank, (int)LockImageSurfaceMode::ReadBlitOnly)) {
-		const int w = bank.GetWidth(), h = bank.GetHeight();
-		const bool hasAlpha = bank.HasAlpha() != FALSE;
-		const COLORREF key = bank.GetTransparentColor();
-		cSurface mem;
-		if (w > 0 && h > 0 && w <= 4096 && h <= 4096 && copyToMemory(bank, mem, hasAlpha)) {
-			std::vector<std::uint32_t> src((size_t)w * h);
-			std::uint8_t* a = hasAlpha ? mem.LockAlpha() : nullptr;
-			const int ap = a ? mem.GetAlphaPitch() : 0;
-			for (int y = 0; y < h; ++y)
-				for (int x = 0; x < w; ++x) {
-					COLORREF c = 0; mem.GetPixel(x, y, c);
-					const std::uint32_t al = a ? a[(size_t)y * ap + x] : (c == key ? 0u : 255u);
-					src[(size_t)y * w + x] = (al << 24) | ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF);   // COLORREF is 0xBBGGRR
+	BankImage src;
+	return keepImage(S, imageId, -1, readBankImage(e, imageId, src) ? lumen::makeEmissiveImage(src.argb.data(), src.w, src.h, src.hotX, src.hotY) : nullptr);
+}
+
+// A mask or projection image from `src`: shrunk (or stretched) to the quality's size, or the smallest size that holds the
+// image if that is less (a small image is not blown up). Each target pixel averages the source pixels under it, colour
+// weighted by alpha.
+static std::shared_ptr<lumen::LightImage> shrinkImage(const BankImage& src, int quality) {
+	const int w = src.w, h = src.h;
+	int T = lumen::kLightImageSizes[quality];
+	while (T > lumen::kLightImageSizes[0] && T / 2 >= (std::max)(w, h)) T /= 2;
+	auto out = std::make_shared<lumen::LightImage>();
+	out->size = T;
+	out->mips.assign(1, std::vector<std::uint32_t>((size_t)T * T));
+	std::vector<std::uint32_t>& px = out->mips[0];
+	for (int ty = 0; ty < T; ++ty) {
+		const int y0 = ty * h / T, y1 = (std::max)(y0 + 1, (ty + 1) * h / T);
+		for (int tx = 0; tx < T; ++tx) {
+			const int x0 = tx * w / T, x1 = (std::max)(x0 + 1, (tx + 1) * w / T);
+			double sa = 0, sr = 0, sg = 0, sb = 0; int n = 0;
+			for (int y = y0; y < y1 && y < h; ++y)
+				for (int x = x0; x < x1 && x < w; ++x) {
+					const std::uint32_t v = src.argb[(size_t)y * w + x];
+					const double al = (v >> 24) / 255.0;
+					sa += al; sr += al * ((v >> 16) & 0xFF); sg += al * ((v >> 8) & 0xFF); sb += al * (v & 0xFF); ++n;
 				}
-			if (a) mem.UnlockAlpha();
-			float hx = 0.5f, hy = 0.5f;
-			Img info = {};
-			if (GetImageInfos(e.rhPtr->rhIdAppli, (ULONG)imageId, &info) && info.imgWidth > 0 && info.imgHeight > 0) {
-				hx = (float)info.imgXSpot / info.imgWidth; hy = (float)info.imgYSpot / info.imgHeight;
-			}
-			out = lumen::makeEmissiveImage(src.data(), w, h, hx, hy);
-			if (out) out->uid = ++S.imageUid;
+			const std::uint32_t A = n ? (std::uint32_t)(sa / n * 255 + 0.5) : 0;
+			const std::uint32_t R = sa > 0 ? (std::uint32_t)(sr / sa + 0.5) : 0, G = sa > 0 ? (std::uint32_t)(sg / sa + 0.5) : 0, B = sa > 0 ? (std::uint32_t)(sb / sa + 0.5) : 0;
+			px[(size_t)ty * T + tx] = (A << 24) | (R << 16) | (G << 8) | B;
 		}
-		UnlockImageSurface(bank);
 	}
-#else
-	(void)e;
-#endif
-	LumenState::CachedImage& c = S.imageCache[{ imageId, -1 }];   // (also a failed read: not tried again every frame)
-	c.im = out; c.used = ++S.imageTick; c.bytes = out ? out->bytes() : 0;
-	S.imageCacheBytes += c.bytes;
-	trimImageCache(S);
+	out->buildMips();
+	out->hotX = src.hotX; out->hotY = src.hotY;      // the hot spot: placed on the light's center, the image turns round it
 	return out;
 }
 
@@ -64,68 +143,8 @@ static std::shared_ptr<const lumen::LightImage> lightImageFor(Extension& e, Lume
 	quality = (std::max)(0, (std::min)(lumen::kLightImageQualities - 1, quality));
 	auto it = S.imageCache.find({ imageId, quality });
 	if (it != S.imageCache.end()) { it->second.used = ++S.imageTick; return it->second.im; }
-	std::shared_ptr<lumen::LightImage> out;
-#ifdef FUSION_INTERNAL_ACCESS
-	cSurface bank;
-	if (imageId > 0 && LockImageSurface(e.rhPtr->rhIdAppli, (ULONG)imageId, bank, (int)LockImageSurfaceMode::ReadBlitOnly)) {
-		const int w = bank.GetWidth(), h = bank.GetHeight();
-		const bool hasAlpha = bank.HasAlpha() != FALSE;
-		const COLORREF key = bank.GetTransparentColor();
-		cSurface mem;
-		if (w > 0 && h > 0 && w <= 4096 && h <= 4096 && copyToMemory(bank, mem, hasAlpha)) {
-			std::vector<std::uint32_t> src((size_t)w * h);
-			std::uint8_t* a = hasAlpha ? mem.LockAlpha() : nullptr;
-			const int ap = a ? mem.GetAlphaPitch() : 0;
-			for (int y = 0; y < h; ++y)
-				for (int x = 0; x < w; ++x) {
-					COLORREF c = 0; mem.GetPixel(x, y, c);
-					const std::uint32_t al = a ? a[(size_t)y * ap + x] : (c == key ? 0u : 255u);
-					src[(size_t)y * w + x] = (al << 24) | ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF);   // COLORREF is 0xBBGGRR
-				}
-			if (a) mem.UnlockAlpha();
-			// shrink (or stretch) to the quality's size, or the smallest size that holds the image if that is less (a small
-			// image is not blown up): each target pixel averages the source pixels under it, colour weighted by alpha
-			int T = lumen::kLightImageSizes[quality];
-			while (T > lumen::kLightImageSizes[0] && T / 2 >= (std::max)(w, h)) T /= 2;
-			out = std::make_shared<lumen::LightImage>();
-			out->size = T;
-			out->mips.assign(1, std::vector<std::uint32_t>((size_t)T * T));
-			std::vector<std::uint32_t>& px = out->mips[0];
-			for (int ty = 0; ty < T; ++ty) {
-				const int y0 = ty * h / T, y1 = (std::max)(y0 + 1, (ty + 1) * h / T);
-				for (int tx = 0; tx < T; ++tx) {
-					const int x0 = tx * w / T, x1 = (std::max)(x0 + 1, (tx + 1) * w / T);
-					double sa = 0, sr = 0, sg = 0, sb = 0; int n = 0;
-					for (int y = y0; y < y1 && y < h; ++y)
-						for (int x = x0; x < x1 && x < w; ++x) {
-							const std::uint32_t v = src[(size_t)y * w + x];
-							const double al = (v >> 24) / 255.0;
-							sa += al; sr += al * ((v >> 16) & 0xFF); sg += al * ((v >> 8) & 0xFF); sb += al * (v & 0xFF); ++n;
-						}
-					const std::uint32_t A = n ? (std::uint32_t)(sa / n * 255 + 0.5) : 0;
-					const std::uint32_t R = sa > 0 ? (std::uint32_t)(sr / sa + 0.5) : 0, G = sa > 0 ? (std::uint32_t)(sg / sa + 0.5) : 0, B = sa > 0 ? (std::uint32_t)(sb / sa + 0.5) : 0;
-					px[(size_t)ty * T + tx] = (A << 24) | (R << 16) | (G << 8) | B;
-				}
-			}
-			out->buildMips();
-			out->uid = ++S.imageUid;
-			Img info = {};                                    // the hot spot: placed on the light's center, the image turns round it
-			if (GetImageInfos(e.rhPtr->rhIdAppli, (ULONG)imageId, &info) && info.imgWidth > 0 && info.imgHeight > 0) {
-				out->hotX = (float)info.imgXSpot / info.imgWidth; out->hotY = (float)info.imgYSpot / info.imgHeight;
-			}
-		}
-		UnlockImageSurface(bank);
-	}
-#else
-	(void)e;
-#endif
-	if (out) {
-		LumenState::CachedImage& c = S.imageCache[{ imageId, quality }];
-		c.im = out; c.used = ++S.imageTick; c.bytes = out->bytes();
-		S.imageCacheBytes += c.bytes;
-		trimImageCache(S);
-	}
-	return out;
+	BankImage src;
+	return keepImage(S, imageId, quality, readBankImage(e, imageId, src) ? shrinkImage(src, quality) : nullptr);
 }
 
 // The frames of animation `anim`, direction `dir` of an Active (image numbers), from Fusion's animation tables
@@ -176,10 +195,8 @@ static void applyLightImage(LumenState& S, int lightId, int slotKey, std::shared
 
 // An emissive shape image from another extension's collision mask (w x h pixels, one bit each): first shrunk to at most
 // 1024 pixels a side (alpha = the share of solid pixels), then made like one from an image. Null when nothing is solid.
-static std::shared_ptr<lumen::LightImage> emissiveImageFromMask(const LumenState& S, const sMask* m, float hotX, float hotY) {
+static std::shared_ptr<lumen::LightImage> emissiveImageFromMask(const LumenState& S, const sMask* m, int stride, float hotX, float hotY) {
 	const int w = m->mkWidth, h = m->mkHeight;
-	int stride = (int)m->mkWidthBytes;
-	if (stride < (w + 7) / 8 && stride * 2 >= (w + 15) / 16 * 2) stride *= 2;   // a count of 16-bit words
 	const std::uint8_t* rows = reinterpret_cast<const std::uint8_t*>(m) + sizeof(sMask);
 	const int kMax = 1024, fx = (w + kMax - 1) / kMax, fy = (h + kMax - 1) / kMax;
 	const int W = (w + fx - 1) / fx, H = (h + fy - 1) / fy;
@@ -205,14 +222,15 @@ static bool updateEmitterFromMask(Extension& e, LumenState& S, int id, LumenStat
 	if (!S.maskCalibrated && S.maskLayoutSetting == 0) calibrateMaskLayout(S);
 #endif
 	const sMask* mk = extensionMask(e, S, ro, why);
-	if (!mk || mk->mkWidth <= 0 || mk->mkHeight <= 0 || mk->mkWidth > 65536 || mk->mkHeight > 65536) {
+	const int stride = mk ? maskStride(S, mk) : 0;
+	if (stride == 0) {
 		if (m.lastMask != (const void*)&m) { m.lastMask = &m; S.lastError = "Emissive light " + std::to_string(id) + ": no shape from the object (" + (mk ? std::string("mask size not usable") : why) + ")"; }
 		return false;
 	}
 	HeaderObject* ho = ro->get_rHo();
 	if (mk != m.lastMask || mk->mkWidth != m.maskW || mk->mkHeight != m.maskH) {
 		m.lastMask = mk; m.maskW = mk->mkWidth; m.maskH = mk->mkHeight;
-		auto im = emissiveImageFromMask(S, mk, (float)ho->get_ImgXSpot() / mk->mkWidth, (float)ho->get_ImgYSpot() / mk->mkHeight);
+		auto im = emissiveImageFromMask(S, mk, stride, (float)ho->get_ImgXSpot() / mk->mkWidth, (float)ho->get_ImgYSpot() / mk->mkHeight);
 		if (im) im->uid = ++S.imageUid;
 		else S.lastError = "Emissive light " + std::to_string(id) + ": the object's collision mask has no solid pixel";
 		m.maskImg = im;
@@ -263,7 +281,7 @@ static void updateEmitters(Extension& e, LumenState& S) {
 // Once per frame: every light image player shows the frame its own clock is at, or the image its object shows now.
 static void updateLightImages(Extension& e, LumenState& S) {
 	if (S.imagePlayers.empty()) return;
-	const auto now = std::chrono::steady_clock::now();
+	const double now = S.engine.clock();   // the game's clock: stands still while the game is paused
 	for (auto it = S.imagePlayers.begin(); it != S.imagePlayers.end();) {
 		auto& P = it->second;
 		const int id = it->first.first, kind = it->first.second;
@@ -279,7 +297,7 @@ static void updateLightImages(Extension& e, LumenState& S) {
 		} else if (!P.imageIds.empty()) {
 			const int n = (int)P.imageIds.size();
 			long idx = P.startFrame;
-			if (P.fps > 0) idx += (long)std::floor(std::chrono::duration<double>(now - P.start).count() * P.fps);
+			if (P.fps > 0) idx += (long)std::floor((now - P.start) * P.fps);
 			idx = P.loop ? ((idx % n) + n) % n : (std::min)((long)n - 1, (std::max)(0L, idx));
 			if (idx != P.current) { P.current = (int)idx; applyLightImage(S, id, kind, lightImageFor(e, S, P.imageIds[(size_t)idx], P.quality)); }
 		}

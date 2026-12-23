@@ -41,7 +41,7 @@ full rebuild about 6 ms, one moving light about 0.07 ms per frame, scrolling abo
 
 1. Create a GitHub repository and push this folder to it.
 2. Open the **Actions** tab. A push to `main` or `master` starts **Build Lumen** automatically; **Run workflow**
-   starts it by hand and offers two options (object access, SDK version).
+   starts it by hand and offers a title for the build and another DarkEdif SDK version.
 3. When the run is green, open it and download the artifact **Lumen-extension**. It contains both `.mfx` files and
    `INSTALL.txt`, which also has the first Fusion test.
 4. If the run is red, download **Lumen-build-diagnostics** (always uploaded) and send me the `out/logs` folder or the

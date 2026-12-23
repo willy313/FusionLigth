@@ -99,7 +99,7 @@ Speed
 -----
   * The "Lightmap pixel size" property (1 to 16, or "Set lightmap pixel size") is the biggest lever: 4 has a quarter of
     the pixels of 2. Larger values are faster and are smoothed when stretched.
-  * "Shadow rays per light" (default 1024, 32 to 4096): the most rays a light casts. Small lights cast fewer anyway;
+  * "Shadow rays per light" (default 1024, 32 to 4095): the most rays a light casts. Small lights cast fewer anyway;
     fewer rays make many big moving lights cheaper, with rougher shadow edges far from the light.
   * "Light calculation frame skipping" (default 3, 0 to 10): Lumen times each lighting update (calculation and the
     graphics card pass). When one takes long, the lighting skips up to this many frames before the next update, so the

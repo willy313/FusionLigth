@@ -2356,10 +2356,24 @@ static void test_bad_values() {
 	e.addObstacle(0, { 100, 100, 120, 300 }); CHECK(e.obstacleCount() == 1);   // the same rectangle again: still one
 }
 
+// Worker threads start when there is work for them, not with the engine; heights of objects that are gone are forgotten.
+static void test_threads_and_heights() {
+	Engine e(2000, 2000, S(1));
+	e.setThreads(2); CHECK(e.threads() == 2 && !e.threadsStarted());
+	e.addObstacle(0, { 900, 900, 910, 910 });
+	e.setLight(mk(1, 800, 800, 600)); e.render({ 0, 0, 640, 480 });
+	CHECK(e.threadsStarted());
+	e.setThreads(0); CHECK(e.threads() == 0 && !e.threadsStarted());
+	e.setPosition(1, 801, 800); e.render({ 0, 0, 640, 480 }); CHECK(!e.threadsStarted());
+	e.setObjectHeight(1, 20); e.setObjectHeight(2, 30);
+	e.dropObjectHeights([](long o) { return o == 2; });
+	CHECK(e.objectHeight(1) == 0 && e.objectHeight(2) == 30);
+}
+
 int main() {
 	test_grid_counting(); test_grid_count_saturates(); test_open_light(); test_ambient(); test_shadow(); test_layers();
 	test_light_inside_caster();
-	test_light_against_wall(); test_bad_values(); test_heights(); test_two_short_shadows(); test_short_shadow_gaps(); test_short_shadow_on_top(); test_lens_flare(); test_emissive(); test_covered_light(); test_culling_and_cache(); test_selective_invalidation();
+	test_light_against_wall(); test_bad_values(); test_threads_and_heights(); test_heights(); test_two_short_shadows(); test_short_shadow_gaps(); test_short_shadow_on_top(); test_lens_flare(); test_emissive(); test_covered_light(); test_culling_and_cache(); test_selective_invalidation();
 	test_upsert_and_limits(); test_brightness_sum_clamps(); test_attachment(); test_dynamic_caster();
 	test_clear_obstacles_and_resize(); test_divisors(); test_set_divisor(); test_offscreen_changes(); test_huge_radius(); test_shaped_casters(); test_resize_changes_cell();
 	test_edge_lighting(); test_colour(); test_backdrop_scanner_matches_brute_force(); test_backdrop_scanner_window_only(); test_backdrop_layer_blocks_lights(); test_backdrop_recheck(); test_mask_decoders(); test_gpu_frame(); test_uniform_scroll(); test_gpu_tiles_edges(); test_gpu_rays(); test_light_shapes(); test_light_images(); test_light_effects(); test_dust_and_streaks(); test_global_illumination(); test_area_light();

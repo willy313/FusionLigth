@@ -175,7 +175,7 @@ ACTIONS = [
      [(F, "Height in pixels (0 = full height). Higher lights shine over them")], "Height (z-axis)"),
  Act("SetLightLumenLayer", "Set light Lumen layer", "Set Lumen layer of light %0 to %1", [(I, "Light ID"), (I, "Lumen layer")], "Lights"),
  Act("SetObjectLumenLayer", "Set object Lumen layer", "Set Lumen layer of %0 to %1",
-     [(O, "Object (it casts shadows from now on)"), (I, "Lumen layer")], "Shadows"),
+     [(O, "Object (one without a shadow yet: kept for when it gets one)"), (I, "Lumen layer")], "Shadows"),
  Act("SetAmbientBrightness", "Set ambient brightness", "Set ambient brightness to %0",
      [(F, "Ambient brightness in percent (0 = pitch black, 100 = fully lit)")], "Ambient light"),
  Act("SetAmbientColor", "Set ambient color", "Set ambient color to R=%0, G=%1, B=%2",
@@ -183,7 +183,7 @@ ACTIONS = [
  Act("SetLightmapPixelSize", "Set lightmap pixel size", "Set lightmap pixel size to %0",
      [(I, "Lightmap pixel size (1 = sharpest, 2 = balanced, up to 16 = fastest)")], "Performance"),
  Act("SetShadowRaysPerLight", "Set shadow rays per light", "Set shadow rays per light to %0",
-     [(I, "Most shadow rays per light (32 to 4096; 1024 = default; more = smoother shadows)")], "Performance"),
+     [(I, "Most shadow rays per light (32 to 4095; 1024 = default; more = smoother shadows)")], "Performance"),
  Act("SetShadowPrecision", "Set shadow precision", "Set shadow precision to %0",
      [(I, "Shadow precision in pixels (1 = pixel by pixel, 2 = balanced, up to 16)")], "Performance"),
  Act("SetColoredLights", "Set colored lights", "Set colored lights: %0",
@@ -195,11 +195,9 @@ ACTIONS = [
  Act("CreateCrashReport", "Create crash report", "Create crash report at %0",
      [(T, "Report file path, e.g. Appdir$ + \"lumen-crash.txt\" (written only if Lumen crashes)")], "Performance"),
  Act("CreateLogFile", "Create log file", "Create log file at %0",
-     [(T, "Log file path, e.g. Appdir$ + \"lumen-log.txt\" (written once, now)")], "Performance"),
+     [(T, "Log file path, e.g. Appdir$ + \"lumen-log.txt\" (at most once a second)")], "Performance"),
 ]
 
-# Not in the menu: the retired ones, and "Set light radius" (replaced by Set light shape and size > Circle; still works in
-# existing events).
 HEADER_ID_FN = "CreateLightAtPosition"   # menu category lines like "(Brightness and color)": greyed items (cannot be chosen) need some action's ID
 
 # The action menu, in the order it appears in Fusion. Names are action functions; "---" is a separator line, which
@@ -298,7 +296,7 @@ EXPRESSIONS = [
  Exp("LightColor", "Color", "LightColor(", I, [(I, "Light ID")], "Lights"),
  Exp("LightCenterFade", "Center fade", "LightCenterFade(", F, [(I, "Light ID")], "Lights"),
  Exp("LightEdgeFade", "Edge fade", "LightEdgeFade(", F, [(I, "Light ID")], "Lights"),
- Exp("LightMaskFrame", "Mask frame", "LightMaskFrame(", I, [(I, "Light ID"), (I, "Mask slot (0 or 1); -1 if it holds no mask")], "Lights"),
+ Exp("LightMaskFrame", "Mask frame", "LightMaskFrame(", I, [(I, "Light ID"), (I, "Mask slot (0 or 1; gives -1 when it holds no mask)")], "Lights"),
  Exp("LightMaskX", "Mask X offset (pixels)", "LightMaskX(", F, [(I, "Light ID"), (I, "Mask slot (0 or 1)")], "Lights"),
  Exp("LightMaskY", "Mask Y offset (pixels)", "LightMaskY(", F, [(I, "Light ID"), (I, "Mask slot (0 or 1)")], "Lights"),
  Exp("LightMaskAngle", "Mask angle (degrees)", "LightMaskAngle(", F, [(I, "Light ID"), (I, "Mask slot (0 or 1)")], "Lights"),
@@ -307,7 +305,7 @@ EXPRESSIONS = [
  Exp("LightMaskSpeedX", "Mask speed X (pixels per second)", "LightMaskSpeedX(", F, [(I, "Light ID"), (I, "Mask slot (0 or 1)")], "Lights"),
  Exp("LightMaskSpeedY", "Mask speed Y (pixels per second)", "LightMaskSpeedY(", F, [(I, "Light ID"), (I, "Mask slot (0 or 1)")], "Lights"),
  Exp("LightMaskTurnSpeed", "Mask turning speed (degrees per second)", "LightMaskTurnSpeed(", F, [(I, "Light ID"), (I, "Mask slot (0 or 1)")], "Lights"),
- Exp("LightProjectionFrame", "Projection frame", "LightProjectionFrame(", I, [(I, "Light ID"), (I, "Projection slot (0 or 1); -1 if it holds none")], "Lights"),
+ Exp("LightProjectionFrame", "Projection frame", "LightProjectionFrame(", I, [(I, "Light ID"), (I, "Projection slot (0 or 1; gives -1 when it holds none)")], "Lights"),
  Exp("LightProjectionX", "Projection X offset (pixels)", "LightProjectionX(", F, [(I, "Light ID"), (I, "Projection slot (0 or 1)")], "Lights"),
  Exp("LightProjectionY", "Projection Y offset (pixels)", "LightProjectionY(", F, [(I, "Light ID"), (I, "Projection slot (0 or 1)")], "Lights"),
  Exp("LightProjectionAngle", "Projection angle (degrees)", "LightProjectionAngle(", F, [(I, "Light ID"), (I, "Projection slot (0 or 1)")], "Lights"),
@@ -323,14 +321,14 @@ EXPRESSIONS = [
  Exp("LightArea", "Area light", "LightArea(", F, [(I, "Light ID")], "Lights"),
  Exp("LightSpill", "Light spill", "LightSpill(", F, [(I, "Light ID")], "Lights"),
  Exp("LightLensFlare", "Lens flare", "LightLensFlare(", F, [(I, "Light ID")], "Lights"),
- Exp("LightGlow", "Emissive glow", "LightGlow(", F, [(I, "Light ID (0 if not emissive)")], "Lights"),
+ Exp("LightGlow", "Emissive glow", "LightGlow(", F, [(I, "Light ID (gives 0 for a light that is not emissive)")], "Lights"),
 
  Exp("LightDepthIntoWalls", "Depth into walls", "LightDepthIntoWalls(", F, [(I, "Light ID")], "Lights"),
  Exp("LightHeight", "Light height", "LightHeight(", F, [(I, "Light ID")], "Height (z-axis)"),
  Exp("ObjectHeight", "Object height", "ObjectHeight(", F, [(I, "Fixed value of the object")], "Height (z-axis)"),
  Exp("BackdropHeight", "Backdrop height", "BackdropHeight(", F, [], "Height (z-axis)"),
  Exp("LightLumenLayer", "Lumen layer", "LightLumenLayer(", I, [(I, "Light ID")], "Lights"),
- Exp("ObjectLumenLayer", "Object Lumen layer", "ObjectLumenLayer(", I, [(I, "Fixed value of the object (-1 if it casts no shadow)")], "Height and layers"),
+ Exp("ObjectLumenLayer", "Object Lumen layer", "ObjectLumenLayer(", I, [(I, "Fixed value of the object (gives -1 when it casts no shadow)")], "Height and layers"),
  # (per instance: Fixed("Object") in an object's action gives each instance its own value; -1 = no such object)
  Exp("LightAmountAtObject", "Light amount at object (all lights)", "LightAmountAtObject(", F,
      [(I, "Fixed value of the object"), (I, "Where to check (0 = hot spot, 1 = center, 2 = most lit area)")], "Measure light amount"),
@@ -405,7 +403,7 @@ PROPERTIES = [
  ("checkbox", "Use exact object shapes for shadows", "Shadows follow each object's image. Off: its rectangle (slightly faster)", True, None),
  ("heading", "Performance", "Speed against sharpness", None, None),
  ("spin", "Lightmap pixel size", "Screen pixels per lighting pixel. Lower is sharper, higher is faster", 2, (1, 16)),
- ("spin", "Shadow rays per light", "Most shadow rays per light. Fewer is faster, with rougher shadows", 1024, (32, 4096)),
+ ("spin", "Shadow rays per light", "Most shadow rays per light, 32 to 4095. Fewer is faster, with rougher shadows", 1024, (32, 4095)),
  ("spin", "Shadow precision (px)", "How finely walls are traced, in pixels. Lower is more exact, higher is faster. Raised on very large frames", 2, (1, 16)),
  ("checkbox", "Colored lights", "Lights tint what they light. Off: every light is white", True, None),
  ("spin", "Light calculation frame skipping", "Most frames the lighting may skip when it is slow (0 = never)", 3, (0, 10)),

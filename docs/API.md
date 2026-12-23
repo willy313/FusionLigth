@@ -259,7 +259,7 @@ In the order of the action menu.
   - Integer: Light ID
   - Integer: Lumen layer
 - **Set object Lumen layer**: Set Lumen layer of <Object> to <Lumen layer>
-  - Object: Object (it casts shadows from now on)
+  - Object: Object (one without a shadow yet: kept for when it gets one)
   - Integer: Lumen layer
 
 ### Ambient light
@@ -274,7 +274,7 @@ In the order of the action menu.
 - **Set lightmap pixel size**: Set lightmap pixel size to <Lightmap pixel size>
   - Integer: Lightmap pixel size (1 = sharpest, 2 = balanced, up to 16 = fastest)
 - **Set shadow rays per light**: Set shadow rays per light to <Most shadow rays per light>
-  - Integer: Most shadow rays per light (32 to 4096; 1024 = default; more = smoother shadows)
+  - Integer: Most shadow rays per light (32 to 4095; 1024 = default; more = smoother shadows)
 - **Set shadow precision**: Set shadow precision to <Shadow precision in pixels>
   - Integer: Shadow precision in pixels (1 = pixel by pixel, 2 = balanced, up to 16)
 - **Set colored lights**: Set colored lights: <Colored lights>
@@ -288,7 +288,7 @@ In the order of the action menu.
 - **Create crash report**: Create crash report at <Report file path, e.g. Appdir$ + "lumen-crash.txt">
   - Text: Report file path, e.g. Appdir$ + "lumen-crash.txt" (written only if Lumen crashes)
 - **Create log file**: Create log file at <Log file path, e.g. Appdir$ + "lumen-log.txt">
-  - Text: Log file path, e.g. Appdir$ + "lumen-log.txt" (written once, now)
+  - Text: Log file path, e.g. Appdir$ + "lumen-log.txt" (at most once a second)
 
 ## Conditions
 
@@ -375,7 +375,7 @@ In the order of the action menu.
   - **Use exact object shapes for shadows** (checkbox): Shadows follow each object's image. Off: its rectangle (slightly faster) (default: True)
 - **Performance** (heading): Speed against sharpness
   - **Lightmap pixel size** (number 1 to 16): Screen pixels per lighting pixel. Lower is sharper, higher is faster (default: 2)
-  - **Shadow rays per light** (number 32 to 4096): Most shadow rays per light. Fewer is faster, with rougher shadows (default: 1024)
+  - **Shadow rays per light** (number 32 to 4095): Most shadow rays per light, 32 to 4095. Fewer is faster, with rougher shadows (default: 1024)
   - **Shadow precision (px)** (number 1 to 16): How finely walls are traced, in pixels. Lower is more exact, higher is faster. Raised on very large frames (default: 2)
   - **Colored lights** (checkbox): Lights tint what they light. Off: every light is white (default: True)
   - **Light calculation frame skipping** (number 0 to 10): Most frames the lighting may skip when it is slow (0 = never) (default: 3)

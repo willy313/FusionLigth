@@ -13,12 +13,8 @@ on:
         description: "Short title for this build (what changed), shown in the Actions list"
         type: string
         default: ""
-      object_access:
-        description: "Enable object access (attach lights to objects, object shadow casters). Experimental: not yet compiled against the real SDK."
-        type: boolean
-        default: false
       sdk_ref:
-        description: "DarkEdif SDK git ref to build against (blank = default branch)"
+        description: "DarkEdif SDK to build against: a commit, branch or tag (blank = the tested commit, SDK_REF below)"
         type: string
         default: ""
 
@@ -36,25 +32,28 @@ jobs:
     runs-on: windows-2022
     env:
       OUT: ${{ github.workspace }}\out
+      # The DarkEdif SDK commit Lumen is tested with (Dec 22 2026). Raise it on purpose, not by surprise.
+      SDK_REF: ec17840c647d594746743005bb689ab349e4d30f
     steps:
       - uses: actions/checkout@v4
 
-      - name: Clone the DarkEdif SDK
+      - name: Get the DarkEdif SDK
         shell: pwsh
+        env:
+          ASKED_REF: ${{ inputs.sdk_ref }}
         run: |
-          $ref = '${{ inputs.sdk_ref }}'
-          $gitArgs = @('clone', '--depth', '1')
-          if ($ref) { $gitArgs += @('--branch', $ref) }
-          $gitArgs += @('https://github.com/SortaCore/MMF2Exts.git', "$env:RUNNER_TEMP\sdk")
-          git @gitArgs
+          $ref = if ($env:ASKED_REF) { $env:ASKED_REF } else { $env:SDK_REF }
+          "DarkEdif SDK: $ref"
+          git init -q "$env:RUNNER_TEMP\sdk"
+          git -C "$env:RUNNER_TEMP\sdk" fetch -q --depth 1 https://github.com/SortaCore/MMF2Exts.git $ref
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git -C "$env:RUNNER_TEMP\sdk" checkout -q FETCH_HEAD
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Assemble the project from the template
         shell: pwsh
         run: |
-          $extra = @()
-          if ('${{ inputs.object_access }}' -eq 'true') { $extra += '--object-access' }
-          python ci/assemble.py --sdk "$env:RUNNER_TEMP\sdk" --repo "$env:GITHUB_WORKSPACE" --out "$env:OUT" @extra
+          python ci/assemble.py --sdk "$env:RUNNER_TEMP\sdk" --repo "$env:GITHUB_WORKSPACE" --out "$env:OUT"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - uses: microsoft/setup-msbuild@v2

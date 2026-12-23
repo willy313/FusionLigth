@@ -34,6 +34,7 @@ struct HeaderObject {
 	int get_X() const { return x; } int get_Y() const { return y; }
 	int get_ImgWidth() const { return imgW; } int get_ImgHeight() const { return imgH; }
 	int get_ImgXSpot() const { return spotX; } int get_ImgYSpot() const { return spotY; }
+	std::vector<long> pushed;             // events queued with RFUNCTION::PUSH_EVENT: the number sent along with each
 	void SetSize(int w, int h) { sizeW = w; sizeH = h; ++setSizeCalls; }
 };
 struct RunObject { HeaderObject ho; int fixed = 0; rCom roc; bool hasRoc = false;
@@ -53,11 +54,16 @@ struct RunHeader {
 	struct { ColMaskTestRectFn rh4ColMaskTestRect = nullptr; } rh4;
 	void* rhIdAppli = nullptr;
 	Frame* rhFrame = nullptr;
+	long rhCurParam[2] = { 0, 0 };             // while a pushed event runs: the number sent along with it
 	short rhNObjects = 0, rhMaxObjects = 500;   // Fusion's object count and its limit
 	int winX = 0, winY = 0;
 	int get_WindowX() { return winX; }
 	int get_WindowY() { return winY; }
 };
+
+// Fusion's functions for extensions, called through a macro in the real SDK (MMFWindowsMasterHeader.hpp). Only this one is used.
+enum class RFUNCTION { PUSH_EVENT = 1 };
+#define CallRunTimeFunction2(hoPtr, num, wParam, lParam) ((void)(num), (void)(wParam), (hoPtr)->pushed.push_back((long)(lParam)))
 
 // ---- Fusion's own image bank and cSurface, as declared in WindowsSurface.hpp (only the members Lumen uses).
 // Bank images are rows of 'X' (opaque) and '.' (transparent), with an alpha plane or with a transparent colour.
@@ -67,7 +73,9 @@ using COLORREF = std::uint32_t;
 #define RGB(r, g, b) ((COLORREF)(((std::uint32_t)(r)) | ((std::uint32_t)(g) << 8) | ((std::uint32_t)(b) << 16)))
 struct MockBankImage { std::vector<std::string> rows; bool alpha = true; int type = 0; COLORREF transparent = 0xFF00FF; COLORREF color = 0; int spotX = -1, spotY = -1; };   // color: of the 'X' pixels; spot -1 = the middle
 extern std::map<int, MockBankImage> g_bank;
-extern int g_bankLocks, g_bankOpen, g_alphaOpen, g_maskCalls, g_copies;
+extern int g_bankLocks, g_bankOpen, g_alphaOpen, g_bufferOpen, g_maskCalls, g_copies;
+extern int g_colourRows;                 // how a surface's colours lie in memory: 0 = top row first, 1 = bottom row first, 2 = cannot be locked
+extern int g_pixelReads;                 // GetPixel calls
 extern int g_maskLayout;                 // how the mock "Fusion" lays out its 1-bit masks (lumen::MASK_*; real Fusion: unknown)
 extern bool g_maskInverted;
 enum class LockImageSurfaceMode : int { ReadBlitOnly, AllReadAccess, HWACompatible };
@@ -90,7 +98,31 @@ public:
 	std::vector<std::string> rows; int type = 0; bool hasAlphaPlane = false, alphaFromImage = false, valid = false;
 	COLORREF transparent = 0, pixelKey = 0xFF00FF;    // pixelKey: the colour '.' pixels really have
 	COLORREF opaqueColor = 0;                         // the colour 'X' pixels have
-	BOOL GetPixel(int x, int y, COLORREF& c) const { c = rows[y][x] == 'X' ? opaqueColor : pixelKey; return TRUE; }
+	// Its colours in memory: blue, green, red, rows padded to 4 bytes. Locking makes the bytes from the picture; bytes changed
+	// while locked count from then on (GetPixel), as in the real one.
+	std::vector<std::uint8_t> bytes; bool bytesUsed = false;
+	int GetDepth() const { return 24; }
+	int pitchBytes() const { return (GetWidth() * 3 + 3) / 4 * 4; }
+	int GetPitch() const { return g_colourRows == 1 ? -pitchBytes() : pitchBytes(); }
+	size_t byteAt(int x, int y) const { return (size_t)(g_colourRows == 1 ? GetHeight() - 1 - y : y) * pitchBytes() + (size_t)x * 3; }
+	COLORREF colourAt(int x, int y) const { return rows[y][x] == 'X' ? opaqueColor : pixelKey; }
+	std::uint8_t* LockBuffer() {
+		if (g_colourRows == 2 || rows.empty()) return nullptr;
+		if (!bytesUsed) {
+			bytes.assign((size_t)pitchBytes() * GetHeight(), 0xEE); bytesUsed = true;
+			for (int y = 0; y < GetHeight(); ++y) for (int x = 0; x < GetWidth(); ++x) {
+				const COLORREF c = colourAt(x, y); std::uint8_t* p = &bytes[byteAt(x, y)];
+				p[0] = (std::uint8_t)(c >> 16); p[1] = (std::uint8_t)(c >> 8); p[2] = (std::uint8_t)c;
+			}
+		}
+		++g_bufferOpen; return bytes.data();
+	}
+	void UnlockBuffer(std::uint8_t*) { --g_bufferOpen; }
+	BOOL GetPixel(int x, int y, COLORREF& c) const {
+		++g_pixelReads;
+		if (bytesUsed) { const std::uint8_t* p = &bytes[byteAt(x, y)]; c = RGB(p[2], p[1], p[0]); } else c = colourAt(x, y);
+		return TRUE;
+	}
 	std::vector<std::uint8_t> alphaPlane; int alphaPitch = 0;
 	int GetWidth() const { return rows.empty() ? 0 : (int)rows[0].size(); }
 	int GetHeight() const { return (int)rows.size(); }
@@ -194,6 +226,12 @@ struct Runtime {
 	int posX = -1, posY = -1, posCalls = 0;
 	void GenerateEvent(int) { ++generated; }                 // runs the condition at once (crashed when called from an action)
 	void PushEvent(int) { ++events; }                        // queues it after the current actions
+	std::vector<std::unique_ptr<TCHAR[]>> strings;           // memory of its own for each text, as Fusion's
+	TCHAR* CopyString(const TCHAR* s) {
+		const size_t n = std::wcslen(s) + 1;
+		strings.emplace_back(new TCHAR[n]); std::wmemcpy(strings.back().get(), s, n);
+		return strings.back().get();
+	}
 	void SetPosition(int x, int y) { posX = x; posY = y; ++posCalls; }
 	RunObject* RunObjPtrFromFixed(int f) { auto it = objects.find(f); return it == objects.end() ? nullptr : it->second; }
 	int FixedFromRunObjPtr(RunObject* o) { return o ? o->fixed : 0; }

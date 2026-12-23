@@ -304,7 +304,8 @@ inline bool rayInShape(const ShapeParams& p, float rdx, float rdy, int rays) {
 	const float margin = std::sin((std::min)(1.5f, 4 * 6.2831853f / (float)(std::max)(1, rays)));
 	return p.p0 * lx - p.p1 * std::fabs(ly) >= -margin;
 }
-constexpr int kGpuMaxRays = 4096;    // rays per light at most (row width of the hits texture); the setting caps it lower
+constexpr int kGpuMaxRays = 4095;    // rays per light at most: the shader gets the count in 12 bits (LightRays)
+constexpr int kGpuRayRow = 4096;     // row width of the ray textures
 
 // The cells of a light's own object (Engine::ownObjectCells): a rectangle, x0..x1 and y0..y1 exclusive, in grid cells,
 // within 127 cells of the light's own cell (the graphics card gets it as four bytes; see LightData.b.w). Empty: none.
