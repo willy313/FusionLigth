@@ -49,6 +49,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           git -C "$env:RUNNER_TEMP\sdk" checkout -q FETCH_HEAD
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # DarkEdif's pre-build tool asks which commit this is (it finds none in a single fetched commit)
+          git -C "$env:RUNNER_TEMP\sdk" rev-parse HEAD | Out-File -Encoding ascii "$env:RUNNER_TEMP\sdk\DarkEdif\MMF2ExtsCommit.txt"
 
       - name: Assemble the project from the template
         shell: pwsh

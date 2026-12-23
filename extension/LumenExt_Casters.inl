@@ -183,7 +183,7 @@ static MaskFn extensionMaskFunction(Extension& e, LumenState& S, HeaderObject* h
 	if (!found) return give(nullptr, "no loaded extension reports " + idText(want) + " (" + std::to_string(dlls) + " extensions looked at)");
 	void* fn = (void*)GetProcAddress(found, "GetRunObjectCollisionMask");
 	if (!fn) return give(nullptr, "the extension " + idText(want) + " has no collision mask");
-	return give(fn, "mask function of " + idText(want) + " (" + std::string(name.begin(), name.end()) + ")");
+	return give(fn, "mask function of " + idText(want) + " (" + ascii(name.c_str()) + ")");
 }
 #endif
 
