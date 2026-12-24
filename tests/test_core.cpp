@@ -1231,7 +1231,7 @@ static void test_area_light() {
 		Engine e(400, 400, S(2));
 		rooms(e, false);
 		Light L = mk(1, 60, 60, 60); L.edge = 0; e.setLight(L);  // a small radius: mode 0 would not reach far
-		e.setArea(1, 0.5f); e.setAreaFill(1, 0.5f, false); e.render(V);
+		e.setArea(1, 0.5f); e.setAreaFill(1, 0.5f); e.render(V);
 		{ GpuFrame f0; e.gpuFrame(f0); float c0[3]; CHECK(gpuRegionValue(f0, 180, 380, c0) < 0.05f); }   // a new fill fades in from nothing
 		e.advanceTime(1); e.render(V);
 		GpuFrame f; e.gpuFrame(f);
@@ -1268,7 +1268,7 @@ static void test_area_light() {
 			auto at = [&](long, float& x, float& y) { x = ox; y = 200; return true; };
 			p.addCaster(5, 0); p.updateCastersRects(box);
 			Light P = mk(1, 0, 0, 60); P.edge = 0; p.setLight(P); p.attach(1, 5, 0, 0, true); p.updateAttachments(at);
-			p.setArea(1, 0.5f); p.setAreaFill(1, 0.5f, false);
+			p.setArea(1, 0.5f); p.setAreaFill(1, 0.5f);
 			p.render(V); { GpuFrame g; p.gpuFrame(g); }
 			p.advanceTime(1); p.render(V); { GpuFrame g; p.gpuFrame(g); }
 			bool bothLit = true;
@@ -1288,7 +1288,7 @@ static void test_area_light() {
 			auto at = [&](long, float& x, float& y) { x = ox; y = 200; return true; };
 			p.addCaster(5, 0); p.updateCastersRects(box);
 			Light P = mk(1, 0, 0, 400, 0, 0.2f); P.edge = 0; p.setLight(P); p.attach(1, 5, 0, 0, true); p.updateAttachments(at);
-			p.setArea(1, 1); p.setAreaFill(1, 1.0f, false, true);
+			p.setArea(1, 1); p.setAreaFill(1, 1.0f, true);
 			p.render(V); { GpuFrame g; p.gpuFrame(g); }
 			p.advanceTime(2); p.render(V); { GpuFrame g; p.gpuFrame(g); }
 			float spread = 0;
@@ -1305,10 +1305,10 @@ static void test_area_light() {
 			CHECK(p.areaFades().opened == 1 && p.areaFades().shut == 1 && spread < 0.02f);
 		}
 		// a fade time of 0: at once; and a small change (a caster moving in the room) never fades
-		e.setAreaFill(1, 0, false); e.addObstacle(0, { 200, 180, 216, 220 }); e.render(V);
+		e.setAreaFill(1, 0); e.addObstacle(0, { 200, 180, 216, 220 }); e.render(V);
 		GpuFrame f5; e.gpuFrame(f5);
 		CHECK(gpuRegionValue(f5, 300, 200, c) == 0);
-		e.setAreaFill(1, 0.5f, false); e.addObstacle(0, { 100, 300, 108, 308 }); e.render(V);
+		e.setAreaFill(1, 0.5f); e.addObstacle(0, { 100, 300, 108, 308 }); e.render(V);
 		GpuFrame f6; e.gpuFrame(f6);
 		CHECK(gpuRegionValue(f6, 150, 300, c) > 0.45f);          // still lit straight away
 		// the pixel shader adds it: behind a wall in room A, where no ray reaches
@@ -1327,7 +1327,7 @@ static void test_area_light() {
 		Engine e(400, 400, S(2));
 		e.addObstacle(0, { 200, 0, 216, 400 });
 		Light L = mk(1, 60, 200, 50); L.edge = 0; e.setLight(L);
-		e.setArea(1, 0.5f); e.setAreaFill(1, 0, true);
+		e.setArea(1, 0.5f); e.setAreaFill(1, 0);
 		View v = V; e.render(v); GpuFrame f0; e.gpuFrame(f0);
 		CHECK(f0.arX % kAreaBlock == 0 && f0.arY % kAreaBlock == 0 && f0.arW % kAreaBlock == 0 && f0.arH % kAreaBlock == 0);
 		int same = 0;
@@ -1344,7 +1344,7 @@ static void test_area_light() {
 		bool readAll = false;
 		e.setAreaUnread([&](int px, int py) { return !readAll && py >= 300 && px >= 0 && px < 400 && py < 400; });
 		Light L = mk(1, 60, 100, 50); L.edge = 0; e.setLight(L);
-		e.setArea(1, 0.5f); e.setAreaFill(1, 0, true); e.render(V);
+		e.setArea(1, 0.5f); e.setAreaFill(1, 0); e.render(V);
 		GpuFrame f0; e.gpuFrame(f0); float c[3];
 		CHECK(gpuRegionValue(f0, 100, 150, c) > 0.45f && gpuRegionValue(f0, 330, 150, c) == 0);   // room B stays dark
 		e.addObstacle(0, { 200, 300, 216, 400 });                 // now read: the rest of the wall, and the space below
@@ -1356,7 +1356,7 @@ static void test_area_light() {
 		Engine e(2000, 400, S(2));
 		e.addObstacle(0, { 0, 196, 2000, 204 });                  // a long corridor wall
 		Light L = mk(1, 200, 100, 300); L.edge = 0; e.setLight(L);
-		e.setArea(1, 0.5f); e.setAreaFill(1, 1.0f, true);
+		e.setArea(1, 0.5f); e.setAreaFill(1, 1.0f);
 		View v = V; e.render(v); GpuFrame f0; e.gpuFrame(f0);   // a new fill: fading in
 		e.advanceTime(0.5); v.camX = 300; e.render(v); GpuFrame f1; e.gpuFrame(f1);
 		CHECK(f1.arX != f0.arX && f1.arFading);
@@ -1382,7 +1382,7 @@ static void test_area_light() {
 			sc.request(IRect{ v.camX - 256, -256, v.camX + 800 + 256, 400 + 256 });
 			sc.step(e, hit, 100000);
 			Light L = mk(1, v.camX + 300.0f, 70, 50); L.edge = 0; e.setLight(L);   // (above the walls: never inside one)
-			e.setArea(1, 0.5f); e.setAreaFill(1, 1.0f, true);
+			e.setArea(1, 0.5f); e.setAreaFill(1, 1.0f);
 			e.advanceTime(1.0 / 60); e.render(v);
 			e.gpuFrame(f);
 			lo = 9; hi = -1;
@@ -1414,7 +1414,7 @@ static void test_area_light() {
 		Engine e(400, 400, S(2));
 		e.addObstacle(0, { 200, 0, 216, 400 });                   // room A | room B, no way between
 
-		auto at = [&](float x) { Light L = mk(1, x, 200, 40); L.edge = 0; e.setLight(L); e.setArea(1, 0.5f); e.setAreaFill(1, 0.5f, true); };
+		auto at = [&](float x) { Light L = mk(1, x, 200, 40); L.edge = 0; e.setLight(L); e.setArea(1, 0.5f); e.setAreaFill(1, 0.5f); };
 		auto show = [&](float wx, float wy) { e.render(V); GpuFrame f; e.gpuFrame(f); float c[3]; return gpuRegionValue(f, wx, wy, c); };
 		at(100); show(0, 0); e.advanceTime(1);
 		CHECK(show(60, 300) > 0.45f && show(330, 300) == 0);
@@ -1436,7 +1436,7 @@ static void test_area_light() {
 		e.addObstacle(0, { 200, 0, 216, 160 }); e.addObstacle(0, { 200, 240, 216, 400 });
 		int dy = 0; e.addObstacle(0, { 200, 160, 216, 240 });     // the door
 		Light L = mk(1, 60, 200, 40); L.edge = 0; e.setLight(L);
-		e.setArea(1, 0.5f); e.setAreaFill(1, 1.0f, true);
+		e.setArea(1, 0.5f); e.setAreaFill(1, 1.0f);
 		auto frame = [&](GpuFrame& f) { e.render(V); e.gpuFrame(f); };
 		GpuFrame f; frame(f); e.advanceTime(2); frame(f);
 		float last = 0; bool drop = false, popped = false;
@@ -1457,7 +1457,7 @@ static void test_area_light() {
 		e.addObstacle(0, { 200, 160, 216, 240 });                 // the door: room A (0..200) | room Q (216..400)
 		e.addObstacle(0, { 400, 0, 416, 400 });                   // room Q | area B (416..600), no way between
 
-		auto at = [&](float x) { Light L = mk(1, x, 200, 40); L.edge = 0; e.setLight(L); e.setArea(1, 0.5f); e.setAreaFill(1, 1.0f, true); };
+		auto at = [&](float x) { Light L = mk(1, x, 200, 40); L.edge = 0; e.setLight(L); e.setArea(1, 0.5f); e.setAreaFill(1, 1.0f); };
 		const View V2{ 0, 0, 600, 400 };
 		auto show = [&](float wx, float wy) { e.render(V2); GpuFrame f; e.gpuFrame(f); float c[3]; return gpuRegionValue(f, wx, wy, c); };
 		at(100); show(0, 0); e.advanceTime(2); show(0, 0);
@@ -1476,7 +1476,7 @@ static void test_area_light() {
 		Engine e(400, 400, S(2));
 		e.addObstacle(0, { 200, 0, 216, 400 });                   // room A | room B
 
-		auto at = [&](float x) { Light L = mk(1, x, 200, 40); L.edge = 0; e.setLight(L); e.setArea(1, 0.5f); e.setAreaFill(1, 1.0f, true); };
+		auto at = [&](float x) { Light L = mk(1, x, 200, 40); L.edge = 0; e.setLight(L); e.setArea(1, 0.5f); e.setAreaFill(1, 1.0f); };
 		auto show = [&](float wx, float wy) { e.render(V); GpuFrame f; e.gpuFrame(f); float c[3]; return gpuRegionValue(f, wx, wy, c); };
 		at(100); show(0, 0); e.advanceTime(2);
 		at(300); show(0, 0); e.advanceTime(0.3);                  // into B: 30 percent of the way
@@ -1499,7 +1499,7 @@ static void test_area_light() {
 		e.addObstacle(0, { 600, 0, 616, FH });                    // room A (0..600) | room B (616..6000, long)
 
 		View v{ 200, 0, 800, 400 };
-		auto at = [&](float x) { Light L = mk(1, x, 200, 40); L.edge = 0; e.setLight(L); e.setArea(1, 0.5f); e.setAreaFill(1, 5.0f, true); };
+		auto at = [&](float x) { Light L = mk(1, x, 200, 40); L.edge = 0; e.setLight(L); e.setArea(1, 0.5f); e.setAreaFill(1, 5.0f); };
 		auto frame = [&](GpuFrame& f) { e.render(v); e.gpuFrame(f); };
 		GpuFrame f;
 		at(400); frame(f); e.advanceTime(6); frame(f);
@@ -1529,7 +1529,7 @@ static void test_area_light() {
 		e.addObstacle(0, { 0, 0, 3000, 40 }); e.addObstacle(0, { 0, 360, 3000, 400 });
 		e.addObstacle(0, { 1000, 0, 1200, 400 });                 // a thick wall: room A (left), room B (right)
 
-		auto at = [&](float x) { Light L = mk(1, x, 200, 40); L.edge = 0; e.setLight(L); e.setArea(1, 0.5f); e.setAreaFill(1, 0.5f, true); };
+		auto at = [&](float x) { Light L = mk(1, x, 200, 40); L.edge = 0; e.setLight(L); e.setArea(1, 0.5f); e.setAreaFill(1, 0.5f); };
 		View v{ 0, 0, 800, 400 };
 		auto show = [&](float wx, float wy) { e.render(v); GpuFrame f; e.gpuFrame(f); float c[3]; return gpuRegionValue(f, wx, wy, c); };
 		at(500); show(0, 0); e.advanceTime(1); CHECK(show(300, 200) > 0.45f);
@@ -1547,7 +1547,7 @@ static void test_area_light() {
 			e.addObstacle(0, { 700, 100, 760, 600 }); e.addObstacle(0, { 1500, 0, 1560, 450 }); e.addObstacle(0, { 2200, 200, 2400, 260 });
 
 		};
-		auto light = [](Engine& e, float x) { Light L = mk(1, x, 300, 40); L.edge = 0; e.setLight(L); e.setArea(1, 0.5f); e.setAreaFill(1, 0, true); };
+		auto light = [](Engine& e, float x) { Light L = mk(1, x, 300, 40); L.edge = 0; e.setLight(L); e.setArea(1, 0.5f); e.setAreaFill(1, 0); };
 		Engine e(3000, 600, S(2)); scene(e);
 		View v{ 0, 0, 800, 600 }; GpuFrame f; int sizes = 0, lastW = -1;
 		for (int k = 0; k <= 40; ++k) {
@@ -1624,7 +1624,7 @@ static void test_area_light() {
 		Engine e(400, 400, S(2));
 		e.addObstacle(0, { 200, 0, 216, 400 }); e.addObstacle(0, { 100, 100, 140, 140 });
 		Light L = mk(1, 60, 200, 60); L.edge = 0; e.setLight(L);
-		e.setArea(1, 0.4f); e.setAreaFill(1, 0, true); e.setSpill(1, 0.3f);
+		e.setArea(1, 0.4f); e.setAreaFill(1, 0); e.setSpill(1, 0.3f);
 		e.setGlobalIllumination(0.8f, 160); e.render(V);
 		GpuFrame f; e.gpuFrame(f);
 		std::vector<float> gi, area; gpuReferenceGi(f, gi); gpuReferenceArea(f, area);
@@ -1654,13 +1654,61 @@ static void test_area_light() {
 		}
 		CHECK(e.lightLevel(150, 300) > e.lightLevel(150, 300, 1));     // the fill counts for all lights, not one
 	}
-	{   // casts shadows 0: only the even fill shows (the light itself is not drawn); 1: the fill plus the light
-		auto run = [](bool shadows, float wx, float wy) {
+	{   // a light without shadows: shines through a wall and from inside it, casts no rays; its area fill still stops there
+		auto run = [](bool shadows, float lx, float area, float wx, float wy, float* level, int* rays, float height = 0) {
+			Engine e(400, 400, S(2));
+			e.addObstacle(0, { 180, 0, 260, 400 });
+			Light L = mk(1, lx, 200, 200); L.edge = 0; L.falloff = 0.5f; L.height = height; e.setLight(L);
+			if (area > 0) { e.setArea(1, area); e.setAreaFill(1, 0); }
+			e.setShadows(1, shadows); e.render(V);
+			GpuFrame f; e.gpuFrame(f);
+			if (level) *level = e.lightLevel(wx, wy);
+			if (rays) *rays = f.lights.empty() ? 0 : f.lights[0].rays;
+			return (int)(gpuReferencePixel(f, (int)((wx - f.originX) / f.pixel), (int)((wy - f.originY) / f.pixel)) >> 24);
+		};
+		float lv; int rays;
+		CHECK(run(true, 150, 0, 300, 200, &lv, &rays) == 255 && lv == 0 && rays > 0);
+		CHECK(run(false, 150, 0, 300, 200, &lv, &rays) < 200 && lv > 0.2f && rays == 0);      // behind the wall
+		CHECK(run(false, 150, 0, 220, 200, &lv, nullptr) < 200 && lv > 0.2f);                 // in the wall
+		CHECK(run(false, 150, 0, 300, 200, &lv, &rays, 20) < 200 && lv > 0.2f && rays == 0);  // with a height too
+		CHECK(run(true, 220, 0, 300, 200, &lv, nullptr) == 255 && lv == 0);                   // a light inside the wall
+		CHECK(run(false, 220, 0, 300, 200, &lv, nullptr) < 200 && lv > 0.2f);
+		CHECK(run(false, 150, 0.4f, 390, 20, &lv, nullptr) == 255 && run(false, 150, 0.4f, 10, 390, nullptr, nullptr) < 200);   // the fill, out of reach
+		Engine e(400, 400, S(2));                                // switched while running: drawn again, both ways
+		e.addObstacle(0, { 180, 0, 260, 400 });
+		Light L = mk(1, 150, 200, 200); L.edge = 0; e.setLight(L); e.render(V);
+		CHECK(e.darknessAtWorld(300, 200) == 255);
+		CHECK(e.setShadows(1, false) && e.render(V) && e.darknessAtWorld(300, 200) < 255);
+		CHECK(!e.render(V));
+		CHECK(e.setShadows(1, true) && e.render(V) && e.darknessAtWorld(300, 200) == 255);
+		CHECK(!e.setShadows(9, true));
+		e.setWallsReady([](const IRect&) { return false; });     // new lights wait for unread walls, but not without shadows
+		Light M = mk(2, 60, 60, 50); e.setLight(M); M.id = 3; M.shadows = false; e.setLight(M); e.render(V);
+		CHECK(!e.lightShown(2) && e.lightShown(3));
+	}
+	{   // radius 0: nothing of the light is drawn; each shape gets it, and a later radius brings the shape back
+		Engine e(400, 400, S(2));
+		Light L = mk(1, 200, 200, 50); e.setLight(L);
+		CHECK(e.setShape(1, SHAPE_RECTANGLE, 90, 30) && e.setRadius(1, 0) && e.find(1)->radius == 0);
+		e.render(V); CHECK(e.darknessAtWorld(200, 200) == 255 && e.stats().lightsVisible == 0 && e.lightLevel(200, 200) == 0);
+		e.setRadius(1, std::sqrt(9000.0f)); CHECK(std::fabs(e.find(1)->sx - 90) < 0.01f && std::fabs(e.find(1)->sy - 30) < 0.01f);
+		for (int s : { (int)SHAPE_CIRCLE, (int)SHAPE_ELLIPSE, (int)SHAPE_RECTANGLE, (int)SHAPE_CONE }) {
+			CHECK(e.setShape(1, s, 0, 0) && e.find(1)->radius == 0);
+			e.render(V); CHECK(e.darknessAtWorld(200, 200) == 255);
+			e.setRadius(1, 40); e.render(V); CHECK(e.find(1)->radius == 40 && (s == SHAPE_CONE || e.darknessAtWorld(202, 200) < 255));
+		}
+		CHECK(e.setShape(1, SHAPE_ELLIPSE, 0, 50) && e.find(1)->radius == 50);   // one radius 0: a line, as before
+		e.setShape(1, SHAPE_CIRCLE, 0, 0); e.setArea(1, 0.5f); e.setAreaFill(1, 0); e.setPosition(1, -100, 200); e.render(V);
+		CHECK(e.stats().lightsVisible == 1);                     // just off screen: its fill still counts
+		e.setPosition(1, -300, 200); e.render(V); CHECK(e.stats().lightsVisible == 0);
+	}
+	{   // radius 0: only the even fill shows (the light itself is not drawn); else the fill plus the light
+		auto run = [](bool light, float wx, float wy) {
 			Engine e(400, 400, S(2));
 			e.addObstacle(0, { 200, 0, 216, 400 });                // a wall: the room is 0..200
 			e.addObstacle(0, { 120, 180, 140, 220 });              // a pillar
 			Light L = mk(1, 60, 200, 300); L.edge = 0; L.falloff = 0.5f; e.setLight(L);
-			e.setArea(1, 0.4f); e.setAreaFill(1, 0, shadows); e.render(V);
+			e.setArea(1, 0.4f); e.setAreaFill(1, 0); if (!light) e.setRadius(1, 0); e.render(V);
 			GpuFrame f; e.gpuFrame(f);
 			return (int)(gpuReferencePixel(f, (int)((wx - f.originX) / f.pixel), (int)((wy - f.originY) / f.pixel)) >> 24);
 		};
@@ -1674,7 +1722,7 @@ static void test_area_light() {
 			e.addObstacle(0, { 200, 0, 216, 400 });
 			e.addObstacle(0, { px, 100, px + 16, 116 });            // the "caster"
 			Light L = mk(1, 60, 200, 50); L.edge = 0; e.setLight(L);
-			e.setArea(1, 0.5f); e.setAreaFill(1, 0, true); e.render(V);
+			e.setArea(1, 0.5f); e.setAreaFill(1, 0); e.render(V);
 		};
 		Engine e(400, 400, S(2)); scene(e, 100);
 		GpuFrame f0; e.gpuFrame(f0);
@@ -1689,7 +1737,7 @@ static void test_area_light() {
 		sm.addObstacle(0, { 0, 120, 120, 128 }); sm.addObstacle(0, { 120, 0, 128, 128 });   // a 120 x 120 room in the corner
 		sm.addObstacle(0, { 30, 40, 46, 88 });                    // the caster (2 x 6 cells)
 		{ Light L = mk(1, 20, 20, 50); L.edge = 0; sm.setLight(L); }
-		sm.setArea(1, 0.5f); sm.setAreaFill(1, 0.5f, true); sm.render(V);
+		sm.setArea(1, 0.5f); sm.setAreaFill(1, 0.5f); sm.render(V);
 		{ GpuFrame t0; sm.gpuFrame(t0); }                          // the fill appears (fading in)
 		sm.advanceTime(1); sm.render(V); GpuFrame s0; sm.gpuFrame(s0);
 		int px = 30, partial = 0;
@@ -1704,7 +1752,7 @@ static void test_area_light() {
 		Engine wl(400, 400, S(2));
 		wl.addObstacle(0, { 200, 0, 216, 400 });
 		{ Light L = mk(1, 198, 200, 50); L.edge = 0; wl.setLight(L); }   // 2 px from the wall: its 8 px cell touches it
-		wl.setArea(1, 0.5f); wl.setAreaFill(1, 0, true); wl.render(V);
+		wl.setArea(1, 0.5f); wl.setAreaFill(1, 0); wl.render(V);
 		GpuFrame w0; wl.gpuFrame(w0); float c[3];
 		CHECK(gpuRegionValue(w0, 100, 200, c) > 0.45f && gpuRegionValue(w0, 300, 200, c) == 0);
 		std::uint64_t ver = w0.arRegionVersion;
@@ -1713,7 +1761,7 @@ static void test_area_light() {
 		Engine in(400, 400, S(2));
 		in.addObstacle(0, { 100, 100, 300, 300 });
 		{ Light L = mk(1, 200, 200, 50); L.edge = 0; in.setLight(L); }
-		in.setArea(1, 0.5f); in.setAreaFill(1, 0.3f, true); in.render(V);
+		in.setArea(1, 0.5f); in.setAreaFill(1, 0.3f); in.render(V);
 		GpuFrame n0; in.gpuFrame(n0);
 		for (int i = 0; i < 5; ++i) { in.advanceTime(1.0 / 60); in.render(V); GpuFrame n1; in.gpuFrame(n1); CHECK(n1.arRegionVersion == n0.arRegionVersion); }
 	}
@@ -1723,7 +1771,7 @@ static void test_area_light() {
 			e.addObstacle(0, { 200, 0, 216, 400 });                // room A 0..200, room B 216..400
 			Light A = mk(1, 60, 200, 100); A.edge = 0; e.setLight(A);
 			Light B = mk(2, 300, 200, 150); B.edge = 0; e.setLight(B);
-			e.setArea(1, 0.4f); e.setAreaFill(1, 0, true, hide); e.render(V);
+			e.setArea(1, 0.4f); e.setAreaFill(1, 0, hide); e.render(V);
 			GpuFrame f; e.gpuFrame(f);
 			CHECK(f.arHide == hide);
 			return (int)(gpuReferencePixel(f, (int)((wx - f.originX) / f.pixel), (int)((wy - f.originY) / f.pixel)) >> 24);
@@ -1735,7 +1783,7 @@ static void test_area_light() {
 	{   // walls read after the fill was made (far from the light) are drawn at once, and the fill follows them
 		Engine e(400, 400, S(2));
 		Light L = mk(1, 60, 200, 50); L.edge = 0; e.setLight(L);
-		e.setArea(1, 0.5f); e.setAreaFill(1, 0, true); e.render(V);
+		e.setArea(1, 0.5f); e.setAreaFill(1, 0); e.render(V);
 		GpuFrame f0; e.gpuFrame(f0); float c[3];
 		CHECK(gpuRegionValue(f0, 330, 200, c) > 0.45f);
 		e.addObstacle(0, { 200, 0, 216, 400 });                  // far beyond the light's radius

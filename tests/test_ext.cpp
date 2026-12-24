@@ -185,6 +185,7 @@ static void test_review_fixes() {
 		CHECK(x->NumberOfLights() == 3);
 		for (int i = 0; i < 10; ++i) x->CreateLightAtObject(-1, &a, 90, 100, 0, 0);
 		CHECK(x->NumberOfLights() == 4 && x->lx->engine.find(x->LastCreatedLightID())->shape == lumen::SHAPE_CIRCLE);
+		{ const int n0 = x->NumberOfLights(); for (int i = 0; i < 5; ++i) x->CreateLightAtObject(-1, &a, 0, 100, 0, 0); CHECK(x->NumberOfLights() == n0 + 1); x->RemoveLight(x->LastCreatedLightID()); }   // radius 0: one light too
 	}
 	{   // the light limit: no other light is attached or changed instead
 		RunObject self; auto x = start(self);
@@ -806,7 +807,7 @@ int main() {
 		x.CreateLightAtPosition(1, 200, 220, 100, 100);
 		for (int i = 0; i < 60; ++i) x.LumenHandle();
 		CHECK(!x.lx->engine.grid().solid(Bd, 810 / CELL, 320 / CELL));     // beyond the light's radius: not read
-		x.SetLightArea(1, 50, 0, 0, 0);
+		x.SetLightArea(1, 50, 0, 0);
 		for (int i = 0; i < 400 && !x.lx->engine.grid().solid(Bd, 810 / CELL, 320 / CELL); ++i) x.LumenHandle();
 		CHECK(x.lx->engine.grid().solid(Bd, 810 / CELL, 320 / CELL));      // within the window + 256: read
 		g_backdrops = savedBd; g_maskL = sl; g_maskT = st; g_maskR = sr; g_maskB = sb; g_colMaskFree = sf;
@@ -1157,6 +1158,9 @@ int main() {
 			x.CreateLightAtPosition(20, 510, 500, 70, 40);                        // updating keeps colour, fade, edge and Lumen layer
 			L = x.lx->engine.find(20);
 			CHECK(L->x == 510 && L->radius == 70 && L->color == 0x00FF00 && L->falloff == 3.0f && L->edge == 5.0f && L->layer == 1);
+			CHECK(x.LightShadows(20) == 1); x.SetLightShadows(20, 0); CHECK(x.LightShadows(20) == 0); x.SetLightShadows(20, 1);
+			CHECK(x.LightShadows(20) == 1 && x.LightShadows(99) == 0);
+			x.SetLightShadows(99, 0); CHECK(std::wcsstr(x.LastErrorMessage(), L"Light shadows: no such light") != nullptr);
 			x.SetLightDepthIntoWalls(20, 9); x.SetLightLumenLayer(20, 3);
 			L = x.lx->engine.find(20); CHECK(L->edge == 9.0f && L->layer == 3);
 			x.SetLightDepthIntoWalls(99, 1); CHECK(std::wcsstr(x.LastErrorMessage(), L"Depth into walls: no such light") != nullptr);
@@ -1216,10 +1220,10 @@ int main() {
 		x.SetLightDust(77, 0, 1, 2, 5, 9, -1, 50); x.SetLightHaze(77, 35, 0);
 		// performance: memory in MB (everything, and the light images of it) and the processor time of a frame
 		CHECK(x.TotalMemoryUse() > 0 && x.LightImageMemoryUse() >= 0 && x.LightImageMemoryUse() <= x.TotalMemoryUse() && x.ProcessingTimePerFrame() >= 0);
-		x.SetLightArea(77, 60, 0.3f, 0, 0); CHECK(std::fabs(x.LightArea(77) - 60) < 1e-3f && std::wcsstr(x.DebugInformation(), L"area light on 1") != nullptr);
-		x.SetLightArea(77, 500, 0.5f, 1, 1); CHECK(x.lx->engine.find(77)->areaHide); CHECK(x.lx->engine.find(77)->areaShadows && std::fabs(x.lx->engine.find(77)->areaFade - 0.5f) < 1e-6f);
+		x.SetLightArea(77, 60, 0.3f, 0); CHECK(std::fabs(x.LightArea(77) - 60) < 1e-3f && std::wcsstr(x.DebugInformation(), L"area light on 1") != nullptr);
+		x.SetLightArea(77, 500, 0.5f, 1); CHECK(x.lx->engine.find(77)->areaHide); CHECK(std::fabs(x.lx->engine.find(77)->areaFade - 0.5f) < 1e-6f);
 		x.SetLightSpill(77, 30); CHECK(std::fabs(x.LightSpill(77) - 30) < 1e-3f && std::wcsstr(x.DebugInformation(), L"light spill on 1") != nullptr); x.SetLightSpill(77, 0); CHECK(std::fabs(x.LightArea(77) - 100) < 1e-3f);
-		x.SetLightArea(12345, 3, 0, 0, 0); CHECK(std::wcsstr(x.LastErrorMessage(), L"Area light: no such light") != nullptr);
+		x.SetLightArea(12345, 3, 0, 0); CHECK(std::wcsstr(x.LastErrorMessage(), L"Area light: no such light") != nullptr);
 		x.SetLightSpill(12345, 3); CHECK(std::wcsstr(x.LastErrorMessage(), L"Light spill: no such light") != nullptr);
 		// global illumination: 0 to 100 and a reach, read back by the expressions
 		CHECK(x.GlobalIllumination() == 0 && std::wcsstr(x.DebugInformation(), L"global illumination off") != nullptr);

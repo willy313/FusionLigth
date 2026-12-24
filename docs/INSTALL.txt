@@ -143,12 +143,18 @@ What to report back
 Light shapes
 ------------
 Lights > Update light > Set light shape and size: Circle (radius), Ellipse (X and Y radius), Rectangle (X and Y radius,
-half its width and height), Cone (reach, width in degrees). "Set light rotation" turns ellipses, rectangles and cones
+half its width and height), Cone (reach, width in degrees). "Set light angle" turns ellipses, rectangles and cones
 (degrees, 0 = right, counter-clockwise, as Fusion's angles). "Set edge fade" fades the outline over that many pixels
 (0 = a hard outline). The shape is the area the light covers: shadows are still cast from the light's center. A cone
 casts only the rays inside it, so it is cheaper than a full light. "Create emissive light at object" makes the light
 come from an object's whole shape instead. Expressions: LightShape$(, LightReach(, LightRadiusX(, LightRadiusY(,
 LightConeWidth(, LightAngle(, LightEdgeFade(.
+
+Lights without shadows
+----------------------
+Lights > Update light > Enable / disable light shadows: with 0 the light shines through walls and objects, also when it
+is inside one, and it is faster (no shadow rays). For soft fill lights, a glow round the player, pickups or flashes. Its
+area light and light spill, and global illumination, still stop at walls. Expression: LightShadows(.
 
 Light effects
 -------------
@@ -160,8 +166,8 @@ Lights > Update light > Light effect:
   * Dust particles: specks lit only where the light reaches, drifting in three layers.
   * Area light: 0 to 100 percent of the light's brightness. The light also fills the whole enclosed space it is in,
     evenly, like a game where only the room the player is in is lit. A fade time cross-fades when the lit space
-    changes (a door opens); "casts shadows" 1 draws the light itself on top; "hide lights not in fill" 1 keeps
-    everything outside the fill dark.
+    changes (a door opens); "hide lights not in fill" 1 keeps everything outside the fill
+    dark. For only the fill, without the light itself, set the light's radius to 0.
   * Light spill: 0 to 100 percent. The light fills the open space within its radius by walking distance: round
     corners, through doorways, never through walls.
   * Lens flare: a glare, a star and ghosts along the line through the middle of the view; hidden when the light is

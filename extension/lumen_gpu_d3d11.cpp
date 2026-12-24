@@ -372,8 +372,7 @@ private:
 				}
 				if (any) { rec = (UINT)(layersData_.size() / 48) + 1; layersData_.insert(layersData_.end(), r, r + 48); }
 			}
-			c.shape = (UINT)L.sp.shape | (rec << 8) |
-			          ((UINT)(gpuAreaNoShadow(L) * 255.0f + 0.5f) << 24);   // an area light without shadows: its fill strength
+			c.shape = (UINT)L.sp.shape | (rec << 8);
 			c.softness = L.sp.softness; c.p0 = L.sp.p0; c.p1 = L.sp.p1; c.cosR = L.sp.cosR; c.sinR = L.sp.sinR;
 		}
 		if (!sendLayers(err)) return false;

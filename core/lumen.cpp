@@ -220,7 +220,7 @@ bool Engine::sameShape(const Light& a, const Light& b) {
 		layersSame(a, b) &&
 		// the effects: a change has to be drawn too (it was not: an area light showed only once the light moved)
 		a.shadowSoftness == b.shadowSoftness && a.haze == b.haze && a.area == b.area && a.areaFade == b.areaFade &&
-		a.areaShadows == b.areaShadows && a.areaHide == b.areaHide && a.spill == b.spill && a.hazeStreaks == b.hazeStreaks &&
+		a.shadows == b.shadows && a.areaHide == b.areaHide && a.spill == b.spill && a.hazeStreaks == b.hazeStreaks &&
 		a.dust == b.dust && a.dustSizeMin == b.dustSizeMin && a.dustSizeMax == b.dustSizeMax && a.dustSpeedMin == b.dustSpeedMin &&
 		a.dustSpeedMax == b.dustSpeedMax && a.dustDirection == b.dustDirection && a.dustBrightness == b.dustBrightness &&
 		a.flare == b.flare && a.flareSize == b.flareSize && a.flarePoints == b.flarePoints &&
@@ -277,11 +277,17 @@ const Light* Engine::find(int id) const { auto it = lights_.find(id); return it 
 	Light n = it->second; stmt; return setLight(n);
 
 bool Engine::setPosition(int id, float x, float y) { LUMEN_EDIT(id, n.x = x; n.y = y) }
+// A light's radius: 0 (or below) = the light itself is not drawn (only its area fill), else at least a pixel.
+static float lightRadius(float r) { return r > 0 ? std::max(1.0f, r) : 0.0f; }
 bool Engine::setRadius(int id, float r) {
 	// the reach; an ellipse or rectangle keeps its proportions
 	// (an emissive light: from its shape's edge)
 	if (const Light* L = find(id)) if (L->shape == SHAPE_EMISSIVE) { LUMEN_EDIT(id, n.emitRadius = std::max(1.0f, r); n.radius = emissiveReach(n)) }
-	LUMEN_EDIT(id, const float k = std::max(1.0f, r) / std::max(1.0f, n.radius); if (n.shape == SHAPE_ELLIPSE || n.shape == SHAPE_RECTANGLE) { n.sx *= k; n.sy *= k; } n.radius = std::max(1.0f, r))
+	r = lightRadius(r);
+	LUMEN_EDIT(id, if (r > 0 && (n.shape == SHAPE_ELLIPSE || n.shape == SHAPE_RECTANGLE)) {   // (at 0 it keeps its proportions for later)
+	               const float k = r / std::max(1.0f, n.shape == SHAPE_ELLIPSE ? std::max(n.sx, n.sy) : std::sqrt(n.sx * n.sx + n.sy * n.sy));
+	               n.sx *= k; n.sy *= k; }
+	           n.radius = r)
 }
 float Engine::emissiveReach(const Light& L) {
 	const float hx = L.emitImg ? L.emitImg->hotX : 0.5f, hy = L.emitImg ? L.emitImg->hotY : 0.5f;
@@ -294,12 +300,13 @@ bool Engine::setEmissive(int id, std::shared_ptr<const LightImage> image, float 
 	           n.glow = std::max(0.0f, std::min(1.0f, glow)); n.emitPerPixel = perPixel; n.radius = emissiveReach(n))
 }
 bool Engine::setShape(int id, int shape, float a, float b) {
+	const bool none = !(a > 0) && (shape == SHAPE_CIRCLE || shape == SHAPE_CONE || !(b > 0));   // radius 0: see lightRadius
 	a = std::max(1.0f, a); b = std::max(1.0f, b);
 	{ auto e = lights_.find(id); if (e != lights_.end() && e->second.emitImg) { e->second.emitImg.reset(); touched_.insert(id); } }   // (no longer emissive)
-	if (shape == SHAPE_ELLIPSE) { LUMEN_EDIT(id, n.shape = SHAPE_ELLIPSE; n.sx = a; n.sy = b; n.radius = std::max(a, b)) }
-	if (shape == SHAPE_RECTANGLE) { LUMEN_EDIT(id, n.shape = SHAPE_RECTANGLE; n.sx = a; n.sy = b; n.radius = std::sqrt(a * a + b * b)) }
-	if (shape == SHAPE_CONE) { LUMEN_EDIT(id, n.shape = SHAPE_CONE; n.radius = a; n.sx = std::min(360.0f, b); n.sy = 0) }
-	LUMEN_EDIT(id, n.shape = SHAPE_CIRCLE; n.radius = a; n.sx = n.sy = 0)
+	if (shape == SHAPE_ELLIPSE) { LUMEN_EDIT(id, n.shape = SHAPE_ELLIPSE; n.sx = a; n.sy = b; n.radius = none ? 0.0f : std::max(a, b)) }
+	if (shape == SHAPE_RECTANGLE) { LUMEN_EDIT(id, n.shape = SHAPE_RECTANGLE; n.sx = a; n.sy = b; n.radius = none ? 0.0f : std::sqrt(a * a + b * b)) }
+	if (shape == SHAPE_CONE) { LUMEN_EDIT(id, n.shape = SHAPE_CONE; n.radius = none ? 0.0f : a; n.sx = std::min(360.0f, b); n.sy = 0) }
+	LUMEN_EDIT(id, n.shape = SHAPE_CIRCLE; n.radius = none ? 0.0f : a; n.sx = n.sy = 0)
 }
 bool Engine::setRotation(int id, float degrees) {
 	degrees = std::fmod(degrees, 360.0f); if (degrees < 0) degrees += 360.0f;
@@ -377,9 +384,10 @@ void Engine::setGlobalIllumination(float strength, float reach) {
 	if (st != giStrength_ || re != giReach_) { giStrength_ = st; giReach_ = re; dirty_ = true; }
 }
 bool Engine::setShadowSoftness(int id, float px) { LUMEN_EDIT(id, n.shadowSoftness = std::max(0.0f, std::min(255.0f, px))) }
-bool Engine::setAreaFill(int id, float fadeSeconds, bool shadows, bool hideOutside) {
-	LUMEN_EDIT(id, n.areaFade = std::max(0.0f, std::min(60.0f, fadeSeconds)); n.areaShadows = shadows; n.areaHide = hideOutside)
+bool Engine::setAreaFill(int id, float fadeSeconds, bool hideOutside) {
+	LUMEN_EDIT(id, n.areaFade = std::max(0.0f, std::min(60.0f, fadeSeconds)); n.areaHide = hideOutside)
 }
+bool Engine::setShadows(int id, bool on) { LUMEN_EDIT(id, n.shadows = on) }
 bool Engine::setSpill(int id, float amount) { LUMEN_EDIT(id, n.spill = std::max(0.0f, std::min(1.0f, amount))) }
 bool Engine::setLightHeight(int id, float px) { LUMEN_EDIT(id, n.height = std::max(0.0f, std::min((float)kMaxHeight, std::round(px)))) }
 void Engine::advanceTime(double seconds) {
@@ -507,7 +515,7 @@ void Engine::gpuFrame(GpuFrame& f) {
 		g.haze = std::round(std::min(1.0f, std::max(0.0f, L->haze)) * 255.0f) / 255.0f;
 		g.area = std::round(std::min(1.0f, std::max(0.0f, L->area)) * 255.0f) / 255.0f;
 		g.spill = std::round(std::min(1.0f, std::max(0.0f, L->spill)) * 255.0f) / 255.0f;
-		g.areaShadows = L->areaShadows; g.areaHide = L->areaHide;
+		g.areaHide = L->areaHide;
 		lightFx(*L, g.haze, time_, g.fx);
 		g.rays = std::min(c.rays, kGpuMaxRays); g.hits = c.hits.empty() ? nullptr : c.hits.data(); g.hitsVersion = c.hitsVersion;
 		if (!g.hits && !gpuRays_) g.rays = 0;
@@ -554,7 +562,7 @@ void Engine::gpuFrame(GpuFrame& f) {
 		const float ox = (std::max)(0.0f, std::fabs(g.x - viewCX_) - viewW_ * 0.5f), oy = (std::max)(0.0f, std::fabs(g.y - viewCY_) - viewH_ * 0.5f);
 		float vis = 1 - (std::min)(1.0f, std::sqrt(ox * ox + oy * oy) / (std::max)(16.0f, S * 0.5f));
 		if (vis <= 0) continue;
-		const RayGrids rg = rayGrids(*L);
+		const RayGrids rg = L->shadows ? rayGrids(*L) : RayGrids();   // (no shadows: nothing covers it)
 		int open = 0;
 		for (int sy = -1; sy <= 1; ++sy)
 			for (int sx = -1; sx <= 1; ++sx) {
@@ -840,7 +848,7 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 		const Light* L = find(g.id);
 		changes = changesFor(L);
 		char pk[160];
-		std::snprintf(pk, sizeof pk, "%d:%.4f:%.4f:%06x:%d:%d;", g.id, g.area, g.brightness, (unsigned)g.color, g.areaShadows ? 1 : 0, g.areaHide ? 1 : 0);
+		std::snprintf(pk, sizeof pk, "%d:%.4f:%.4f:%06x:%d;", g.id, g.area, g.brightness, (unsigned)g.color, g.areaHide ? 1 : 0);
 		params += pk;
 		AreaRegion R; { auto it = regions_.find(g.id); if (it != regions_.end()) R = std::move(it->second); }
 		int sx = (int)std::floor(g.x / cell) - f.arX, sy = (int)std::floor(g.y / cell) - f.arY;
@@ -1334,8 +1342,7 @@ float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) con
 	float lit = 0;
 	for (const auto& kv : lights_) {
 		const Light& L = kv.second;
-		if (!L.enabled || (onlyLight >= 0 && kv.first != onlyLight) || lightCovered(L)) continue;
-		if (L.area > 0 && !L.areaShadows) continue;   // an area light without shadows: only its fill shows
+		if (!L.enabled || (onlyLight >= 0 && kv.first != onlyLight) || (L.shadows && lightCovered(L))) continue;
 		const float dx = x - L.x, dy = y - L.y, dist = std::sqrt(dx * dx + dy * dy);
 		if (dist >= L.radius) continue;
 		const ShapeParams sp = makeShapeParams(L.shape, L.radius, L.sx, L.sy, L.rotation, L.softness, L.falloff);
@@ -1351,7 +1358,8 @@ float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) con
 		const float ang = std::atan2(dy, dx);
 		float vis;
 		const float shadowSoft = std::round(std::min(255.0f, std::max(0.0f, L.shadowSoftness)));
-		if (shadowSoft > 0) {                         // soft shadow: as gpuLightValue, rays across the penumbra
+		if (!L.shadows) vis = 1;
+		else if (shadowSoft > 0) {                    // soft shadow: as gpuLightValue, rays across the penumbra
 			const float W = std::min(0.6f, 2 * shadowSoft / std::max(dist, 1.0f));
 			float hb = kInf;
 			for (int t = -3; t <= 3; ++t) { const float h = ray(ang + t / 3.0f * W); if (h < dist && h < hb) hb = h; }
@@ -1366,7 +1374,7 @@ float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) con
 				vis = sum / 8;
 			}
 		} else vis = std::min(1.0f, std::max(0.0f, (ray(ang) + tol - dist) / soft));
-		if (vis > 0 && L.height > 0) {                // a short shadow (heights)
+		if (vis > 0 && L.height > 0 && L.shadows) {                // a short shadow (heights)
 			float ph = 0;                             // on top of a short object (the one measured): shortTopVis
 			const RayGrids g = rayGrids(L);
 			const int kind = g.cell((int)std::floor(x / C), (int)std::floor(y / C), ph);
@@ -1531,11 +1539,11 @@ RayHit Engine::castRay(const RayGrids& g, const Light& L, float dx, float dy, fl
 void Engine::computeLight(const Light& L, Cache& c, bool castRays) {
 	const float C = (float)grid_.cell();
 	c.x = L.x; c.y = L.y; c.radius = L.radius; c.brightness = L.brightness; c.falloff = L.falloff; c.edge = L.edge; c.layer = L.layer;
-	c.shape = L.shape; c.sx = L.sx; c.sy = L.sy; c.rotation = L.rotation; c.softness = L.softness; c.height = L.height;
+	c.shape = L.shape; c.sx = L.sx; c.sy = L.sy; c.rotation = L.rotation; c.softness = L.softness; c.height = L.height; c.shadows = L.shadows;
 	c.valid = true;
 	c.own = ownObjectCells(L);
 	c.hits.clear(); c.shortHits.clear(); c.rays = 0;
-	const RayGrids grids = rayGrids(L);
+	const RayGrids grids = L.shadows && L.radius > 0 ? rayGrids(L) : RayGrids();   // (no rays: lit without shadows)
 	if (grids.any()) {
 		const int N = std::min(s_.maxRays, std::max(32, (int)std::ceil(2 * kPi * L.radius / s_.divisor)));
 		c.rays = N;
@@ -1629,11 +1637,16 @@ bool Engine::render(const View& v) {
 	for (auto& kv : lights_) {
 		const Light& L = kv.second;
 		if (!L.enabled) continue;
-		if (lightCovered(L)) { covered.insert(L.id); continue; }       // inside a wall or an object: no light at all
-		const int gx0 = (int)std::floor((L.x - L.radius) / d), gx1 = (int)std::floor((L.x + L.radius) / d);
-		const int gy0 = (int)std::floor((L.y - L.radius) / d), gy1 = (int)std::floor((L.y + L.radius) / d);
+		if (L.shadows && lightCovered(L)) { covered.insert(L.id); continue; }       // inside a wall or an object: no light at all
+		if (L.radius <= 0 && L.area <= 0 && L.flare <= 0) continue;    // radius 0: nothing of it to draw
+		// (an area light fills its space as far as the fill's grid goes, however small the light itself is)
+		// (and a lens flare fades out up to half its size off screen)
+		const float reach = std::max({ L.radius, L.area > 0 ? kAreaRegionMargin : 0.0f, L.flare > 0 ? L.flareSize * 0.5f : 0.0f });
+		const int gx0 = (int)std::floor((L.x - reach) / d), gx1 = (int)std::floor((L.x + reach) / d);
+		const int gy0 = (int)std::floor((L.y - reach) / d), gy1 = (int)std::floor((L.y + reach) / d);
 		if (gx1 < ox_ || gx0 >= ox_ + gw_ || gy1 < oy_ || gy0 >= oy_ + gh_) continue;
 		if (!wallsReady_) shownIds_.insert(L.id);
+		else if (!L.shadows && L.area <= 0 && L.spill <= 0) { shownIds_.insert(L.id); waitedFor_.erase(L.id); }   // (walls change nothing for it)
 		else if (!shownIds_.count(L.id)) {                // a new light: not before the walls in its reach are read
 			const float R = L.radius + L.edge;
 			if (!wallsReady_(IRect{ (int)std::floor(L.x - R), (int)std::floor(L.y - R), (int)std::ceil(L.x + R), (int)std::ceil(L.y + R) }) &&

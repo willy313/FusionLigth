@@ -172,11 +172,10 @@ In the order of the action menu.
   - Float: Fastest speed in pixels per second
   - Float: Drift direction in degrees (0 = right, 90 = up, -1 = no drift)
   - Float: Brightness in percent of the light (0 to 100)
-- **Area light**: Set area light of light <Light ID> to <Area light in percent of the brightness> percent, fade <Fade in seconds when the room changes, e.g. a door opens> s, casts shadows <Casts shadows>, hide lights not in fill <Hide lights not in fill>
+- **Area light**: Set area light of light <Light ID> to <Area light in percent of the brightness> percent, fade <Fade in seconds when the room changes, e.g. a door opens> s, hide lights not in fill <Hide lights not in fill>
   - Integer: Light ID
-  - Float: Area light in percent of the brightness (0 = off): fills the whole room the light is in
+  - Float: Area light in percent of the brightness (0 = off): fills the whole room. For only the fill, set the light's radius to 0
   - Float: Fade in seconds when the room changes, e.g. a door opens (0 = at once)
-  - Integer: Casts shadows (1 = on, 0 = off: only the even fill)
   - Integer: Hide lights not in fill (1 = on: all outside the fill is dark, 0 = off)
 - **Light spill**: Set light spill of light <Light ID> to <Light spill in percent of the brightness> percent
   - Integer: Light ID
@@ -187,6 +186,9 @@ In the order of the action menu.
   - Float: Size of the glare in pixels (4 to 2048; 64 = default)
   - Integer: Star points (0 = no star, up to 16; 6 = default)
 - *Walls and shadows*
+- **Enable / disable light shadows**: Set shadows of light <Light ID> on: <On or off>
+  - Integer: Light ID
+  - Integer: On or off (1 = on, 0 = off: it shines through walls and objects, and is faster)
 - **Set light depth into walls**: Set depth into walls of light <Light ID> to <Depth into walls in pixels: how far it lights the wall faces>
   - Integer: Light ID
   - Float: Depth into walls in pixels: how far it lights the wall faces (0 = none)
@@ -347,6 +349,7 @@ In the order of the action menu.
 - **Light spill**: `LightSpill(Light ID)` returns Float
 - **Lens flare**: `LightLensFlare(Light ID)` returns Float
 - **Emissive glow**: `LightGlow(Light ID)` returns Float
+- **Shadows enabled**: `LightShadows(Light ID)` returns Integer
 - **Depth into walls**: `LightDepthIntoWalls(Light ID)` returns Float
 - **Light height**: `LightHeight(Light ID)` returns Float
 - **Object height**: `ObjectHeight(Fixed value of the object)` returns Float

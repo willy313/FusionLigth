@@ -33,7 +33,7 @@ static int createLight(Extension& e, int id, float x, float y, float radius, flo
 	if (ex) l = *ex;
 	else { l.color = S.defaultColor; l.falloff = S.defaultFalloff; l.edge = S.defaultEdge; l.layer = 0; }
 	l.id = id; l.x = x; l.y = y;
-	if (isNew) l.radius = (std::max)(1.0f, radius);
+	if (isNew) l.radius = radius > 0 ? (std::max)(1.0f, radius) : 0.0f;   // (0: only its area fill shows)
 	l.brightness = (std::max)(0.0f, brightness / 100.0f);
 	if (!S.engine.setLight(l)) { S.lastError = "Light limit reached (" + std::to_string(S.engine.settings().maxLights) + " lights per Lumen object)"; return -1; }
 	if (!isNew) S.engine.setRadius(id, radius);          // as Set light shape sees it: an ellipse, a rectangle or an emissive light changes with it
@@ -80,7 +80,7 @@ static int createLightOn(Extension& e, int id, RunObject* obj, float radius, flo
 		// of each other, the game slowing to a crawl). So a new light (ID -1) is not added to an object that already has
 		// one while Fusion is at its object limit, nor anywhere when it would be the same as one the object has.
 		// (LastCreatedLightID then gives the object's light.)
-		int has = S.engine.findAttached(fixed, offX, offY, (std::max)(1.0f, radius), emissive);   // (on any Lumen layer: it may have been changed)
+		int has = S.engine.findAttached(fixed, offX, offY, emissive || radius > 0 ? (std::max)(1.0f, radius) : 0.0f, emissive);   // (on any Lumen layer: it may have been changed)
 		if (has < 0 && objectLimitReached(e)) {
 			has = S.engine.lightOn(fixed);
 			if (has >= 0) S.lastError = "Create light on object: Fusion's object limit reached, no light added to an object that has one";
@@ -231,12 +231,13 @@ void Extension::SetLightDust(int p0, float p1, float p2, float p3, float p4, flo
 	if (!lx->engine.setDust(p0, p1, p2, p3, p4, p5, p6, p7 / 100.0f)) fail(*lx, "Dust particles: no such light", p0);
 }
 
-void Extension::SetLightArea(int p0, float p1, float p2, int p3, int p4) {
-	if (!lx->engine.setArea(p0, p1 / 100.0f) || !lx->engine.setAreaFill(p0, p2, p3 != 0, p4 != 0)) fail(*lx, "Area light: no such light", p0);
+void Extension::SetLightArea(int p0, float p1, float p2, int p3) {
+	if (!lx->engine.setArea(p0, p1 / 100.0f) || !lx->engine.setAreaFill(p0, p2, p3 != 0)) fail(*lx, "Area light: no such light", p0);
 }
 
 void Extension::SetLightSpill(int p0, float p1) { if (!lx->engine.setSpill(p0, p1 / 100.0f)) fail(*lx, "Light spill: no such light", p0); }
 void Extension::SetLightLensFlare(int p0, float p1, float p2, int p3) { if (!lx->engine.setLensFlare(p0, p1 / 100.0f, p2, p3)) fail(*lx, "Lens flare: no such light", p0); }
+void Extension::SetLightShadows(int p0, int p1) { if (!lx->engine.setShadows(p0, p1 != 0)) fail(*lx, "Light shadows: no such light", p0); }
 void Extension::SetLightDepthIntoWalls(int p0, float p1) { if (!lx->engine.setEdge(p0, p1)) fail(*lx, "Depth into walls: no such light", p0); }
 void Extension::SetGlobalIllumination(float p0, float p1, float p2) { lx->engine.setGlobalIllumination(p0 / 100.0f, p1 > 0 ? p1 : 160.0f); lx->engine.setGiDepth(p2); }
 
@@ -465,7 +466,7 @@ bool Extension::LightExists(int p0) { return lx->engine.find(p0) != nullptr; }
 bool Extension::LightIsInsideObstacle(int p0) {
 	const lumen::Light* l = lx->engine.find(p0);
 	if (!l) return false;
-	return lx->engine.lightCovered(*l);   // as drawn: a covered light gives no light (Engine::lightCovered)
+	return lx->engine.lightCovered(*l);   // where it is, also with its shadows off (then it shines there all the same)
 }
 
 // How lit one instance is, 0 to 100 (where: 0 = hot spot, 1 = the middle of its box, 2 = the most lit of its box's corners
@@ -567,6 +568,7 @@ float Extension::LightRadiusY(int p0) {
 
 float Extension::LightConeWidth(int p0) { auto* l = lx->engine.find(p0); return l && l->shape == lumen::SHAPE_CONE ? l->sx : 0.0f; }
 float Extension::LightAngle(int p0) { auto* l = lx->engine.find(p0); return l ? l->rotation : 0.0f; }
+int Extension::LightShadows(int p0) { auto* l = lx->engine.find(p0); return l && l->shadows ? 1 : 0; }
 int Extension::LightEnabled(int p0) { auto* l = lx->engine.find(p0); return l && l->enabled ? 1 : 0; }
 float Extension::LightBrightness(int p0) { auto* l = lx->engine.find(p0); return l ? l->brightness * 100.0f : 0.0f; }
 int Extension::LightColor(int p0) { auto* l = lx->engine.find(p0); return l ? (int)toColorRef(l->color) : 0; }

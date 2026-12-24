@@ -481,7 +481,6 @@ float LightValue(uint row, float2 w, out float3 rgb)
 {
 	const LightData L = gLights[row];
 	rgb = float3(1, 1, 1);
-	if (((L.c.z >> 24) & 0xFF) != 0) return 0;   // gpuAreaNoShadow: an area light without shadows, only its fill shows
 	const float2 dv = w - L.a.xy;
 	const float dist = length(dv);
 	if (dist >= L.a.z) return 0;

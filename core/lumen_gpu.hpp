@@ -338,7 +338,6 @@ struct GpuLight {
 	float shadowSoft = 0;                // soft shadow: light size in whole pixels, 0..255 (0 = hard)
 	float haze = 0;                      // haze veil, 0..1 in steps of 1/255
 	float area = 0;                      // area light (the whole enclosed space, filled on the processor), 0..1 in steps of 1/255
-	bool areaShadows = true;             // area light: false = only its fill shows, the light itself is not drawn
 	bool areaHide = false;               // area light: all light outside its fill is hidden
 	float spill = 0;                     // light spill (within the radius, by walking), 0..1 in steps of 1/255
 	// haze streaks and dust (lightFx in lumen.cpp, notes above fxHash): 16 values, all 0 when the light has neither (the card then skips them)
@@ -741,11 +740,9 @@ inline float gpuRayAt(const float* hits, int rays, float fpos) {
 	return hits[k];
 }
 
-inline float gpuAreaNoShadow(const GpuLight& L);
 // One light's contribution at frame pixel (wx, wy): its brightness there (0..1, after shape, shadow, soft shadow and light
 // images) and its colour (rgb, 0..1, projection included). Shared by the pixel shader and the global illumination seeds.
 inline float gpuLightValue(const GpuFrame& f, const GpuLight& L, float wx, float wy, float rgb[3]) {
-	if (gpuAreaNoShadow(L) > 0) { rgb[0] = rgb[1] = rgb[2] = 1; return 0; }   // an area light without shadows: only its fill shows
 	const float kPi = 3.14159265358979f;
 	const float dx = wx - L.x, dy = wy - L.y, dist = std::sqrt(dx * dx + dy * dy);
 	if (dist >= L.radius) return 0;
@@ -1093,12 +1090,6 @@ inline float gpuRegionCover(const GpuFrame& f, float wx, float wy) {
 			tw += w; o += w * (a - 1) / 254.0f;
 		}
 	return tw > 0.0001f ? (std::min)(1.0f, (std::max)(0.0f, o / tw)) : 0.0f;
-}
-// An area light without shadows (only its fill shows, the light itself is not drawn): its fill strength as the card gets
-// it (8 bits), 0 for any other light.
-inline float gpuAreaNoShadow(const GpuLight& L) {
-	if (L.area <= 0 || L.areaShadows) return 0;
-	return std::round((std::min)(1.0f, L.area * (std::min)(1.0f, L.brightness)) * 255.0f) / 255.0f;
 }
 // The fill at frame pixel (wx, wy): brightness (0..1) and colour; it fades out over the last arFade pixels of walking.
 inline float gpuAreaValue(const GpuFrame& f, const std::vector<float>& g, float wx, float wy, float rgb[3]) {

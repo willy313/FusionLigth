@@ -36,7 +36,6 @@ need("int4 gArRect;" in hlsl and "float4 gArP;" in hlsl and "static_assert(sizeo
 need('"AreaSeedPS"' in asm and '"AreaStepPS"' in asm and '"AreaBlurPS"' in asm and "kAreaBlurPasses" in d3d and "constexpr int kAreaBlurPasses" in hpp,
      "area light shaders compiled; smoothing passes as in the reference")
 need("L.spill * 255.0f" in d3d and "<< 24);   // light spill" in d3d and "(L.c.y >> 24) & 0xFF" in hlsl, "light spill strength packed above the haze (bits 24-31 of the solid mask)")
-need("gpuAreaNoShadow(L) * 255.0f" in d3d and "(L.c.z >> 24) & 0xFF" in hlsl, "area light without shadows: its fill strength in bits 24-31 of the shape word on both sides")
 need("PSGetConstantBuffers(0, 7, psCB)" in d3d and "PSSetConstantBuffers(0, 7, psCB)" in d3d, "the 7 constant buffers used are saved and restored")
 need("SHAPE_EMISSIVE = 4" in hpp and "(L.c.z & 0xFF) == 4" in hlsl and "(l.emissive ? 4u : 0u)" in d3d and "(fl & 4) != 0" in hlsl and
      "e[8] = l.emitRadius; e[9] = l.emitScale; e[10] = l.glow;" in d3d, "emissive lights: shape 4, their shape image flagged 4 in layer 0, its values in entry 2")
