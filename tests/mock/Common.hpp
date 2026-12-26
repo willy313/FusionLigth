@@ -92,6 +92,7 @@ struct sMask {                       // header of a Fusion collision mask; rows 
 struct Stretch { int dx, dy, dw, dh, sx, sy, sw, sh; BlitMode mode; ULONG flags; };
 extern std::vector<Stretch> g_stretches;
 extern int g_renderBegins, g_renderEnds;
+extern int g_waiting;   // stretches Fusion has collected but not sent to the card yet: BeginRendering sends them
 class cSurface {
 public:
 	// Content: 'X' opaque, '.' transparent. alphaRows: 255/0 per pixel when the surface has an alpha plane.
@@ -131,10 +132,10 @@ public:
 	BOOL HasAlpha() { return hasAlphaPlane; }
 	void Delete() { rows.clear(); valid = false; }
 	int GetDriver() const { return 7; }                       // (SurfaceDriver::Direct3D11 in the real SDK)
-	int BeginRendering(BOOL, int) { ++g_renderBegins; return 1; }
+	int BeginRendering(BOOL, int) { ++g_renderBegins; g_waiting = 0; return 1; }
 	void EndRendering() { ++g_renderEnds; }
 	BOOL Stretch(cSurface&, int dx, int dy, int dw, int dh, int sx, int sy, int sw, int sh, BlitMode m, BlitOp, long, ULONG flags) {
-		g_stretches.push_back({ dx, dy, dw, dh, sx, sy, sw, sh, m, flags }); return TRUE;
+		++g_waiting; g_stretches.push_back({ dx, dy, dw, dh, sx, sy, sw, sh, m, flags }); return TRUE;
 	}
 	void Create(int w, int h, cSurface* proto) { rows.assign(h, std::string(w, 'X')); type = proto ? proto->type : 0; valid = proto != nullptr; pixelKey = 0; }
 	void CreateAlpha() { hasAlphaPlane = true; alphaFromImage = false; }    // "a completely transparent alpha channel"

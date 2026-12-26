@@ -15,7 +15,7 @@
 #include <iterator>
 #include <string>
 
-std::vector<Stretch> g_stretches; int g_renderBegins = 0, g_renderEnds = 0;
+std::vector<Stretch> g_stretches; int g_renderBegins = 0, g_renderEnds = 0, g_waiting = 0;
 std::map<int, MockBankImage> g_bank; int g_bankLocks = 0, g_bankOpen = 0, g_alphaOpen = 0, g_bufferOpen = 0, g_maskCalls = 0, g_copies = 0, g_colourRows = 0, g_pixelReads = 0;
 int g_maskLayout = 2; bool g_maskInverted = false;
 static const std::map<std::string, std::wstring> kDefaultProps = {
@@ -46,10 +46,13 @@ struct MockGpu : lumen::GpuRenderer {
 	}
 	std::string describe() const override { return "mock Direct3D 11"; }
 	lumen::GpuBloom bl; int blooms = 0, bloomOffs = 0; bool bloomFail = false;
+	int unfinished = 0; bool noted = false;                   // bloom on a picture Fusion had not sent completely
+	void bloomTarget() override { noted = g_waiting > 0; }    // (the frame is noted before it is sent)
 	bool bloom(const lumen::GpuBloom& b, std::string& err) override {
 		if (b.strength <= 0) { ++bloomOffs; return true; }
 		if (bloomFail) { err = "no picture (test)"; return false; }
-		bl = b; ++blooms; return true;
+		if (g_waiting || !noted) ++unfinished;
+		bl = b; ++blooms; noted = false; return true;
 	}
 	// the drawn lightmap at frame point (x, y): ARGB, alpha = darkness
 	std::uint32_t at(float x, float y) const {
@@ -1246,14 +1249,15 @@ int main() {
 			auto draw = [&]() { x.LumenHandle(); x.LumenDisplay(); };
 			draw(); CHECK(g_gpu && g_gpu->blooms == 0 && g_gpu->bloomOffs == 0);
 			x.SetBloom(150, 60, 100); CHECK(std::fabs(x.Bloom() - 150) < 1e-3f && std::fabs(x.BloomBrightness() - 60) < 1e-3f && x.BloomSize() == 100);
-			draw(); draw(); CHECK(g_gpu->blooms == 2 && g_gpu->bl.strength == 1.5f && g_gpu->bl.winW == 640 && g_gpu->bl.ditherSteps == 0);
+			{ const int passes = g_gpu->renders; draw(); draw(); CHECK(g_gpu->renders <= passes + 1 && g_gpu->unfinished == 0 && x.lx->gfx->flusher); }   // the lightmap drawn anew or not
+			CHECK(g_gpu->blooms == 2 && g_gpu->bl.strength == 1.5f && g_gpu->bl.winW == 640 && g_gpu->bl.ditherSteps == 0);
 			CHECK(std::wcsstr(x.DebugInformation(), L"bloom 150 percent, from 60, size 100 px, drawn") != nullptr);
 			g_gpu->bloomFail = true; for (int i = 0; i < 70; ++i) draw();
 			CHECK(std::wcsstr(x.LastErrorMessage(), L"Bloom is not drawn: no picture (test)") != nullptr && g_gpu->blooms == 2);
 			g_gpu->bloomFail = false; draw(); CHECK(g_gpu->blooms == 2);          // given up ...
 			x.SetBloom(9999, -5, 9999); draw(); CHECK(g_gpu->blooms == 3 && x.Bloom() == 500 && x.BloomBrightness() == 0 && x.BloomSize() == 256);   // ... until set again
 			x.SetBloom(std::nanf(""), std::nanf(""), std::nanf("")); CHECK(x.Bloom() == 0);
-			draw(); draw(); CHECK(g_gpu->blooms == 3 && g_gpu->bloomOffs == 1);
+			draw(); draw(); CHECK(g_gpu->blooms == 3 && g_gpu->bloomOffs == 1 && !x.lx->gfx->flusher && g_gpu->unfinished == 0);
 			// dithering: one lightmap pixel per dot, shown unsmoothed; the picture on screen keeps its own size until the next one
 			x.SetDithering(5, 6); CHECK(x.DitheringSteps() == 5 && x.DitheringPatternSize() == 6 && std::wcsstr(x.DebugInformation(), L"dithering 5 steps, pattern 6 px") != nullptr);
 			g_stretches.clear(); x.LumenDisplay();

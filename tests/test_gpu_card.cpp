@@ -142,7 +142,10 @@ static void bloomScene(const std::string& name, GpuBloom b, int x, int y, int tw
 	}
 	b.winW = (float)w; b.winH = (float)h;
 	Target t(tw, th, &px); t.bind(x, y, w, h);
+	r->bloomTarget();
+	Target other(16, 16); other.bind(0, 0, 16, 16);                                                    // the frame is remembered, whatever is bound since
 	const bool ok = r->bloom(b, err);
+	{ ID3D11RenderTargetView* now = nullptr; g_ctx->OMGetRenderTargets(1, &now, nullptr); CHECK(now == other.rtv); if (now) now->Release(); }
 	CHECK(ok); if (!ok) { std::printf("%s: %s\n", name.c_str(), err.c_str()); return; }
 	const BloomPicture ref = bloomReference(in, b);
 	const auto out = t.read();
@@ -188,6 +191,7 @@ int main(int argc, char** argv) {
 	std::string err;
 	auto r = createD3D11Renderer(g_dev, g_ctx, err);
 	g_ctx->OMSetRenderTargets(0, nullptr, nullptr);
+	r->bloomTarget();
 	CHECK(r && !r->bloom(b, err) && !err.empty());                                                     // nothing bound: said, not a crash
 	std::printf("%d checks, %d failed\n", g_checks, g_fail);
 	return g_fail ? 1 : 0;

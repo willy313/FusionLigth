@@ -110,6 +110,7 @@ class D3D11Renderer final : public GpuRenderer {
 public:
 	D3D11Renderer(ID3D11Device* d, ID3D11DeviceContext* c) : dev_(d), ctx_(c) { dev_->AddRef(); ctx_->AddRef(); }
 	~D3D11Renderer() override {
+		release(bloomRtv_);
 		release(vs_); release(ps_); release(rayVs_); release(rayPs_); release(cbFrame_); release(cbLights_); release(cbFx_); release(cbFlare_); release(cbRays_); release(rs_); release(dss_);
 		release(hitsRtv_); release(giSeedPs_); release(giStepPs_); release(giBlurPs_); release(cbGi_);
 		release(depthColPs_); release(depthRowPs_); release(depthSmPs_);
@@ -128,22 +129,30 @@ public:
 		release(ctx_); release(dev_);
 	}
 
+	void bloomTarget() override {
+		release(bloomRtv_);
+		ctx_->OMGetRenderTargets(1, &bloomRtv_, nullptr);
+		UINT n = 1; bloomVp_ = {};
+		ctx_->RSGetViewports(&n, &bloomVp_);
+		if (!n) release(bloomRtv_);
+	}
 	bool bloom(const GpuBloom& b, std::string& err) override {
 		if (b.strength <= 0) { bloom_.freeTextures(); return true; }
 		SavedState st;
 		st.save(ctx_);
 		bool ok = false;
-		if (!st.rtv || !st.vpCount) err = "no picture bound to draw on";
+		if (!bloomRtv_) err = "no picture bound to draw on";
 		else {
 			ctx_->IASetInputLayout(nullptr);
 			ctx_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 			ctx_->GSSetShader(nullptr, nullptr, 0);
 			ctx_->RSSetState(rs_);
 			ctx_->OMSetDepthStencilState(dss_, 0);
-			ok = bloom_.draw(ctx_, vs_, st.rtv, st.vp[0], b, err);
+			ok = bloom_.draw(ctx_, vs_, bloomRtv_, bloomVp_, b, err);
 			ID3D11ShaderResourceView* none[2] = { nullptr, nullptr };
 			ctx_->PSSetShaderResources(0, 2, none);
 		}
+		release(bloomRtv_);                                    // (not kept: Fusion remakes its frame when the window's size changes)
 		st.restore(ctx_);
 		return ok;
 	}
@@ -903,6 +912,7 @@ private:
 
 	ID3D11Device* dev_; ID3D11DeviceContext* ctx_;
 	BloomD3D11 bloom_{ dev_ };
+	ID3D11RenderTargetView* bloomRtv_ = nullptr; D3D11_VIEWPORT bloomVp_ = {};   // from bloomTarget() to bloom()
 	D3D_FEATURE_LEVEL level_ = D3D_FEATURE_LEVEL_10_0;
 	ID3D11VertexShader* vs_ = nullptr; ID3D11PixelShader* ps_ = nullptr;
 	ID3D11Buffer* cbFrame_ = nullptr; ID3D11Buffer* cbLights_ = nullptr;

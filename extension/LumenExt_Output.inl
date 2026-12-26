@@ -96,18 +96,24 @@ static bool gpuSetup(LumenState& S, cSurface* fs) {
 	return true;
 }
 
-// The Fusion render-target texture the renderer draws into, sized to the lightmap.
-static bool gpuTarget(LumenGfx& G, cSurface* fs, int w, int h) {
-	if (G.target && G.targetW == w && G.targetH == h) return true;
-	G.target.reset();
+// A Fusion render-target texture; null and the reason in note if it cannot be made.
+static std::unique_ptr<cSurface, CSurfaceDelete> newTarget(cSurface* fs, int w, int h, std::string& note) {
 	cSurface* proto = nullptr;
 	if (!GetSurfacePrototype(&proto, 32, (int)SurfaceType::HWA_RenderTargetTexture, fs->GetDriver()) || !proto) {
-		G.note = "no render target prototype (driver " + std::to_string(fs->GetDriver()) + ")"; return false;
+		note = "no render target prototype (driver " + std::to_string(fs->GetDriver()) + ")"; return nullptr;
 	}
 	std::unique_ptr<cSurface, CSurfaceDelete> rt(new cSurface());
 	rt->Create(w, h, proto);
-	if (!rt->IsValid()) { G.note = "render target not created"; return false; }
-	G.target = std::move(rt); G.targetW = w; G.targetH = h;
+	if (!rt->IsValid()) { note = "render target not created"; return nullptr; }
+	return rt;
+}
+// The one the renderer draws into, sized to the lightmap.
+static bool gpuTarget(LumenGfx& G, cSurface* fs, int w, int h) {
+	if (G.target && G.targetW == w && G.targetH == h) return true;
+	G.target.reset();
+	G.target = newTarget(fs, w, h, G.note);
+	if (!G.target) return false;
+	G.targetW = w; G.targetH = h;
 	return true;
 }
 
@@ -175,22 +181,27 @@ static void showLightmap(Extension& e, LumenState& S, Surface& D) {
 	G.target->Stretch(*D.surf, tx, ty, G.mw * d, G.mh * d, 0, 0, G.mw, G.mh, BMODE_TRANSP, BOP_COPY, 0, flags);
 }
 
-// Bloom, right after the lightmap: Fusion's frame is still bound on the card then, with everything below Lumen drawn on it.
+// Bloom, right after the lightmap, over everything below Lumen. Fusion collects what objects draw and sends it to the card
+// later: the lightmap just stretched and the objects below it may still be waiting, and the picture on the card is then
+// not finished. BeginRendering on another surface makes Fusion send all of it (seen in Fusion: without this, what glowed
+// changed with whether the lightmap was drawn anew in that frame). bloomTarget() notes the frame before.
 // LIMITATION: objects in front of Lumen are drawn later and do not glow.
-static void showBloom(Extension& e, LumenState& S) {
+static void showBloom(Extension& e, LumenState& S, Surface& D) {
 	LumenGfx& G = *S.gfx;
 	std::string err;
 	if (S.bloom.strength <= 0) {
 		if (G.bloomOn && G.gpu) G.gpu->bloom(lumen::GpuBloom(), err);   // switched off: frees its textures
-		G.bloomOn = false; G.bloomFails = 0; G.bloomNote = "off";
+		G.flusher.reset(); G.bloomOn = false; G.bloomFails = 0; G.bloomNote = "off";
 		return;
 	}
-	if (!G.gpu || G.bloomFails >= 60) return;                             // (about a second of failures: given up until set again)
+	if (!G.gpu || !D.surf || G.bloomFails >= 60) return;                             // (about a second of failures: given up until set again)
 	lumen::GpuBloom b = S.bloom;
 	b.camX = (float)e.rhPtr->get_WindowX(); b.camY = (float)e.rhPtr->get_WindowY(); b.winW = (float)S.winW; b.winH = (float)S.winH;
 	b.ditherSteps = S.engine.ditherSteps(); b.pattern = S.engine.ditherPattern();
 	G.bloomOn = true;
-	if (G.gpu->bloom(b, err)) { G.bloomFails = 0; G.bloomNote = "drawn"; return; }
+	if (!G.flusher) G.flusher = newTarget(D.surf, 16, 16, err);
+	if (G.flusher) { G.gpu->bloomTarget(); G.flusher->BeginRendering(TRUE, 0); G.flusher->EndRendering(); }
+	if (G.flusher && G.gpu->bloom(b, err)) { G.bloomFails = 0; G.bloomNote = "drawn"; return; }
 	G.bloomNote = "not drawn: " + err;
 	if (++G.bloomFails == 60) { S.lastError = "Bloom is not drawn: " + err; crumb("bloom: " + G.bloomNote); }
 }

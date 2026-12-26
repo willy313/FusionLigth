@@ -253,7 +253,7 @@ REFLAG Extension::LumenDisplay() {
 	Surface& D = frameSurface(*this, S);
 	++S.draws;
 	showLightmap(*this, S, D);
-	showBloom(*this, S);
+	showBloom(*this, S, D);
 	return (REFLAG)0;
 }
 

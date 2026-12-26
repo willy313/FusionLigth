@@ -483,8 +483,10 @@ public:
 	// Draws the frame into the render target currently bound on the device context (Fusion's BeginRendering).
 	virtual bool render(const GpuFrame& f, std::string& error) = 0;
 	virtual std::string describe() const = 0;
-	// Bloom over the picture on the render target bound now, in its viewport (Fusion's frame, right after Lumen drew on
-	// it). Strength 0: draws nothing and frees what bloom held.
+	// Bloom, in two calls. bloomTarget() remembers the render target bound now and its viewport: Fusion's frame. bloom()
+	// draws over the picture on it, once everything meant for it has been sent to the card (see showBloom). Strength 0:
+	// draws nothing and frees what bloom held.
+	virtual void bloomTarget() {}
 	virtual bool bloom(const GpuBloom&, std::string& error) { error = "not available"; return false; }
 	// How long the graphics card took for Lumen's pass, in ms, averaged over recent frames (measured with timestamp queries,
 	// read a few frames later so nothing waits for the card). Negative until a measurement arrived.
