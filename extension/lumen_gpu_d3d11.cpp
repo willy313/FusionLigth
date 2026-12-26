@@ -22,6 +22,8 @@
 #include "lumen_gpu_arseed_ps.h"   // g_LumenAreaSeedPS: area lights, seeds
 #include "lumen_gpu_arstep_ps.h"   // g_LumenAreaStepPS: area lights, one walking step
 #include "lumen_gpu_arblur_ps.h"   // g_LumenAreaBlurPS: area lights, smoothing
+#include "lumen_gpu_depthcol_ps.h" // g_LumenDepthColumnPS: the walls' depth map, down the columns
+#include "lumen_gpu_depthrow_ps.h" // g_LumenDepthRowPS: ... and across the rows
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -38,7 +40,8 @@ struct FrameCB {
 	float ambR, ambG, ambB, pad0;
 	INT maskX, maskY, maskW, maskH;
 	float backdropHeight; UINT heights; float fxOn, shortMax;   // fxOn: 1 = cbFx_ holds the haze streaks and dust (b5); shortMax: the tallest short caster
-	UINT flareCount; float pad[3];   // lens flares in cbFlare_ (b6; 0: not bound)
+	UINT flareCount;                 // lens flares in cbFlare_ (b6; 0: not bound)
+	INT depthX, depthY, depthSteps;  // the walls' depth map (0 steps: not made)
 };
 static_assert(sizeof(FrameCB) == 96, "matches cbuffer Frame");
 struct LightCB {
@@ -57,13 +60,13 @@ static_assert(sizeof(RayCB) == 16 + 4 * kGpuMaxLights, "matches cbuffer Rays");
 struct GiCB {
 	INT giX, giY, giW, giH;
 	float cell, strength, decay, decayDiag;
-	float depth, decayKnight, pad1, pad2;
+	float depth, decayKnight, depthFade, pad;
 };
 static_assert(sizeof(GiCB) == 48, "matches cbuffer GI");
 struct ArCB {
 	INT arX, arY, arW, arH;
 	float cell, fade, depth, on;
-	float now, pad0, pad1, pad2;
+	float now, depthFade, pad0, pad1;
 };
 static_assert(sizeof(ArCB) == 48, "matches cbuffer Area");
 
@@ -71,7 +74,7 @@ static_assert(sizeof(ArCB) == 48, "matches cbuffer Area");
 struct SavedState {
 	ID3D11InputLayout* layout = nullptr; D3D11_PRIMITIVE_TOPOLOGY topo = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
 	ID3D11VertexShader* vs = nullptr; ID3D11PixelShader* ps = nullptr; ID3D11GeometryShader* gs = nullptr;
-	ID3D11Buffer* psCB[7] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr }; ID3D11Buffer* vsCB[3] = { nullptr, nullptr, nullptr }; ID3D11ShaderResourceView* psSRV[17] = {}; ID3D11SamplerState* psSmp[2] = {};
+	ID3D11Buffer* psCB[7] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr }; ID3D11Buffer* vsCB[3] = { nullptr, nullptr, nullptr }; ID3D11ShaderResourceView* psSRV[18] = {}; ID3D11SamplerState* psSmp[2] = {};
 	ID3D11RasterizerState* rs = nullptr; D3D11_VIEWPORT vp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]; UINT vpCount = 0;
 	ID3D11BlendState* bs = nullptr; FLOAT blendFactor[4] = { 0, 0, 0, 0 }; UINT sampleMask = 0xFFFFFFFF;
 	ID3D11DepthStencilState* dss = nullptr; UINT stencilRef = 0;
@@ -79,7 +82,7 @@ struct SavedState {
 	void save(ID3D11DeviceContext* c) {
 		c->IAGetInputLayout(&layout); c->IAGetPrimitiveTopology(&topo);
 		c->VSGetShader(&vs, nullptr, nullptr); c->PSGetShader(&ps, nullptr, nullptr); c->GSGetShader(&gs, nullptr, nullptr);
-		c->PSGetConstantBuffers(0, 7, psCB); c->VSGetConstantBuffers(0, 3, vsCB); c->PSGetShaderResources(0, 17, psSRV); c->PSGetSamplers(0, 2, psSmp);
+		c->PSGetConstantBuffers(0, 7, psCB); c->VSGetConstantBuffers(0, 3, vsCB); c->PSGetShaderResources(0, 18, psSRV); c->PSGetSamplers(0, 2, psSmp);
 		c->RSGetState(&rs); vpCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE; c->RSGetViewports(&vpCount, vp);
 		c->OMGetBlendState(&bs, blendFactor, &sampleMask); c->OMGetDepthStencilState(&dss, &stencilRef);
 		c->OMGetRenderTargets(1, &rtv, &dsv);
@@ -87,7 +90,7 @@ struct SavedState {
 	void restore(ID3D11DeviceContext* c) {
 		c->IASetInputLayout(layout); c->IASetPrimitiveTopology(topo);
 		c->VSSetShader(vs, nullptr, 0); c->PSSetShader(ps, nullptr, 0); c->GSSetShader(gs, nullptr, 0);
-		c->PSSetConstantBuffers(0, 7, psCB); c->VSSetConstantBuffers(0, 3, vsCB); c->PSSetShaderResources(0, 17, psSRV); c->PSSetSamplers(0, 2, psSmp);
+		c->PSSetConstantBuffers(0, 7, psCB); c->VSSetConstantBuffers(0, 3, vsCB); c->PSSetShaderResources(0, 18, psSRV); c->PSSetSamplers(0, 2, psSmp);
 		c->RSSetState(rs); if (vpCount) c->RSSetViewports(vpCount, vp);
 		c->OMSetBlendState(bs, blendFactor, sampleMask); c->OMSetDepthStencilState(dss, stencilRef);
 		c->OMSetRenderTargets(1, &rtv, dsv);
@@ -102,6 +105,8 @@ public:
 	~D3D11Renderer() override {
 		release(vs_); release(ps_); release(rayVs_); release(rayPs_); release(cbFrame_); release(cbLights_); release(cbFx_); release(cbFlare_); release(cbRays_); release(rs_); release(dss_);
 		release(hitsRtv_); release(giSeedPs_); release(giStepPs_); release(giBlurPs_); release(cbGi_);
+		release(depthColPs_); release(depthRowPs_);
+		for (int i = 0; i < 2; ++i) { release(dpRtv_[i]); release(dpSrv_[i]); release(dpTex_[i]); }
 		release(arSeedPs_); release(arStepPs_); release(arBlurPs_); release(cbAr_);
 		for (int i = 0; i < 2; ++i) { release(arRtv_[i]); release(arSrv_[i]); release(arTex_[i]); }
 		release(regSrv_); release(regTex_); release(prevSrv_); release(prevTex_); release(timeSrv_); release(timeTex_);
@@ -150,6 +155,9 @@ public:
 		        SUCCEEDED(dev_->CreatePixelShader(g_LumenAreaStepPS, sizeof(g_LumenAreaStepPS), nullptr, &arStepPs_)) &&
 		        SUCCEEDED(dev_->CreatePixelShader(g_LumenAreaBlurPS, sizeof(g_LumenAreaBlurPS), nullptr, &arBlurPs_)) &&
 		        SUCCEEDED(dev_->CreateBuffer(&bd, nullptr, &cbAr_));
+		// the walls' depth map (optional: without it bounced light, area light and light spill end at the walls)
+		depthOk_ = SUCCEEDED(dev_->CreatePixelShader(g_LumenDepthColumnPS, sizeof(g_LumenDepthColumnPS), nullptr, &depthColPs_)) &&
+		           SUCCEEDED(dev_->CreatePixelShader(g_LumenDepthRowPS, sizeof(g_LumenDepthRowPS), nullptr, &depthRowPs_));
 		D3D11_RASTERIZER_DESC rd = {};
 		rd.FillMode = D3D11_FILL_SOLID; rd.CullMode = D3D11_CULL_NONE; rd.DepthClipEnable = TRUE;
 		if (FAILED(dev_->CreateRasterizerState(&rd, &rs_))) { err = "rasterizer state not created"; return false; }
@@ -182,6 +190,7 @@ public:
 	std::uint64_t memoryBytes() const override {
 		return (std::uint64_t)kGpuRayRow * hitsRows_ * 4 + (std::uint64_t)maskW_ * maskH_ * 2 + (std::uint64_t)tilesW_ * tilesH_ * 8 +
 			(std::uint64_t)indexCap_ * 2 + sizeof(FrameCB) + sizeof(LightCB) * kGpuMaxLights + (cbFx_ ? sizeof(float) * 16 * kGpuMaxLights : 0) + (cbFlare_ ? sizeof(float) * 4 * (1 + 2 * kGpuMaxFlares) : 0) + imageBytes() + (std::uint64_t)layersCap_ * 16 + (std::uint64_t)giW_ * giH_ * 8 * 2 + (std::uint64_t)arTexW_ * arTexH_ * 8 * 2 +
+			(std::uint64_t)dpTexW_ * dpTexH_ * 8 * 2 +               // (the walls' depth map)
 			(std::uint64_t)kGpuRayRow * shRows_ * kShortFloats * 4;   // (the short shadows' texture)
 	}
 	std::string stats() const override {
@@ -290,6 +299,8 @@ private:
 		fc.ambR = ((f.ambientColor >> 16) & 0xFF) / 255.0f; fc.ambG = ((f.ambientColor >> 8) & 0xFF) / 255.0f; fc.ambB = (f.ambientColor & 0xFF) / 255.0f;
 		fc.maskX = f.maskX; fc.maskY = f.maskY; fc.maskW = f.fillMask ? f.maskW : 0; fc.maskH = f.fillMask ? f.maskH : 0;
 		fc.heights = heights ? 1u : 0u; fc.backdropHeight = heights ? f.backdropHeight : 0.0f; fc.shortMax = heights ? f.shortMax : 0.0f;
+		const bool depthMap = f.depthSteps > 0 && f.fillMask && depthOk_ && ensureDepth(f.depthW, f.depthH);
+		fc.depthX = f.depthX; fc.depthY = f.depthY; fc.depthSteps = depthMap ? f.depthSteps : 0;
 		fxOn_ = false;   // haze streaks or dust on any light: their values go to cbFx_ (made the first time they are used)
 		for (int i = 0; i < n && !fxOn_; ++i) fxOn_ = f.lights[i].fx[0] > 0 || f.lights[i].fx[1] > 0;
 		if (fxOn_ && !cbFx_) {
@@ -372,7 +383,7 @@ private:
 				}
 				if (any) { rec = (UINT)(layersData_.size() / 48) + 1; layersData_.insert(layersData_.end(), r, r + 48); }
 			}
-			c.shape = (UINT)L.sp.shape | (rec << 8);
+			c.shape = (UINT)L.sp.shape | (rec << 8) | ((UINT)(std::min)(255.0f, (std::max)(0.0f, L.edgeFade)) << 24);   // fade of the depth into walls
 			c.softness = L.sp.softness; c.p0 = L.sp.p0; c.p1 = L.sp.p1; c.cosR = L.sp.cosR; c.sinR = L.sp.sinR;
 		}
 		if (!sendLayers(err)) return false;
@@ -451,7 +462,7 @@ private:
 		giSteps_ = 0;
 		if (f.giStrength > 0 && f.giW > 0 && f.giH > 0 && giOk_ && ensureGi(f.giW, f.giH)) {
 			gc.giX = f.giX; gc.giY = f.giY; gc.giW = f.giW; gc.giH = f.giH;
-			gc.cell = f.giCell; gc.strength = f.giStrength; gc.decay = f.giDecay; gc.decayDiag = std::pow(f.giDecay, 1.41421356f); gc.depth = f.giDepth; gc.decayKnight = std::pow(f.giDecay, 2.23606798f);
+			gc.cell = f.giCell; gc.strength = f.giStrength; gc.decay = f.giDecay; gc.decayDiag = std::pow(f.giDecay, 1.41421356f); gc.depth = f.giDepth; gc.depthFade = f.giDepthFade; gc.decayKnight = std::pow(f.giDecay, 2.23606798f);
 			ctx_->UpdateSubresource(cbGi_, 0, nullptr, &gc, 0, 0);
 			passBytes_ += sizeof gc;
 			ID3D11ShaderResourceView* none6[6] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
@@ -540,7 +551,7 @@ private:
 			if (fading) ++fadeFrames_;
 		}
 		if (f.arW > 0 && f.arH > 0 && arOk_ && (f.arSteps > 0 || regResult) && (f.arSteps == 0 || ensureArea(f.arW, f.arH))) {
-			ac.arX = f.arX; ac.arY = f.arY; ac.arW = f.arW; ac.arH = f.arH; ac.cell = f.arCell; ac.fade = f.arFade; ac.depth = f.arDepth;
+			ac.arX = f.arX; ac.arY = f.arY; ac.arW = f.arW; ac.arH = f.arH; ac.cell = f.arCell; ac.fade = f.arFade; ac.depth = f.arDepth; ac.depthFade = f.arDepthFade;
 			ac.on = (float)((f.arSteps > 0 ? 1 : 0) | (regResult ? 2 : 0) | (regResult && f.arHide ? 4 : 0) | (fading ? 8 : 0));
 			ac.now = f.arNow;
 			ctx_->UpdateSubresource(cbAr_, 0, nullptr, &ac, 0, 0);
@@ -574,10 +585,29 @@ private:
 			ctx_->OMSetRenderTargets(1, &noRt, nullptr);
 			arResult = arSrv_[cur]; arSteps_ = f.arSteps; arResultTex = arTex_[cur];
 		}
+		if (depthMap) {
+			// the walls' depth map, two passes from the obstacle map: down the columns, then across the rows
+			ID3D11ShaderResourceView* noDepth = nullptr;
+			ctx_->PSSetShaderResources(17, 1, &noDepth);
+			ctx_->VSSetShader(vs_, nullptr, 0); ctx_->PSSetShader(depthColPs_, nullptr, 0);
+			ctx_->PSSetConstantBuffers(0, 1, &cbFrame_);
+			ctx_->PSSetShaderResources(1, 1, &maskSrv_);
+			D3D11_VIEWPORT dvp = { 0, 0, (FLOAT)f.depthW, (FLOAT)f.depthH, 0, 1 };
+			ctx_->RSSetViewports(1, &dvp);
+			ctx_->OMSetRenderTargets(1, &dpRtv_[0], nullptr);
+			ctx_->Draw(3, 0);
+			ctx_->OMSetRenderTargets(1, &dpRtv_[1], nullptr);      // (first, so the first texture is no longer written)
+			ctx_->PSSetShaderResources(17, 1, &dpSrv_[0]);
+			ctx_->PSSetShader(depthRowPs_, nullptr, 0);
+			ctx_->Draw(3, 0);
+			ID3D11RenderTargetView* noRt = nullptr;
+			ctx_->OMSetRenderTargets(1, &noRt, nullptr);
+			ctx_->PSSetShaderResources(17, 1, &dpSrv_[1]);         // read by the shading pass
+		}
 		{   // this pass's bounced light and light spill: copied back for light amounts when asked (refreshGridCopies)
 			giLast_.tex = giResultTex && f.giW > 0 && f.giH > 0 ? giResultTex : nullptr;
 			giLast_.meta = GpuGridCopy(); GpuGridCopy& gm = giLast_.meta;
-			gm.x = f.giX; gm.y = f.giY; gm.w = f.giW; gm.h = f.giH; gm.cell = f.giCell; gm.strength = f.giStrength; gm.depth = f.giDepth;
+			gm.x = f.giX; gm.y = f.giY; gm.w = f.giW; gm.h = f.giH; gm.cell = f.giCell; gm.strength = f.giStrength; gm.depth = f.giDepth; gm.depthFade = f.giDepthFade;
 			++giLast_.version;
 			spillLast_.tex = arResultTex && f.arW > 0 && f.arH > 0 ? arResultTex : nullptr;
 			spillLast_.meta = GpuGridCopy(); GpuGridCopy& sm = spillLast_.meta;
@@ -602,8 +632,8 @@ private:
 		ctx_->OMSetRenderTargets(1, &rtv, nullptr);
 		ctx_->Draw(3, 0);
 		if (tm) { ctx_->End(tm->end); ctx_->End(tm->disjoint); tm->pending = true; }
-		ID3D11ShaderResourceView* none[17] = {};
-		ctx_->PSSetShaderResources(0, 17, none);
+		ID3D11ShaderResourceView* none[18] = {};
+		ctx_->PSSetShaderResources(0, 18, none);
 		st.restore(ctx_);
 		return true;
 	}
@@ -769,14 +799,14 @@ private:
 	// The two grid textures of area lights or global illumination (16-bit float RGBA, render targets: the passes go back and
 	// forth between them), kept while the size fits. usedW, usedH: the part this pass uses. False: not made, and ok off.
 	bool ensureGridPair(ID3D11Texture2D* (&tex)[2], ID3D11ShaderResourceView* (&srv)[2], ID3D11RenderTargetView* (&rtv)[2],
-	                    int& texW, int& texH, int& usedW, int& usedH, bool& ok, int w, int h) {
+	                    int& texW, int& texH, int& usedW, int& usedH, bool& ok, int w, int h, DXGI_FORMAT format = DXGI_FORMAT_R16G16B16A16_FLOAT) {
 		usedW = w; usedH = h;
 		if (tex[0] && w <= texW && h <= texH) return true;
 		auto drop = [&] { for (int i = 0; i < 2; ++i) { release(rtv[i]); release(srv[i]); release(tex[i]); } texW = texH = 0; };
 		drop();
 		D3D11_TEXTURE2D_DESC td = {};
 		td.Width = (UINT)w; td.Height = (UINT)h; td.MipLevels = 1; td.ArraySize = 1;
-		td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;
+		td.Format = format; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;
 		td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
 		for (int i = 0; i < 2; ++i)
 			if (FAILED(dev_->CreateTexture2D(&td, nullptr, &tex[i])) || FAILED(dev_->CreateShaderResourceView(tex[i], nullptr, &srv[i])) ||
@@ -785,6 +815,7 @@ private:
 		return true;
 	}
 	bool ensureArea(int w, int h) { return ensureGridPair(arTex_, arSrv_, arRtv_, arTexW_, arTexH_, arW_, arH_, arOk_, w, h); }
+	bool ensureDepth(int w, int h) { int uw = 0, uh = 0; return ensureGridPair(dpTex_, dpSrv_, dpRtv_, dpTexW_, dpTexH_, uw, uh, depthOk_, w, h, DXGI_FORMAT_R16G16B16A16_UINT); }
 	bool ensureGi(int w, int h) { return ensureGridPair(giTex_, giSrv_, giRtv_, giTexW_, giTexH_, giW_, giH_, giOk_, w, h); }
 	// ---- heights: the short casters' map (as the mask, 32 bits a cell) and the short shadows per ray (as the ray texture,
 	// 2 floats a ray), made when heights are first used
@@ -851,6 +882,9 @@ private:
 	ID3D11PixelShader* arSeedPs_ = nullptr; ID3D11PixelShader* arStepPs_ = nullptr; ID3D11PixelShader* arBlurPs_ = nullptr; ID3D11Buffer* cbAr_ = nullptr;
 	ID3D11Texture2D* arTex_[2] = { nullptr, nullptr }; ID3D11ShaderResourceView* arSrv_[2] = { nullptr, nullptr }; ID3D11RenderTargetView* arRtv_[2] = { nullptr, nullptr };
 	bool arOk_ = false; int arW_ = 0, arH_ = 0, arTexW_ = 0, arTexH_ = 0, arSteps_ = 0;
+	ID3D11PixelShader* depthColPs_ = nullptr; ID3D11PixelShader* depthRowPs_ = nullptr; bool depthOk_ = false;   // the walls' depth map
+	ID3D11Texture2D* dpTex_[2] = { nullptr, nullptr }; ID3D11ShaderResourceView* dpSrv_[2] = { nullptr, nullptr }; ID3D11RenderTargetView* dpRtv_[2] = { nullptr, nullptr };
+	int dpTexW_ = 0, dpTexH_ = 0;
 	ID3D11Texture2D* regTex_ = nullptr; ID3D11ShaderResourceView* regSrv_ = nullptr; int regW_ = 0, regH_ = 0;   // mode 1 fill
 	std::uint64_t regVersion_ = ~0ull; std::vector<std::uint32_t> regBytes_; long regUploads_ = 0, regPartial_ = 0;
 	// ---- grids copied back for light amounts (Engine::lightLevel): copied in the frame after one was asked for, collected

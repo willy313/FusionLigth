@@ -79,6 +79,7 @@ struct Light {
 	float areaFade = 0.3f;       // area light: seconds the fill takes to change when the lit space changes (0 = at once)
 	bool areaHide = false;       // area light: everything outside its fill is dark (other lights, spill, bounced light)
 	float spill = 0;             // light spill: 0..1 of its brightness, filling the open space within its radius by walking
+	float edgeFade = 0;          // depth into walls (edge): over its last edgeFade pixels the light fades out (0 = a sharp end)
 	bool shadows = true;         // false: it casts no shadows: it shines through and inside everything, and needs no shadow rays
 	                             // (its area fill and light spill still stop at walls)
 	float height = 0;            // how high above the floor it hangs, pixels (0 = no height: every shadow caster is full height
@@ -223,7 +224,7 @@ public:
 	bool setFalloff(int id, float f);
 	bool setEnabled(int id, bool on);
 	bool setColor(int id, uint32_t rgb);
-	bool setEdge(int id, float px);
+	bool setEdge(int id, float px, float fade = 0);   // depth into walls (0..64) and the last pixels of it over which it fades out
 	// Shapes: circle (a = radius), ellipse / rectangle (a, b = X and Y radius), cone (a = reach, b = width in degrees).
 	bool setShape(int id, int shape, float a, float b = 0);
 	bool setRotation(int id, float degrees);

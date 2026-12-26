@@ -1160,10 +1160,11 @@ int main() {
 			CHECK(L->x == 510 && L->radius == 70 && L->color == 0x00FF00 && L->falloff == 3.0f && L->edge == 5.0f && L->layer == 1);
 			CHECK(x.LightShadows(20) == 1); x.SetLightShadows(20, 0); CHECK(x.LightShadows(20) == 0); x.SetLightShadows(20, 1);
 			CHECK(x.LightShadows(20) == 1 && x.LightShadows(99) == 0);
+			x.SetLightDepthIntoWalls(20, 30, 12); CHECK(x.LightDepthIntoWalls(20) == 30 && x.LightDepthFade(20) == 12 && x.LightDepthFade(99) == 0);
 			x.SetLightShadows(99, 0); CHECK(std::wcsstr(x.LastErrorMessage(), L"Light shadows: no such light") != nullptr);
-			x.SetLightDepthIntoWalls(20, 9); x.SetLightLumenLayer(20, 3);
+			x.SetLightDepthIntoWalls(20, 9, 4); x.SetLightLumenLayer(20, 3);
 			L = x.lx->engine.find(20); CHECK(L->edge == 9.0f && L->layer == 3);
-			x.SetLightDepthIntoWalls(99, 1); CHECK(std::wcsstr(x.LastErrorMessage(), L"Depth into walls: no such light") != nullptr);
+			x.SetLightDepthIntoWalls(99, 1, 4); CHECK(std::wcsstr(x.LastErrorMessage(), L"Depth into walls: no such light") != nullptr);
 			x.SetLightLumenLayer(99, 1); CHECK(std::wcsstr(x.LastErrorMessage(), L"Lumen layer: no such light") != nullptr);
 			RunObject c2 = makeObj(0x30003, 600, 600, 20, 20, 10, 10); x.Runtime.objects[c2.fixed] = &c2;
 			x.AddShadowAtObject(&c2); x.SetObjectLumenLayer(&c2, 1); x.AddShadowAtRectangle(700, 700, 10, 10, 1); x.LumenHandle();

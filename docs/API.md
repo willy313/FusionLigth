@@ -189,9 +189,10 @@ In the order of the action menu.
 - **Enable / disable light shadows**: Set shadows of light <Light ID> on: <On or off>
   - Integer: Light ID
   - Integer: On or off (1 = on, 0 = off: it shines through walls and objects, and is faster)
-- **Set light depth into walls**: Set depth into walls of light <Light ID> to <Depth into walls in pixels: how far it lights the wall faces>
+- **Set light depth into walls**: Set depth into walls of light <Light ID> to <Depth into walls in pixels: how far it lights the wall faces>, fade <Fade in pixels: the last part of that depth fades to dark>
   - Integer: Light ID
   - Float: Depth into walls in pixels: how far it lights the wall faces (0 = none, up to 64)
+  - Float: Fade in pixels: the last part of that depth fades to dark (0 = a sharp edge, the depth or more = from the surface)
 
 #### Lights > Global light effects
 - **Set global illumination**: Set global illumination to <Strength in percent of the light hitting walls> percent, reach <Reach in pixels> px, depth into walls <Depth into walls in pixels>
@@ -351,6 +352,7 @@ In the order of the action menu.
 - **Emissive glow**: `LightGlow(Light ID)` returns Float
 - **Shadows enabled**: `LightShadows(Light ID)` returns Integer
 - **Depth into walls**: `LightDepthIntoWalls(Light ID)` returns Float
+- **Depth into walls fade**: `LightDepthFade(Light ID)` returns Float
 - **Light height**: `LightHeight(Light ID)` returns Float
 - **Object height**: `ObjectHeight(Fixed value of the object)` returns Float
 - **Backdrop height**: `BackdropHeight()` returns Float

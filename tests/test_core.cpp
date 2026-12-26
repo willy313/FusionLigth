@@ -1784,6 +1784,65 @@ static void test_area_light() {
 				CHECK(run(0, hide, roomH, 200, 200.0f + roomH + 30) == 255);
 			}
 	}
+	{   // fade of the depth into walls: full, then falling to nothing at the depth; round the corners; the same for all lights
+		struct Out { int c; float level; };
+		auto run = [](int kind, float depth, float fade, float wx, float wy) {   // kind 0: area light, 1: hides the rest, 2: the light itself
+			Engine e(400, 400, S(2));
+			e.addObstacle(0, { 0, 200, 400, 400 }); e.addObstacle(0, { 200, 0, 400, 200 });   // a room 0..200 x 0..200: a corner at 200, 200
+			Light L = mk(1, 104, 104, 400, 0, 0.7f); L.falloff = 0; e.setLight(L); CHECK(e.setEdge(1, depth, fade));
+			if (kind < 2) { e.setRadius(1, 0); e.setArea(1, 1); e.setAreaFill(1, 0, kind == 1); }
+			e.render(V); GpuFrame f; e.gpuFrame(f);
+			Out o; o.c = (int)(gpuReferencePixel(f, (int)((wx - f.originX) / f.pixel), (int)((wy - f.originY) / f.pixel)) >> 24);
+			o.level = e.lightLevel(wx, wy);
+			CHECK(std::fabs(o.level - (1 - o.c / 255.0f)) < 0.05f);              // the light amount agrees
+			return o;
+		};
+		for (int kind : { 0, 1, 2 }) {
+			const float full = run(kind, 64, 0, 105, 205).level;
+			CHECK(std::fabs(full - 0.7f) < 0.03f && std::fabs(run(kind, 64, 0, 105, 255).level - full) < 0.03f);   // no fade: a sharp end
+			CHECK(std::fabs(run(kind, 64, 32, 105, 225).level - full) < 0.03f);                                  // before the fade
+			CHECK(std::fabs(run(kind, 64, 32, 105, 249).level - full * 15 / 32) < 0.05f);                        // in the middle of it
+			CHECK(run(kind, 64, 32, 105, 262).level < 0.08f && run(kind, 64, 32, 105, 275).level == 0);
+			CHECK(std::fabs(run(kind, 64, 64, 105, 233).level - full * 31 / 64) < 0.05f);                        // fade = depth: from the surface
+			CHECK(std::fabs(run(kind, 32, 64, 105, 217).level - run(kind, 32, 32, 105, 217).level) < 1e-6f);     // more than the depth: as the depth
+		}
+		// the corner: as far from the room's corner as straight in, not a square step
+		CHECK(std::fabs(run(0, 64, 64, 223, 223).level - run(0, 64, 64, 105, 233).level) < 0.04f);
+		CHECK(run(0, 64, 0, 241, 241).level > 0.6f && run(0, 64, 0, 251, 251).level == 0);
+		Engine e(400, 400, S(2)); Light L = mk(1, 100, 100, 100); L.edge = 20; e.setLight(L); e.render(V);
+		CHECK(e.setEdge(1, 20, 10) && e.render(V) && !e.render(V) && e.find(1)->edgeFade == 10);                 // a new fade is drawn
+		CHECK(e.setEdge(1, 1e30f, 1e30f) && e.find(1)->edge == kMaxWallDepth && e.find(1)->edgeFade == kMaxWallDepth);
+		GpuFrame f; e.gpuFrame(f); CHECK(f.depthSteps == 0);                     // nothing fills open space: no depth map
+	}
+	{   // an area light reaches the frame's edges as bright as the middle (it had a dark rim there)
+		for (bool hide : { false, true })
+			for (int div : { 1, 2, 4 }) {
+				Engine e(400, 400, S(div));
+				Light L = mk(1, 200, 200, 100, 0, 0.7f); e.setLight(L); e.setRadius(1, 0); e.setArea(1, 1); e.setAreaFill(1, 0, hide);
+				e.render(V); GpuFrame f; e.gpuFrame(f);
+				auto at = [&](float wx, float wy) { return (int)(gpuReferencePixel(f, (int)((wx - f.originX) / f.pixel), (int)((wy - f.originY) / f.pixel)) >> 24); };
+				const int m = at(200, 200);
+				CHECK(m < 90);
+				for (float k : { -2.0f, 1.0f, 5.0f, 9.0f, 20.0f })   // (just outside too: the picture is smoothed when shown larger)
+					CHECK(std::abs(at(k, 200) - m) <= 1 && std::abs(at(399 - k, 200) - m) <= 1 && std::abs(at(200, k) - m) <= 1 && std::abs(at(200, 399 - k) - m) <= 1 && std::abs(at(k, k) - m) <= 1);
+			}
+	}
+	{   // the walls' depth map: the shader's two passes find what gpuNearestOpen finds
+		const int N = 40, R = 8; std::vector<int> g((size_t)N * N); unsigned s = 7;
+		for (int& c : g) { s = s * 1103515245u + 12345u; c = (s >> 16) % 100 < 80; }
+		auto solid = [&](int x, int y) { return x < 0 || y < 0 || x >= N || y >= N || g[(size_t)y * N + x] != 0; };
+		auto column = [&](int x, int y, int sy) { for (int n = 0; n <= R; ++n) if (gpuOpenSource(solid, x, y + sy * n)) return n; return 0xFFFF; };
+		bool same = true; int found = 0;
+		for (int y = 0; y < N; ++y) for (int x = 0; x < N; ++x) for (int k = 0; k < 4; ++k) {
+			const int sx = (k & 1) ? -1 : 1, sy = (k & 2) ? -1 : 1;
+			long best = 0x7FFFFFFF; int bx = -1, by = -1, dx = -1, dy = -1;
+			for (int n = 0; n <= R && n * n < best; ++n) { const int c = column(x + sx * n, y, sy); if (c != 0xFFFF && n * n + c * c < best) { best = n * n + c * c; bx = n; by = c; } }
+			const bool any = gpuNearestOpen(solid, x, y, sx, sy, R, dx, dy);
+			if (any != (bx >= 0) || (any && (dx != bx || dy != by))) same = false;
+			found += any;
+		}
+		CHECK(same && found > 1000);
+	}
 	{   // hide lights not in the fill: a light in the room next door goes dark; the lit room and its walls keep theirs
 		auto run = [](bool hide, float wx, float wy) {
 			Engine e(400, 400, S(2));

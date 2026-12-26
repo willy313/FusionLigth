@@ -19,7 +19,7 @@ cbuffer Frame : register(b0)
 	float gFxOn;           // 1 = gFx holds the lights' haze streaks and dust (some light has them)
 	float gShortMax;       // heights: the tallest short caster or short backdrop (ShortTopVis)
 	uint gFlareCount;      // lens flares in gFlare (0: b6 not bound, nothing read)
-	float3 gFramePad;
+	int3 gDepth;           // the walls' depth map: first cell x, y, how many cells deep it looks (0 = not made)
 };
 
 struct LightData
@@ -28,7 +28,7 @@ struct LightData
 	float4 b;   // falloff, edge, rays + 4096 x height (LightRays, LightHeight), own object's cells (asuint: OwnCells::pack in
 	            // core/lumen_gpu.hpp, four bytes relative to the light's cell + 128; 0 = none; see WalkRay)
 	uint4 c;    // colour 0xRRGGBB | soft shadow size in pixels << 24, solid mask (16 bits) | haze 0-255 << 16,
-	            // shape (bits 0-7) | light image record + 1 (8-23, 0 = no images; see gLayers) | area no-shadow (24-31), edge fade (asfloat)
+	            // shape (bits 0-7) | light image record + 1 (8-23, 0 = no images; see gLayers) | fade of the depth into walls in pixels (24-31), edge fade (asfloat)
 	float4 d;   // shape: ellipse / rectangle X and Y radius, or cone sin / cos of half its width; then cos / sin of the rotation
 };
 
@@ -58,6 +58,7 @@ Texture2D<float> gHits : register(t0);    // one row per light: distance to the 
 Texture2D<uint> gShortTex : register(t15);
 Texture2D<float4> gShortHits : register(t16);
 Texture2D<uint> gMaskTex : register(t1);  // 16 bits per cell: bit k = Lumen layer k (above 14 share 14), bit 15 = backdrops
+Texture2D<uint4> gDepthMap : register(t17); // the walls' depth map (PSMain: see DepthPoint; DepthRowPS: DepthColumnPS's result)
 Texture2D<uint2> gTiles : register(t2);   // per 32 x 32 pixel tile: first entry in gIndex, number of lights
 Buffer<uint> gIndex : register(t3);       // light numbers (16-bit), tile after tile
 // Light images (lightImageFactor in core/lumen_gpu.hpp). A light with images has a record of 12 entries in gLayers: for
@@ -84,7 +85,8 @@ cbuffer GI : register(b3)
 {
 	int4 gGiRect;   // first cell x, y (in cells of gGiP.x pixels from the frame's corner), width, height
 	float4 gGiP;    // cell size in pixels, strength (0 = off), brightness kept per step, per diagonal step
-	float4 gGiQ;    // x: depth into walls of the bounced light (pixels); y: brightness kept per knight's move (2 and 1 cells)
+	float4 gGiQ;    // x: depth into walls of the bounced light (pixels); y: brightness kept per knight's move (2 and 1 cells);
+	                // z: fade of that depth (pixels)
 };
 
 // Area lights (see gpuReferenceArea in core/lumen_gpu.hpp)
@@ -92,7 +94,7 @@ cbuffer Area : register(b4)
 {
 	int4 gArRect;   // first cell x, y (in cells of gArP.x pixels), width, height
 	float4 gArP;    // cell size in pixels, fade length in pixels, depth into walls, flags: 1 = spill grid, 2 = area fill, 4 = hide outside it, 8 = cells fading
-	float4 gArQ;    // x: the clock (seconds) for the cells' fades (gRegionTime)
+	float4 gArQ;    // x: the clock (seconds) for the cells' fades (gRegionTime); y: fade of the depth into walls (pixels)
 };
 Texture2D<float4> gArea : register(t6);   // area light grid (PSMain: the result; AreaStepPS / AreaBlurPS: the previous step)
 Texture2D<float4> gRegion : register(t7); // area lights: the fill per cell (rgb); a x 255 = 0 wall, 1 + 254 x hiding cover (made on the processor)
@@ -353,24 +355,31 @@ bool InAnyWall(float2 w)
 	return c.x >= 0 && c.y >= 0 && c.x < gMask.z && c.y < gMask.w && gMaskTex.Load(int3(c, 0)) != 0;
 }
 
-// gpuFromOpenSpace: the light found from inside a wall. OpenPoint gives the i-th of its 8 points for w: for each direction
-// first the nearest open point within depth, then (only while that gave no light: last) the one at the full depth.
-static const int DEPTH_STEPS = 16;   // kDepthSteps
-bool OpenPoint(float2 w, float depth, int i, float last, inout float r, out float2 p)
+// The walls' depth map (gpuNearestOpen in core/lumen_gpu.hpp), over gDepth.xy: per cell the nearest open cell in each
+// quarter: k = 0..3 (bit 0: to the left, bit 1: up), cells across | cells down << 8, 0xFFFF = none within gDepth.z cells.
+static const uint DEPTH_NONE = 0xFFFF;
+float DepthFade(float d, float depth, float fade)   // gpuDepthFade
 {
-	const int k = i >> 1;
-	const float2 d = k == 0 ? float2(1, 0) : k == 1 ? float2(-1, 0) : k == 2 ? float2(0, 1) : float2(0, -1);
-	p = w + d * depth;
-	if ((i & 1) != 0) return r > 0 && r < depth && last <= 0 && !InAnyWall(p);   // (r: the nearest point's distance, 0 = none)
-	const float s = max(gCell, depth / DEPTH_STEPS);
-	r = 0;
-	[loop] for (int n = 1; n <= DEPTH_STEPS; ++n)
+	if (d > depth) return 0;
+	fade = min(fade, depth);
+	return fade > 0 ? min(1.0, (depth - d) / fade) : 1.0;
+}
+// gpuFromOpenSpace: the k-th point the wall point w takes light from, and how much of it is left (0 = none there).
+float DepthPoint(float2 w, int k, float depth, float fade, out float2 p)
+{
+	p = w;
+	const float2 cell = floor(w / gCell);
+	const uint4 q = gDepthMap.Load(int3(int2(cell) - gDepth.xy, 0));
+	const uint v = k == 0 ? q.x : k == 1 ? q.y : k == 2 ? q.z : q.w;
+	float left = 0;
+	if (v != DEPTH_NONE)
 	{
-		const float t = min(n * s, depth);
-		if (!InAnyWall(w + d * t)) { r = t; p = w + d * t; return true; }
-		if (t >= depth) break;
+		const float2 o = float2((float)(v & 0xFF), (float)(v >> 8)) * float2((k & 1) != 0 ? -1 : 1, (k & 2) != 0 ? -1 : 1);
+		const float2 c0 = (cell + o) * gCell;
+		p = clamp(w, c0, c0 + gCell);
+		left = DepthFade(length(p - w), depth, fade);
 	}
-	return false;
+	return left;
 }
 
 // gpuGiWeights: cubic B-spline weights.
@@ -516,6 +525,7 @@ float LightValue(uint row, float2 w, out float3 rgb)
 	{
 		const float fpos = (Atan2(dv.y, dv.x) + PI) * rays / (2 * PI);
 		const float tolEmpty = gSoft, tolSolid = max(gSoft, L.b.y);
+		const float endSolid = max(gSoft, (float)(L.c.z >> 24));   // inside walls: over how far the light ends
 		const float shadowSoft = (float)(L.c.x >> 24);
 		if (shadowSoft > 0)
 		{
@@ -527,13 +537,14 @@ float LightValue(uint row, float2 w, out float3 rgb)
 			if (hb < NOHIT)
 			{
 				const float pen = min(W, shadowSoft * (dist - hb) / (max(hb, gCell) * dist));
-				const float tol = InWall(w, L.c.y) ? tolSolid : tolEmpty;
+				const bool inside = InWall(w, L.c.y);
+				const float tol = inside ? tolSolid : tolEmpty, end = inside ? endSolid : gSoft;
 				float sum = 0;
 				[loop] for (int u = 0; u < 8; ++u)
 				{
 					const float o = (u + 0.5) / 8 * 2 - 1;
 					const float h = RayAt(row, rays, fpos + o * pen * perRad);
-					sum += saturate((h + tol - dist) / gSoft);
+					sum += saturate((h + tol - dist) / end);
 				}
 				vis = sum / 8;
 			}
@@ -549,8 +560,9 @@ float LightValue(uint row, float2 w, out float3 rgb)
 			else if (dist >= max(h0, h1) + tolSolid) vis = 0;
 			else
 			{
-				const float tol = InWall(w, L.c.y) ? tolSolid : tolEmpty;
-				const float v0 = saturate((h0 + tol - dist) / gSoft), v1 = saturate((h1 + tol - dist) / gSoft);
+				const bool inside = InWall(w, L.c.y);
+				const float tol = inside ? tolSolid : tolEmpty, end = inside ? endSolid : gSoft;
+				const float v0 = saturate((h0 + tol - dist) / end), v1 = saturate((h1 + tol - dist) / end);
 				vis = v0 + (v1 - v0) * fr;
 			}
 		}
@@ -744,16 +756,15 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 		// bounced light (global illumination): added like one more light, in its colour
 		float4 g = float4(0, 0, 0, 0);
 		if (!InAnyWall(w)) g = GiSample(w);
-		else if (gGiQ.x > 0)
+		else if (gGiQ.x > 0 && gDepth.z > 0)
 		{
 			// inside a wall: only within the depth into walls of open space, with the bounced light found there
-			float r = 0, last = 0;
-			[loop] for (int k = 0; k < 8; ++k)
+			[loop] for (int k = 0; k < 4; ++k)
 			{
 				float2 p;
-				if (!OpenPoint(w, gGiQ.x, k, last, r, p)) continue;
-				const float4 t = GiSample(p);
-				last = t.a;
+				const float left = DepthPoint(w, k, gGiQ.x, gGiQ.z, p);
+				if (left <= 0) continue;
+				const float4 t = GiSample(p) * left;
 				if (t.a > g.a) g = t;
 			}
 		}
@@ -772,16 +783,16 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 		float3 rgb = float3(1, 1, 1);
 		float v = 0;
 		if (!InAnyWall(w)) v = FillAt(w, rgb);
-		else if (gArP.z > 0)
+		else if (gArP.z > 0 && gDepth.z > 0)
 		{
-			float r = 0, last = 0;
-			[loop] for (int k = 0; k < 8; ++k)
+			[loop] for (int k = 0; k < 4; ++k)
 			{
 				float2 p;
-				if (!OpenPoint(w, gArP.z, k, last, r, p)) continue;
+				const float left = DepthPoint(w, k, gArP.z, gArQ.y, p);
+				if (left <= 0) continue;
 				float3 c;
-				last = FillAt(p, c);
-				if (last > v) { v = last; rgb = c; }
+				const float t = FillAt(p, c) * left;
+				if (t > v) { v = t; rgb = c; }
 				if (((uint)gArP.w & 4) != 0) cover = max(cover, RegionCover(p));
 			}
 		}
@@ -998,6 +1009,52 @@ float4 AreaBlurPS(float4 pos : SV_Position) : SV_Target
 			acc += wt * nb; ws += wt;
 		}
 	return acc / ws;
+}
+
+// ---------------------------------------------------------------------------------------- the walls' depth map
+// gpuNearestOpen in two passes over the map's cells: down each column, then across the rows.
+bool SolidCell(int2 c)   // (outside the frame: solid)
+{
+	c -= gMask.xy;
+	if (c.x < 0 || c.y < 0 || c.x >= gMask.z || c.y >= gMask.w) return true;
+	return gMaskTex.Load(int3(c, 0)) != 0;
+}
+bool OpenSource(int2 c)   // gpuOpenSource
+{
+	if (SolidCell(c)) return false;
+	if (SolidCell(c - int2(1, 0)) && SolidCell(c + int2(1, 0))) return false;
+	return !(SolidCell(c - int2(0, 1)) && SolidCell(c + int2(0, 1)));
+}
+// x, y: cells to the nearest open cell down and up this column (DEPTH_NONE = none near enough)
+uint4 DepthColumnPS(float4 pos : SV_Position) : SV_Target
+{
+	const int2 c = gDepth.xy + int2(pos.xy);
+	uint4 o = uint4(DEPTH_NONE, DEPTH_NONE, 0, 0);
+	[loop] for (int n = 0; n <= gDepth.z; ++n)
+	{
+		if (o.x == DEPTH_NONE && OpenSource(c + int2(0, n))) o.x = (uint)n;
+		if (o.y == DEPTH_NONE && OpenSource(c - int2(0, n))) o.y = (uint)n;
+		if (o.x != DEPTH_NONE && o.y != DEPTH_NONE) break;
+	}
+	return o;
+}
+uint4 DepthRowPS(float4 pos : SV_Position) : SV_Target
+{
+	const int2 p = int2(pos.xy);
+	uint4 o = uint4(DEPTH_NONE, DEPTH_NONE, DEPTH_NONE, DEPTH_NONE);
+	if (!SolidCell(gDepth.xy + p)) return o;   // (only wall cells are asked)
+	int4 best = int4(0x7FFFFFFF, 0x7FFFFFFF, 0x7FFFFFFF, 0x7FFFFFFF);
+	[loop] for (int x = 0; x <= gDepth.z; ++x)
+	{
+		if (x * x >= max(max(best.x, best.y), max(best.z, best.w))) break;
+		const uint2 r = gDepthMap.Load(int3(p + int2(x, 0), 0)).xy, l = gDepthMap.Load(int3(p - int2(x, 0), 0)).xy;
+		const uint4 y = uint4(r.x, l.x, r.y, l.y);
+		const int4 d = x * x + int4(y * y);
+		const bool4 nearer = y != DEPTH_NONE && d < best;
+		best = nearer ? d : best;
+		o = nearer ? ((uint)x | (y << 8)) : o;
+	}
+	return o;
 }
 
 // ---------------------------------------------------------------------------------------------------- ray pass
