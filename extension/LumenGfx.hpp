@@ -24,6 +24,9 @@ struct LumenGfx {
 	// What was drawn last: the lightmap's size in lightmap pixels and the frame pixel of its top-left corner.
 	int mw = 0, mh = 0;
 	int texOriginX = 0, texOriginY = 0;
+	int pixel = 2;                       // window pixels per lightmap pixel, as drawn
+	bool dots = false;                   // drawn with dithering: shown unsmoothed
+	bool bloomOn = false; int bloomFails = 0; std::string bloomNote = "off";   // bloom (showBloom)
 	bool drawn = false;                  // something drawable exists
 	// Fusion's current frame surface, wrapped (see frameSurface in LumenExt.cpp)
 	std::unique_ptr<DarkEdif::Surface> frame;

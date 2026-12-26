@@ -25,6 +25,9 @@
 #include "lumen_gpu_depthcol_ps.h" // g_LumenDepthColumnPS: the walls' depth map, down the columns
 #include "lumen_gpu_depthrow_ps.h" // g_LumenDepthRowPS: ... and across the rows
 #include "lumen_gpu_depthsm_ps.h"  // g_LumenDepthSmoothPS: ... and its smoothing
+#include "lumen_bloom_down_ps.h"    // g_LumenBloomDownPS: bloom (shaders/lumen_bloom.hlsl), smaller
+#include "lumen_bloom_up_ps.h"      // g_LumenBloomUpPS: ... added up again
+#include "lumen_bloom_ps.h"         // g_LumenBloomPS: ... over the picture
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -43,7 +46,7 @@ struct FrameCB {
 	float backdropHeight; UINT heights; float fxOn, shortMax;   // fxOn: 1 = cbFx_ holds the haze streaks and dust (b5); shortMax: the tallest short caster
 	UINT flareCount;                 // lens flares in cbFlare_ (b6; 0: not bound)
 	INT depthX, depthY, depthSteps;  // the walls' depth map (0 steps: not made)
-	INT depthScale; float depthSmooth, pad[2];
+	INT depthScale; float depthSmooth; INT dither; float pad;
 };
 static_assert(sizeof(FrameCB) == 112, "matches cbuffer Frame");
 struct LightCB {
@@ -101,6 +104,8 @@ struct SavedState {
 	}
 };
 
+#include "lumen_bloom_d3d11.inl"
+
 class D3D11Renderer final : public GpuRenderer {
 public:
 	D3D11Renderer(ID3D11Device* d, ID3D11DeviceContext* c) : dev_(d), ctx_(c) { dev_->AddRef(); ctx_->AddRef(); }
@@ -121,6 +126,26 @@ public:
 		for (Timer& t : timers_) { release(t.disjoint); release(t.begin); release(t.end); }
 		release(giBack_.stage); release(spillBack_.stage);
 		release(ctx_); release(dev_);
+	}
+
+	bool bloom(const GpuBloom& b, std::string& err) override {
+		if (b.strength <= 0) { bloom_.freeTextures(); return true; }
+		SavedState st;
+		st.save(ctx_);
+		bool ok = false;
+		if (!st.rtv || !st.vpCount) err = "no picture bound to draw on";
+		else {
+			ctx_->IASetInputLayout(nullptr);
+			ctx_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+			ctx_->GSSetShader(nullptr, nullptr, 0);
+			ctx_->RSSetState(rs_);
+			ctx_->OMSetDepthStencilState(dss_, 0);
+			ok = bloom_.draw(ctx_, vs_, st.rtv, st.vp[0], b, err);
+			ID3D11ShaderResourceView* none[2] = { nullptr, nullptr };
+			ctx_->PSSetShaderResources(0, 2, none);
+		}
+		st.restore(ctx_);
+		return ok;
 	}
 
 	bool init(std::string& err) {
@@ -193,7 +218,7 @@ public:
 	std::uint64_t memoryBytes() const override {
 		return (std::uint64_t)kGpuRayRow * hitsRows_ * 4 + (std::uint64_t)maskW_ * maskH_ * 2 + (std::uint64_t)tilesW_ * tilesH_ * 8 +
 			(std::uint64_t)indexCap_ * 2 + sizeof(FrameCB) + sizeof(LightCB) * kGpuMaxLights + (cbFx_ ? sizeof(float) * 16 * kGpuMaxLights : 0) + (cbFlare_ ? sizeof(float) * 4 * (1 + 2 * kGpuMaxFlares) : 0) + imageBytes() + (std::uint64_t)layersCap_ * 16 + (std::uint64_t)giW_ * giH_ * 8 * 2 + (std::uint64_t)arTexW_ * arTexH_ * 8 * 2 +
-			(std::uint64_t)dpTexW_ * dpTexH_ * 8 * 2 +               // (the walls' depth map)
+			bloom_.memoryBytes() + (std::uint64_t)dpTexW_ * dpTexH_ * 8 * 2 +               // (the walls' depth map)
 			(std::uint64_t)kGpuRayRow * shRows_ * kShortFloats * 4;   // (the short shadows' texture)
 	}
 	std::string stats() const override {
@@ -304,7 +329,7 @@ private:
 		fc.heights = heights ? 1u : 0u; fc.backdropHeight = heights ? f.backdropHeight : 0.0f; fc.shortMax = heights ? f.shortMax : 0.0f;
 		const bool depthMap = f.depthSteps > 0 && f.fillMask && depthOk_ && ensureDepth(f.depthW, f.depthH);
 		fc.depthX = f.depthX; fc.depthY = f.depthY; fc.depthSteps = depthMap ? f.depthSteps : 0;
-		fc.depthScale = f.depthScale; fc.depthSmooth = depthMap ? f.depthSmooth : 0.0f;
+		fc.dither = f.ditherSteps; fc.depthScale = f.depthScale; fc.depthSmooth = depthMap ? f.depthSmooth : 0.0f;
 		fxOn_ = false;   // haze streaks or dust on any light: their values go to cbFx_ (made the first time they are used)
 		for (int i = 0; i < n && !fxOn_; ++i) fxOn_ = f.lights[i].fx[0] > 0 || f.lights[i].fx[1] > 0;
 		if (fxOn_ && !cbFx_) {
@@ -877,6 +902,7 @@ private:
 	}
 
 	ID3D11Device* dev_; ID3D11DeviceContext* ctx_;
+	BloomD3D11 bloom_{ dev_ };
 	D3D_FEATURE_LEVEL level_ = D3D_FEATURE_LEVEL_10_0;
 	ID3D11VertexShader* vs_ = nullptr; ID3D11PixelShader* ps_ = nullptr;
 	ID3D11Buffer* cbFrame_ = nullptr; ID3D11Buffer* cbLights_ = nullptr;

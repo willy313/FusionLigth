@@ -1,5 +1,6 @@
 #include "../core/lumen.hpp"
 #include "../core/lumen_mask.hpp"
+#include "bloom_reference.hpp"
 #include <array>
 #include <cstring>
 #include <functional>
@@ -2519,7 +2520,63 @@ static void test_threads_and_heights() {
 	CHECK(e.objectHeight(1) == 0 && e.objectHeight(2) == 30);
 }
 
+static void test_dithering() {
+	// the pattern: 16 different levels, evenly between 0 and 1
+	std::vector<float> v;
+	for (int y = 0; y < 4; ++y) for (int x = 0; x < 4; ++x) { v.push_back(gpuBayer(x, y)); CHECK(gpuBayer(x - 8, y - 4) == v.back()); }
+	std::sort(v.begin(), v.end());
+	for (int i = 0; i < 16; ++i) CHECK(std::fabs(v[(size_t)i] - (i + 0.5f) / 16) < 1e-6f);
+	CHECK(gpuDitherStep(1, 5, 1, 2) == 1 && gpuDitherStep(0, 5, 3, 1) == 0 && gpuDitherStep(0.6f, 5, 0, 0) == 0.6f);
+	// a light: only the steps' brightnesses are left, their average is the light without dithering, fully dark stays dark
+	auto make = [](Engine& e) { Light L = mk(1, 200, 200, 180); e.setLight(L); };
+	Engine a(400, 400, S(2)), b(400, 400, S(2));
+	make(a); make(b); b.setDithering(4, 2); CHECK(b.ditherSteps() == 4 && b.ditherPattern() == 2 && b.settings().divisor == 2);
+	a.render(V); b.render(V); GpuFrame fa, fb; a.gpuFrame(fa); b.gpuFrame(fb);
+	CHECK(fb.ditherSteps == 4 && fa.ditherSteps == 0 && fa.width == fb.width);
+	bool steps = true; double sa = 0, sb = 0;
+	for (int j = 16; j < 216; ++j) for (int i = 16; i < 216; ++i) {
+		const int ca = (int)(gpuReferencePixel(fa, i, j) >> 24), cb = (int)(gpuReferencePixel(fb, i, j) >> 24);
+		sa += ca; sb += cb; bool on = false;
+		for (int k = 0; k <= 4; ++k) on |= std::abs(cb - (int)(255 - 255 * k / 4.0f + 0.5f)) <= 1;
+		steps &= on; if (ca == 255) steps &= cb == 255;
+	}
+	CHECK(steps && std::fabs(sa - sb) / 40000 < 3);
+	CHECK(std::fabs(a.lightLevel(260, 200) - b.lightLevel(260, 200)) < 0.02f);        // light amounts: not in steps
+	// ambient light stays plain; colours stay as they are
+	Engine c(400, 400, S(2)); c.setAmbient(0.3f); Light R = mk(1, 200, 200, 180); R.color = 0xFF2000; c.setLight(R); c.setDithering(4, 2);
+	c.render(V); CHECK(std::abs((int)(pixelAt(c, 5, 5) >> 24) - 179) <= 1);
+	{ GpuFrame f; c.gpuFrame(f); bool red = true;
+	  for (int j = 60; j < 160; ++j) for (int i = 60; i < 160; ++i) { const std::uint32_t p = gpuReferencePixel(f, i, j); if (((p >> 16) & 0xFF) < (p & 0xFF)) red = false; }
+	  CHECK(red); }
+	// one lightmap pixel per dot, and back; the pattern stays with the frame when the view moves
+	b.setDithering(4, 5); CHECK(b.settings().divisor == 5); b.render(V);
+	const std::uint32_t p0 = pixelAt(b, 262, 212); b.render({ 3, 7, 400, 400 }); CHECK(pixelAt(b, 262, 212) == p0);
+	b.setDithering(9, 1); CHECK(b.settings().divisor == 1);
+	b.setDithering(0, 7); CHECK(b.settings().divisor == 2 && b.ditherSteps() == 0 && b.render(V) && !b.render(V));
+	b.setDithering(-5, 0); CHECK(b.ditherSteps() == 0 && b.settings().divisor == 2);
+	b.setDithering(999, 999); CHECK(b.ditherSteps() == kMaxDitherSteps && b.settings().divisor == 16);
+}
+
+static void test_bloom() {
+	float w[kGpuBloomLevels];
+	for (float size : { 0.0f, 8.0f, 20.0f, 64.0f, 100.0f, 256.0f, 9999.0f }) {
+		const int n = gpuBloomWeights(size, w); float sum = 0; for (float x : w) sum += x;
+		CHECK(n >= 1 && n <= kGpuBloomLevels && std::fabs(sum - kBloomGain) < 1e-5f && w[n - 1] > 0);
+	}
+	CHECK(gpuBloomKeep(0.5f, 0.6f) == 0 && gpuBloomKeep(1, 0.6f) == 1 && gpuBloomKeep(0.4f, 0) == 0.4f && gpuBloomKeep(1, 1) == 0);
+	// a lamp on black glows around it, further with a larger size; a dim picture does not
+	auto glow = [](float level, float size, int away) {
+		BloomPicture p(240, 160);
+		for (int y = 70; y < 90; ++y) for (int x = 110; x < 130; ++x) for (int c = 0; c < 3; ++c) p.at(x, y)[c] = level;
+		GpuBloom b; b.strength = 1; b.from = 0.6f; b.size = size; b.winW = 240; b.winH = 160;
+		return bloomReference(p, b).at(130 + away, 80)[0];
+	};
+	CHECK(glow(1, 32, 4) > 0.1f && glow(1, 32, 4) > glow(1, 32, 12) && glow(1, 32, 60) < 0.004f);
+	CHECK(glow(1, 128, 50) > glow(1, 16, 50) && glow(0.55f, 32, 4) == 0);
+}
+
 int main() {
+	test_dithering(); test_bloom();
 	test_grid_counting(); test_grid_count_saturates(); test_open_light(); test_ambient(); test_shadow(); test_layers();
 	test_light_inside_caster();
 	test_light_against_wall(); test_bad_values(); test_threads_and_heights(); test_heights(); test_two_short_shadows(); test_short_shadow_gaps(); test_short_shadow_on_top(); test_lens_flare(); test_emissive(); test_covered_light(); test_culling_and_cache(); test_selective_invalidation();

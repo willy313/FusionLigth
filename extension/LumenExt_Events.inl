@@ -240,6 +240,14 @@ void Extension::SetLightLensFlare(int p0, float p1, float p2, int p3) { if (!lx-
 void Extension::SetLightShadows(int p0, int p1) { if (!lx->engine.setShadows(p0, p1 != 0)) fail(*lx, "Light shadows: no such light", p0); }
 void Extension::SetLightDepthIntoWalls(int p0, float p1, float p2) { if (!lx->engine.setEdge(p0, p1, p2)) fail(*lx, "Depth into walls: no such light", p0); }
 void Extension::SetGlobalIllumination(float p0, float p1, float p2) { lx->engine.setGlobalIllumination(p0 / 100.0f, p1 > 0 ? p1 : 160.0f); lx->engine.setGiDepth(p2); }
+void Extension::SetBloom(float p0, float p1, float p2) {
+	auto within = [](float v, float lo, float hi, float other) { return v == v ? (std::max)(lo, (std::min)(hi, v)) : other; };   // (not a number: other)
+	lumen::GpuBloom& b = lx->bloom;
+	b.strength = within(p0, 0, 500, 0) / 100.0f; b.from = within(p1, 0, 100, 70) / 100.0f; b.size = within(p2, 8, 256, 64);
+	if (lx->gfx) lx->gfx->bloomFails = 0;
+	lx->forceRedraw = true;
+}
+void Extension::SetDithering(int p0, int p1) { lx->engine.setDithering(p0, p1); }
 
 void Extension::AttachLightToObject(int p0, RunObject* p1, float p2, float p3) {
 	if (!p1) return;
@@ -539,6 +547,11 @@ int Extension::NumberOfLightsOnScreen() { return lx->engine.stats().lightsVisibl
 float Extension::GlobalIllumination() { return lx->engine.giStrength() * 100.0f; }
 float Extension::GlobalIlluminationReach() { return lx->engine.giReach(); }
 float Extension::GlobalIlluminationDepth() { return lx->engine.giDepth(); }
+float Extension::Bloom() { return lx->bloom.strength * 100.0f; }
+float Extension::BloomBrightness() { return lx->bloom.from * 100.0f; }
+float Extension::BloomSize() { return lx->bloom.size; }
+int Extension::DitheringSteps() { return lx->engine.ditherSteps(); }
+int Extension::DitheringPatternSize() { return lx->engine.ditherPattern(); }
 
 const TCHAR* Extension::LightShape(int p0) {
 	static const char* names[] = { "circle", "ellipse", "rectangle", "cone", "emissive" };
@@ -750,6 +763,8 @@ static std::string debugText(LumenState& S) {
 		t += fmt(" (fades started: %d entering an area, %d opening (a door), %d closing)", af.entered, af.opened, af.shut);
 	t += fmt(", light spill on %d, lens flare on %d, global illumination ", spill, flare);
 	t += S.engine.giStrength() > 0 ? fmt("%.0f percent, reach %.0f px, depth %.0f", S.engine.giStrength() * 100.0f, S.engine.giReach(), S.engine.giDepth()) : std::string("off");
+	t += S.bloom.strength > 0 ? fmt(", bloom %.0f percent, from %.0f, size %.0f px, %s", S.bloom.strength * 100.0f, S.bloom.from * 100.0f, S.bloom.size, S.gfx ? S.gfx->bloomNote.c_str() : "not started") : std::string(", bloom off");
+	t += S.engine.ditherSteps() > 0 ? fmt(", dithering %d steps, pattern %d px", S.engine.ditherSteps(), S.engine.ditherPattern()) : std::string(", dithering off");
 	// files
 	t += ", files: crash report " + (g_crashPath.empty() ? std::string("not set up") : "armed (" + ascii(g_crashPath.c_str()) + ")");
 	t += fmt(", log files written %ld", S.logFilesWritten);

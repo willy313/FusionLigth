@@ -58,6 +58,21 @@ jobs:
           python ci/assemble.py --sdk "$env:RUNNER_TEMP\sdk" --repo "$env:GITHUB_WORKSPACE" --out "$env:OUT"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
+      # The real renderer and shaders on Windows' software graphics card, compared with the C++ reference
+      - name: Test the shaders
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory "$env:OUT\pictures" -Force | Out-Null
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          @"
+          call "$vs\VC\Auxiliary\Build\vcvars64.bat" >nul
+          cd /d "$env:RUNNER_TEMP"
+          cl /nologo /std:c++17 /EHsc /O2 /W3 /MP /utf-8 "/I$env:LUMEN_PROJECT_DIR" /Fe:test_gpu_card.exe "$env:GITHUB_WORKSPACE\tests\test_gpu_card.cpp" "$env:LUMEN_PROJECT_DIR\lumen_gpu_d3d11.cpp" "$env:LUMEN_PROJECT_DIR\lumen.cpp" d3d11.lib || exit /b 1
+          test_gpu_card.exe "$env:OUT\pictures" || exit /b 1
+          "@ | Out-File -Encoding ascii "$env:RUNNER_TEMP\gpucard.cmd"
+          cmd /c "$env:RUNNER_TEMP\gpucard.cmd"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
       - uses: microsoft/setup-msbuild@v2
 
       - name: Build (Edittime Unicode)

@@ -593,6 +593,7 @@ void Engine::gpuFrame(GpuFrame& f) {
 	}
 	// Bounced light goes as deep into walls as the lights do ("depth into walls"); with lights of different depths, the
 	// largest (it is one light made of all of them).
+	f.ditherSteps = ditherSteps_;
 	f.giDepth = f.giDepthFade = 0;
 	if (f.giStrength > 0) {
 		if (giDepth_ >= 0) f.giDepth = giDepth_;      // set for the bounced light itself
@@ -1098,6 +1099,14 @@ void Engine::setDivisor(int d) {
 	caches_.clear();
 	gw_ = gh_ = 0;           // forces the lightmap window to be rebuilt on next render
 	dirty_ = true;
+}
+
+void Engine::setDithering(int steps, int pattern) {
+	steps = std::max(0, std::min(kMaxDitherSteps, steps)); pattern = std::max(1, std::min(16, pattern));
+	if (steps > 0 && ditherSteps_ == 0) plainDivisor_ = s_.divisor;
+	if (steps > 0) { ditherPattern_ = pattern; setDivisor(pattern); }
+	else if (ditherSteps_ > 0) setDivisor(plainDivisor_);
+	if (steps != ditherSteps_) { ditherSteps_ = steps; dirty_ = true; }
 }
 
 // ---- heights

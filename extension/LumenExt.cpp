@@ -205,7 +205,7 @@ REFLAG Extension::LumenHandle() {
 	// moved to cover the window again.
 	if (!changed && camMoved && S.engine.uniformOutput() && S.gfx && S.gfx->drawn && !S.lightmapChanged) {
 		LumenGfx& G = *S.gfx;
-		const int d = S.engine.settings().divisor;
+		const int d = G.pixel;
 		G.texOriginX = v.camX - (G.mw * d - S.winW) / 2;
 		G.texOriginY = v.camY - (G.mh * d - S.winH) / 2;
 	}
@@ -253,6 +253,7 @@ REFLAG Extension::LumenDisplay() {
 	Surface& D = frameSurface(*this, S);
 	++S.draws;
 	showLightmap(*this, S, D);
+	showBloom(*this, S);
 	return (REFLAG)0;
 }
 

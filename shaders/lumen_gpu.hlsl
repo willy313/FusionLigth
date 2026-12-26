@@ -22,7 +22,8 @@ cbuffer Frame : register(b0)
 	int3 gDepth;           // the walls' depth map: first cell x, y, how many cells deep it looks (0 = not made)
 	int gDepthScale;       // ... obstacle grid cells per cell of it, each way
 	float gDepthSmooth;    // ... the largest radius its distances are averaged over, pixels (0: gDepthSmoothMap not made)
-	float2 gFramePad;
+	int gDither;           // dithering: brightness steps between dark and fully lit (0 = off); one dot per output pixel
+	float gFramePad;
 };
 
 struct LightData
@@ -644,6 +645,14 @@ float Dither(float2 px)
 	return a - floor(a) - 0.5;
 }
 
+// gpuBayer, gpuDitherStep: brightness t (0..1) as one of gDither steps; the pattern decides which dots get the next higher one.
+float Bayer(int2 p)
+{
+	const int2 a = p & 1, b = (p >> 1) & 1;
+	return (((a.x ^ a.y) << 3 | a.y << 2 | (b.x ^ b.y) << 1 | b.y) + 0.5) / 16;
+}
+float DitherStep(float t, int2 p) { return floor(t * gDither + Bayer(p)) / gDither; }
+
 // gpuAreaValue: the area fill at frame pixel w (brightness; rgb its colour).
 float AreaValue(float2 w, out float3 rgb)
 {
@@ -835,6 +844,22 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 		lit *= k; tw *= k; tc *= k; hw *= k; hc *= k;
 	}
 	if (gFlareCount > 0) Flares(w, hw, hc);   // lens flares: over everything (hidden lights have none)
+	if (gDither > 0)
+	{
+		// the light between the darkness and fully lit in steps, colours as they are; the same for haze and flares
+		const int2 p = int2(floor(w / gPixel));
+		const float room = 1 - gAmbient;
+		if (room > 0 && lit > 0)
+		{
+			const float t = min(1.0, lit / room), k = DitherStep(t, p) / t;
+			lit *= k; tw *= k; tc *= k;
+		}
+		if (hw > 0)
+		{
+			const float t = min(1.0, hw), k = DitherStep(t, p) / t;
+			hw *= k; hc *= k;
+		}
+	}
 	const float a = 1 - min(1.0, gAmbient + lit);
 	float3 col = gAmbientColor;
 	float cov = a;
@@ -852,7 +877,7 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 		cov = c2;
 	}
 	// dither against banding in the soft bounced light, only where something is drawn
-	if (giHere && cov > 2 / 255.0) cov = saturate(cov + Dither(floor(pos.xy)) / 255.0);
+	if (giHere && gDither <= 0 && cov > 2 / 255.0) cov = saturate(cov + Dither(floor(pos.xy)) / 255.0);
 	if (cov < 0.5 / 255) col = float3(0, 0, 0);   // nothing drawn: no colour either
 	return float4(col, cov);
 }

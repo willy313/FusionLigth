@@ -327,6 +327,11 @@ public:
 	void setGiDepth(float px) { px = px < 0 ? -1.0f : std::min(kMaxWallDepth, px); if (px != giDepth_) { giDepth_ = px; dirty_ = true; } }   // -1 = as deep as the lights
 	float giDepth() const { return giDepth_; }
 	bool colorInUse() const { return colorUsed_; }   // the last lightmap has colour (some light or the ambient is not plain)
+	// Dithering: the light in `steps` brightness steps (0 = off) with a pattern of dots between them, pattern x pattern
+	// window pixels each. The lightmap is then worked out at one pixel per dot; off, at the size it had.
+	void setDithering(int steps, int pattern);
+	int ditherSteps() const { return ditherSteps_; }
+	int ditherPattern() const { return ditherPattern_; }
 	void setDivisor(int d);                    // runtime quality change; drops all cached light buffers
 	void setMaxRays(int n);                    // see Settings::maxRays; lights recast their rays
 	float ambient() const { return ambient_; }
@@ -460,6 +465,7 @@ private:
 	uint32_t ambientColor_ = 0;
 	bool colorUsed_ = false;
 	bool tintEnabled_ = true;
+	int ditherSteps_ = 0, ditherPattern_ = 2, plainDivisor_ = 0;   // (plainDivisor_: the divisor without dithering)
 	float giStrength_ = 0, giReach_ = 160, giDepth_ = -1;
 	int backdropTarget_ = -1;
 	float backdropHeight_ = 0;

@@ -413,6 +413,7 @@ struct GpuFrame {
 	float arNow = 0;
 	bool arFading = false;
 	float giDepth = 0;                   // how deep bounced light reaches into walls: the lights' depth into walls (the largest)
+	int ditherSteps = 0;                 // dithering: brightness steps between dark and fully lit (0 = off); one dot per output pixel
 	float giDepthFade = 0;               // over the last giDepthFade pixels of that depth it fades out
 	// The walls' depth map (gpuReferenceDepth), worked out by the card for each picture: cells of depthScale x depthScale
 	// obstacle grid cells, first cell and size; depthSteps = how many cells deep it looks (0 = no light that fills open
@@ -454,12 +455,37 @@ struct GpuFrame {
 	std::vector<GpuLight> lights;
 };
 
+// Bloom (GpuRenderer::bloom): the bright parts of the finished picture glow.
+struct GpuBloom {
+	float strength = 0;                 // 0 = off, 1 = as bright as what glows
+	float from = 0.7f;                  // the brightness from which the picture glows, 0..1
+	float size = 64;                    // how far the glow reaches, window pixels
+	float camX = 0, camY = 0, winW = 1, winH = 1;   // the window: frame pixel of its corner, its size
+	int ditherSteps = 0, pattern = 1;   // dithering in use: the glow gets it too (GpuFrame::ditherSteps, window pixels per dot)
+};
+constexpr int kGpuBloomLevels = 6;      // half the picture's size, a quarter, ... 1/64
+// How much of each level a glow of `size` pixels takes (the wide ones more, else a small lamp's glow ends far inside its
+// size; together kBloomGain, which makes strength 1 a plain but not strong glow); how many it needs.
+constexpr float kBloomGain = 1.5f;
+inline int gpuBloomWeights(float size, float w[kGpuBloomLevels]) {
+	const float n = (std::min)((float)kGpuBloomLevels, (std::max)(1.0f, std::log2((std::max)(1.0f, size) / 4)));
+	float sum = 0; int used = 0;
+	for (int k = 0; k < kGpuBloomLevels; ++k) { w[k] = (std::min)(1.0f, (std::max)(0.0f, n - k)) * std::pow(1.7f, (float)k); sum += w[k]; if (w[k] > 0) used = k + 1; }
+	for (int k = 0; k < kGpuBloomLevels; ++k) w[k] *= kBloomGain / sum;
+	return used;
+}
+// How much of a pixel whose brightest channel is m glows.
+inline float gpuBloomKeep(float m, float from) { return (std::min)(1.0f, (std::max)(0.0f, (m - from) / (std::max)(1 - from, 0.01f))); }
+
 class GpuRenderer {
 public:
 	virtual ~GpuRenderer() = default;
 	// Draws the frame into the render target currently bound on the device context (Fusion's BeginRendering).
 	virtual bool render(const GpuFrame& f, std::string& error) = 0;
 	virtual std::string describe() const = 0;
+	// Bloom over the picture on the render target bound now, in its viewport (Fusion's frame, right after Lumen drew on
+	// it). Strength 0: draws nothing and frees what bloom held.
+	virtual bool bloom(const GpuBloom&, std::string& error) { error = "not available"; return false; }
 	// How long the graphics card took for Lumen's pass, in ms, averaged over recent frames (measured with timestamp queries,
 	// read a few frames later so nothing waits for the card). Negative until a measurement arrived.
 	virtual double gpuMs() const { return -1; }
@@ -1107,6 +1133,16 @@ inline float gpuDither(int i, int j) {
 	return a - std::floor(a) - 0.5f;
 }
 
+// ---- dithering (Engine::setDithering)
+constexpr int kMaxDitherSteps = 32;
+// The 4 x 4 pattern (Bayer): 16 levels between 0 and 1, spread evenly.
+inline float gpuBayer(int x, int y) {
+	const int ax = x & 1, ay = y & 1, bx = (x >> 1) & 1, by = (y >> 1) & 1;
+	return (((ax ^ ay) << 3 | ay << 2 | (bx ^ by) << 1 | by) + 0.5f) / 16;
+}
+// Brightness t (0..1) as one of `steps` steps: the pattern decides which dots get the next higher one.
+inline float gpuDitherStep(float t, int steps, int x, int y) { return std::floor(t * steps + gpuBayer(x, y)) / steps; }
+
 // ---- area lights (the shader's AreaSeedPS / AreaStepPS / AreaBlurPS and the sampling in PSMain mirror these)
 // A cell holds rgb = colour x area strength x brightness of the area light that reaches it furthest, a = walking distance
 // still left (pixels; > 0 reached, 0 not, < 0 a wall).
@@ -1432,6 +1468,18 @@ inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const Gp
 		lit *= k; tw *= k; tr *= k; tg *= k; tb *= k; hw *= k; hzr *= k; hzg *= k; hzb *= k;
 	}
 	if (!f.flares.empty()) gpuFlare(f, wx, wy, hw, hzr, hzg, hzb);   // lens flares: over everything (hidden lights have none)
+	if (f.ditherSteps > 0) {   // the light between the darkness and fully lit in steps, colours as they are; the same for haze and flares
+		const int px = (int)std::floor(wx / f.pixel), py = (int)std::floor(wy / f.pixel);
+		const float room = 1 - f.ambient;
+		if (room > 0 && lit > 0) {
+			const float t = (std::min)(1.0f, lit / room), k = gpuDitherStep(t, f.ditherSteps, px, py) / t;
+			lit *= k; tw *= k; tr *= k; tg *= k; tb *= k;
+		}
+		if (hw > 0) {
+			const float t = (std::min)(1.0f, hw), k = gpuDitherStep(t, f.ditherSteps, px, py) / t;
+			hw *= k; hzr *= k; hzg *= k; hzb *= k;
+		}
+	}
 	const float a = 1 - (std::min)(1.0f, f.ambient + lit);
 	float cr = ((f.ambientColor >> 16) & 0xFF) / 255.0f, cg = ((f.ambientColor >> 8) & 0xFF) / 255.0f, cb = (f.ambientColor & 0xFF) / 255.0f;
 	float cov = a;
@@ -1449,7 +1497,7 @@ inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const Gp
 		cov = c2;
 	}
 	// Dither against banding in the soft bounced light, only where something is drawn (none where the scene shows as it is).
-	if (giHere && cov > 2 / 255.0f) cov = (std::min)(1.0f, cov + gpuDither(i, j) / 255.0f);
+	if (giHere && f.ditherSteps <= 0 && cov > 2 / 255.0f) cov = (std::min)(1.0f, cov + gpuDither(i, j) / 255.0f);
 	if (cov < 0.5f / 255) cr = cg = cb = 0;   // nothing drawn: no colour either, whatever way it is composed
 	auto q = [](float x) { return (std::uint32_t)(std::min)(255.0f, (std::max)(0.0f, x * 255.0f + 0.5f)); };
 	return (q(cov) << 24) | (q(cr) << 16) | (q(cg) << 8) | q(cb);

@@ -1,0 +1,193 @@
+// The real renderer and shaders, run on Windows' software graphics card (WARP) and compared with the C++ reference the
+// other tests use (gpuReferencePixel, tests/bloom_reference.hpp). Windows only: the build workflow compiles and runs it
+// after the shaders are compiled, and keeps the pictures it writes (left: the card, right: the reference).
+//   test_gpu_card <folder for the pictures>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <d3d11.h>
+#include "lumen.hpp"
+#include "bloom_reference.hpp"
+#include <cmath>
+#include <cstdio>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+using namespace lumen;
+
+std::unique_ptr<GpuRenderer> createD3D11Renderer(void* device, void* context, std::string& error);
+
+static int g_checks = 0, g_fail = 0;
+#define CHECK(c) do { ++g_checks; if (!(c)) { ++g_fail; std::printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
+static std::string g_out = ".";
+static ID3D11Device* g_dev = nullptr;
+static ID3D11DeviceContext* g_ctx = nullptr;
+
+// A render target with its picture (8 bits per channel: r, g, b, a in memory order), bound as Fusion binds its own.
+struct Target {
+	int w, h; ID3D11Texture2D* tex = nullptr; ID3D11RenderTargetView* rtv = nullptr; ID3D11Texture2D* stage = nullptr;
+	Target(int W, int H, const std::vector<std::uint32_t>* px = nullptr) : w(W), h(H) {
+		D3D11_TEXTURE2D_DESC td = {};
+		td.Width = (UINT)w; td.Height = (UINT)h; td.MipLevels = 1; td.ArraySize = 1; td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1; td.BindFlags = D3D11_BIND_RENDER_TARGET;
+		D3D11_SUBRESOURCE_DATA sd = {}; if (px) { sd.pSysMem = px->data(); sd.SysMemPitch = (UINT)w * 4; }
+		CHECK(SUCCEEDED(g_dev->CreateTexture2D(&td, px ? &sd : nullptr, &tex)) && SUCCEEDED(g_dev->CreateRenderTargetView(tex, nullptr, &rtv)));
+		td.Usage = D3D11_USAGE_STAGING; td.BindFlags = 0; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		CHECK(SUCCEEDED(g_dev->CreateTexture2D(&td, nullptr, &stage)));
+	}
+	~Target() { g_ctx->OMSetRenderTargets(0, nullptr, nullptr); if (stage) stage->Release(); if (rtv) rtv->Release(); if (tex) tex->Release(); }
+	void bind(int x, int y, int vw, int vh) {
+		g_ctx->OMSetRenderTargets(1, &rtv, nullptr);
+		const D3D11_VIEWPORT vp = { (FLOAT)x, (FLOAT)y, (FLOAT)vw, (FLOAT)vh, 0, 1 };
+		g_ctx->RSSetViewports(1, &vp);
+	}
+	std::vector<std::uint32_t> read() {
+		std::vector<std::uint32_t> o((size_t)w * h);
+		g_ctx->CopyResource(stage, tex);
+		D3D11_MAPPED_SUBRESOURCE ms = {};
+		CHECK(SUCCEEDED(g_ctx->Map(stage, 0, D3D11_MAP_READ, 0, &ms)));
+		if (ms.pData) { for (int y = 0; y < h; ++y) std::memcpy(&o[(size_t)y * w], (const char*)ms.pData + (size_t)y * ms.RowPitch, (size_t)w * 4); g_ctx->Unmap(stage, 0); }
+		return o;
+	}
+};
+
+using Rgb = std::vector<float>;   // 0..255, 3 per pixel
+static void savePair(const std::string& name, const Rgb& a, const Rgb& b, int w, int h) {   // a 24-bit BMP
+	const int W = w * 2 + 8, pitch = (W * 3 + 3) / 4 * 4;
+	std::vector<unsigned char> d((size_t)pitch * h, 128);
+	for (int y = 0; y < h; ++y) for (int k = 0; k < 2; ++k) for (int x = 0; x < w; ++x) for (int c = 0; c < 3; ++c)
+		d[(size_t)(h - 1 - y) * pitch + (size_t)(x + k * (w + 8)) * 3 + (2 - c)] = (unsigned char)(std::min)(255.0f, (std::max)(0.0f, (k ? b : a)[((size_t)y * w + x) * 3 + c] + 0.5f));
+	BITMAPFILEHEADER fh = {}; fh.bfType = 0x4D42; fh.bfOffBits = sizeof(fh) + sizeof(BITMAPINFOHEADER); fh.bfSize = fh.bfOffBits + (DWORD)d.size();
+	BITMAPINFOHEADER ih = {}; ih.biSize = sizeof ih; ih.biWidth = W; ih.biHeight = h; ih.biPlanes = 1; ih.biBitCount = 24;
+	if (FILE* f = std::fopen((g_out + "/" + name + ".bmp").c_str(), "wb")) { std::fwrite(&fh, sizeof fh, 1, f); std::fwrite(&ih, sizeof ih, 1, f); std::fwrite(d.data(), d.size(), 1, f); std::fclose(f); }
+}
+// Pixels further apart than `apart` (of 255) may be at most `share` of all; the average difference at most `mean`.
+static void compare(const std::string& name, const Rgb& a, const Rgb& b, int w, int h, float apart, double share, double mean) {
+	double sum = 0; long far_ = 0; float worst = 0;
+	for (size_t p = 0; p < (size_t)w * h; ++p) {
+		float m = 0; for (int c = 0; c < 3; ++c) m = (std::max)(m, std::fabs(a[p * 3 + c] - b[p * 3 + c]));
+		sum += m; far_ += m > apart; worst = (std::max)(worst, m);
+	}
+	const double n = (double)w * h;
+	const bool ok = sum / n <= mean && far_ / n <= share;
+	std::printf("%-34s average difference %.3f, %.3f percent of the pixels off by more than %.0f, largest %.0f  %s\n", name.c_str(), sum / n, 100.0 * far_ / n, apart, worst, ok ? "ok" : "TOO FAR");
+	savePair(name, a, b, w, h);
+	++g_checks; if (!ok) { ++g_fail; std::printf("FAIL %s\n", name.c_str()); }
+}
+
+// The overlay over a plain light grey scene.
+static void over(std::uint32_t argb, float* o) {
+	const float a = (argb >> 24) / 255.0f;
+	for (int c = 0; c < 3; ++c) o[c] = 230 * (1 - a) + ((argb >> (16 - 8 * c)) & 0xFF) * a;
+}
+
+static const int W = 480, H = 270;
+static void scene(const std::string& name, const std::function<void(Engine&)>& make, double share = 0.01, double mean = 0.6) {
+	Engine::Settings s; s.divisor = 2; s.cell = 4;
+	Rgb ref; int w = 0, h = 0;
+	for (int onCard = 0; onCard < 2; ++onCard) {        // the shadow rays from the processor, then from the card itself
+		std::string err;
+		auto r = createD3D11Renderer(g_dev, g_ctx, err);
+		CHECK(r != nullptr); if (!r) { std::printf("%s\n", err.c_str()); return; }
+		Engine e(W * 2, H * 2, s);
+		e.setGpuRays(onCard != 0); make(e); e.render({ 0, 0, W * 2, H * 2 });
+		GpuFrame f; e.gpuFrame(f);
+		if (!onCard) {
+			w = f.width; h = f.height; ref.resize((size_t)w * h * 3);
+			std::vector<float> gi, ar;
+			if (f.giStrength > 0) gpuReferenceGi(f, gi);
+			if (f.arSteps > 0) gpuReferenceArea(f, ar);
+			for (int j = 0; j < h; ++j) for (int i = 0; i < w; ++i) over(gpuReferencePixel(f, i, j, nullptr, gi.empty() ? nullptr : &gi, ar.empty() ? nullptr : &ar), &ref[((size_t)j * w + i) * 3]);
+		}
+		CHECK(f.width == w && f.height == h);
+		Target t(w, h); t.bind(0, 0, w, h);
+		const bool ok = r->render(f, err);
+		CHECK(ok); if (!ok) { std::printf("%s: %s\n", name.c_str(), err.c_str()); return; }
+		ID3D11RenderTargetView* now = nullptr; g_ctx->OMGetRenderTargets(1, &now, nullptr);
+		CHECK(now == t.rtv); if (now) now->Release();                                    // the state is put back
+		const auto px = t.read();
+		Rgb got((size_t)w * h * 3);
+		for (size_t p = 0; p < px.size(); ++p) over((px[p] & 0xFF00FF00) | ((px[p] & 0xFF) << 16) | ((px[p] >> 16) & 0xFF), &got[p * 3]);
+		compare(name + (onCard ? "_rays_on_card" : ""), got, ref, w, h, 8, onCard ? share * 2 : share, onCard ? mean * 2 : mean);
+	}
+}
+
+static Light light(int id, float x, float y, float r, float b = 1, std::uint32_t color = 0xFFFFFF) {
+	Light l; l.id = id; l.x = x; l.y = y; l.radius = r; l.brightness = b; l.color = color; return l;
+}
+static void walls(Engine& e) {   // a stair on the right, a tower, a block, steps on the left
+	const int B = H * 2;
+	e.addObstacle(0, { 0, 300, 120, B }); e.addObstacle(0, { 120, 380, 200, B }); e.addObstacle(0, { 200, 500, 560, B });
+	for (int i = 0; i < 7; ++i) e.addObstacle(0, { 560 + i * 32, 468 - i * 32, 592 + i * 32, B });
+	e.addObstacle(0, { 784, 276, W * 2, B }); e.addObstacle(0, { 784, 80, 900, 276 }); e.addObstacle(0, { 330, 340, 420, 400 });
+}
+
+static void bloomScene(const std::string& name, GpuBloom b, int x, int y, int tw, int th) {
+	std::string err;
+	auto r = createD3D11Renderer(g_dev, g_ctx, err);
+	CHECK(r != nullptr); if (!r) return;
+	const int w = W, h = H;
+	BloomPicture in(w, h);
+	std::vector<std::uint32_t> px((size_t)tw * th, 0xFF402010);
+	for (int j = 0; j < h; ++j) for (int i = 0; i < w; ++i) {
+		int c[3] = { 20, 24, 40 };
+		if (j < 90) { c[0] = 178; c[1] = 178; c[2] = 178; }                                            // a sky lit 70 percent
+		if ((i - 120) * (i - 120) + (j - 170) * (j - 170) < 16 * 16) { c[0] = 255; c[1] = 220; c[2] = 120; }   // a lamp
+		if (i > 300 && i < 306 && j > 130 && j < 230) { c[0] = 80; c[1] = 200; c[2] = 255; }           // a neon tube
+		if (i > 380 && i < 440 && j > 150 && j < 200) { c[0] = 120; c[1] = 60; c[2] = 40; }            // not bright
+		for (int k = 0; k < 3; ++k) in.at(i, j)[k] = c[k] / 255.0f;
+		px[(size_t)(y + j) * tw + x + i] = 0xFF000000u | (std::uint32_t)c[2] << 16 | (std::uint32_t)c[1] << 8 | (std::uint32_t)c[0];
+	}
+	b.winW = (float)w; b.winH = (float)h;
+	Target t(tw, th, &px); t.bind(x, y, w, h);
+	const bool ok = r->bloom(b, err);
+	CHECK(ok); if (!ok) { std::printf("%s: %s\n", name.c_str(), err.c_str()); return; }
+	const BloomPicture ref = bloomReference(in, b);
+	const auto out = t.read();
+	Rgb a((size_t)w * h * 3), q((size_t)w * h * 3);
+	for (int j = 0; j < h; ++j) for (int i = 0; i < w; ++i) for (int k = 0; k < 3; ++k) {
+		a[((size_t)j * w + i) * 3 + k] = (float)((out[(size_t)(y + j) * tw + x + i] >> (8 * k)) & 0xFF);
+		q[((size_t)j * w + i) * 3 + k] = ref.at(i, j)[k] * 255;
+	}
+	compare(name, a, q, w, h, 4, 0.01, 1.0);
+	if (x || y) CHECK(out[0] == 0xFF402010 && out[(size_t)tw * th - 1] == 0xFF402010);                 // nothing outside the viewport
+	CHECK(r->memoryBytes() > 0);
+	const auto held = r->memoryBytes();
+	CHECK(r->bloom(GpuBloom(), err) && r->memoryBytes() < held);                                       // off: its textures are freed
+}
+
+int main(int argc, char** argv) {
+	if (argc > 1) g_out = argv[1];
+	const D3D_FEATURE_LEVEL want[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0 };
+	D3D_FEATURE_LEVEL got = D3D_FEATURE_LEVEL_10_0;
+	if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, want, 3, D3D11_SDK_VERSION, &g_dev, &got, &g_ctx))) { std::printf("no software graphics card\n"); return 1; }
+	std::printf("software graphics card, level %x\n", (unsigned)got);
+
+	scene("lights", [](Engine& e) { walls(e); e.setLight(light(1, 420, 200, 380)); e.setLight(light(2, 700, 120, 260, 0.8f, 0xFF6030)); e.setLight(light(3, 250, 440, 200, 0.7f, 0x4080FF)); });
+	scene("lights_depth_fade", [](Engine& e) { walls(e); e.setLight(light(1, 420, 200, 480)); e.setEdge(1, 60, 60); });
+	scene("soft_haze_flare", [](Engine& e) { walls(e); e.setLight(light(1, 420, 200, 380, 0.8f, 0xFFD080)); e.setShadowSoftness(1, 20); e.setHaze(1, 0.5f); e.setLensFlare(1, 0.6f, 64, 6); });
+	auto fill = [](float depth, float fade, bool hide) { return [=](Engine& e) { walls(e); e.setLight(light(1, 420, 200, 100, 0.9f)); e.setRadius(1, 0); e.setEdge(1, depth, fade); e.setArea(1, 1); e.setAreaFill(1, 0, hide); }; };
+	scene("area_depth_64_fade_0", fill(64, 0, true));
+	scene("area_depth_64_fade_64", fill(64, 64, true));
+	scene("area_depth_32_fade_16", fill(32, 16, false));
+	scene("area_depth_200_fade_200", fill(200, 200, true));
+	scene("light_spill", [](Engine& e) { walls(e); e.setLight(light(1, 420, 200, 300, 0.8f)); e.setSpill(1, 0.7f); e.setEdge(1, 40, 30); });
+	scene("global_illumination", [](Engine& e) { walls(e); e.setLight(light(1, 420, 200, 300, 0.9f, 0xFFC080)); e.setGlobalIllumination(0.9f, 300); e.setGiDepth(40); }, 0.02, 1.0);
+	scene("dithering", [](Engine& e) { walls(e); e.setLight(light(1, 420, 200, 480, 1, 0xFFC080)); e.setLight(light(2, 700, 120, 260, 0.8f)); e.setHaze(2, 0.4f); e.setDithering(5, 4); }, 0.02, 1.5);
+	scene("dithering_area", [](Engine& e) { walls(e); e.setLight(light(1, 420, 200, 100, 0.8f)); e.setRadius(1, 0); e.setEdge(1, 100, 100); e.setArea(1, 1); e.setAreaFill(1, 0, true); e.setDithering(5, 4); }, 0.02, 1.5);
+
+	GpuBloom b; b.strength = 1; b.from = 0.6f; b.size = 64;
+	bloomScene("bloom", b, 0, 0, W, H);
+	bloomScene("bloom_in_a_part", b, 40, 24, 600, 330);
+	b.size = 256; b.strength = 2.5f; b.from = 0.5f; bloomScene("bloom_large", b, 0, 0, W, H);
+	b.size = 8; bloomScene("bloom_small", b, 0, 0, W, H);
+	b.size = 128; b.ditherSteps = 6; b.pattern = 3; b.camX = 101; b.camY = 37; bloomScene("bloom_dithered", b, 0, 0, W, H);
+
+	std::string err;
+	auto r = createD3D11Renderer(g_dev, g_ctx, err);
+	g_ctx->OMSetRenderTargets(0, nullptr, nullptr);
+	CHECK(r && !r->bloom(b, err) && !err.empty());                                                     // nothing bound: said, not a crash
+	std::printf("%d checks, %d failed\n", g_checks, g_fail);
+	return g_fail ? 1 : 0;
+}

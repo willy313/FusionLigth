@@ -86,6 +86,7 @@ struct LumenState {
 	std::uint64_t movesAtHandle = 0;  // the engine's movesVersion as LumenHandle started (frame skipping)
 	bool handleSkipped = false;       // LumenHandle skipped the light calculation: LumenDisplay still catches up with moves
 	long displayCatchUps = 0;         // frames where objects moved after Handle and Display updated their lights and shadows
+	lumen::GpuBloom bloom;            // strength, from and size as set (showBloom fills in the rest)
 	long handles = 0, draws = 0;      // Handle() and Display() calls that drew (DebugInformation)
 	int frameSurfaceChanges = 0;
 	// What Lumen costs the machine, measured per second (DebugInformation "hardware", and warnings when something is too much)

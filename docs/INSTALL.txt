@@ -193,6 +193,22 @@ and through doorways, and a closed room stays dark. The bounced light takes the 
 window do not add bounced light. With global illumination on, backdrops are read out to each light's radius plus the
 reach. Off, it costs nothing. Expressions: GlobalIllumination(, GlobalIlluminationReach(, GlobalIlluminationDepth(.
 
+Bloom
+-----
+Lights > Global light effects > Set bloom: the bright parts of the picture glow, light and graphics alike. Strength in
+percent (0 = off), the brightness from which things glow in percent (70: only bright parts), and the size of the glow in
+pixels. Everything drawn below the Lumen object takes part; objects in front of it do not glow. Expressions: Bloom(,
+BloomBrightness(, BloomSize(. Off, it costs nothing.
+
+Dithering
+---------
+Lights > Global light effects > Set dithering: a retro look. The light gets a few brightness steps (0 = off) with a
+pattern of dots between them. The size of a dot should be the pixel size of your graphics. The pattern stays with the
+frame as it scrolls. While it is on, the lighting is worked out at one pixel per dot, whatever the "Lightmap pixel size"
+property says: a dot size of 1 is the slowest. Light that falls between two steps shows dots all over: with 5 steps, 20,
+40, 60 and 80 percent are plain. Light amounts (expressions and conditions) are not changed by it. Expressions:
+DitheringSteps(, DitheringPatternSize(.
+
 Light images (mask and projection)
 ----------------------------------
 Lights > Update light > Light mask / Light projection. A mask blocks or dims light (black blocks, white and transparent

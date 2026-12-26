@@ -115,7 +115,7 @@ static bool gpuTarget(LumenGfx& G, cSurface* fs, int w, int h) {
 static bool drawnCoversView(const LumenState& S, int camX, int camY) {
 	if (!S.gfx) return false;
 	const LumenGfx& G = *S.gfx;
-	const int d = S.engine.settings().divisor;
+	const int d = G.pixel;
 	return G.drawn && camX >= G.texOriginX && camY >= G.texOriginY &&
 		camX + S.winW <= G.texOriginX + G.mw * d && camY + S.winH <= G.texOriginY + G.mh * d;
 }
@@ -159,19 +159,40 @@ static bool drawLightmap(Extension& e, LumenState& S) {
 	if (!ok) { G.note = "the last pass failed: " + err; S.lastError = "Lumen: the graphics card pass failed: " + err; return false; }
 	++S.gpuPasses;
 	{ const std::uint64_t b = G.gpu->lastPassBytes(); S.hw.gpuBytes += b; S.hw.gpuWindow += b; ++S.hw.passes; ++S.hw.passesWindow; }
-	G.mw = f.width; G.mh = f.height; G.texOriginX = (int)f.originX; G.texOriginY = (int)f.originY;
+	G.mw = f.width; G.mh = f.height; G.pixel = (int)f.pixel; G.dots = f.ditherSteps > 0; G.texOriginX = (int)f.originX; G.texOriginY = (int)f.originY;
 	G.drawn = true;
 	return true;
 }
 
 // Stretches the last picture over the window (camera read now, at draw time: no lag of a frame).
 static void showLightmap(Extension& e, LumenState& S, Surface& D) {
+	(void)S;
 	const LumenGfx& G = *S.gfx;
 	if (!G.target || !D.surf) return;
-	const int d = S.engine.settings().divisor;
+	const int d = G.pixel;
 	const int tx = G.texOriginX - e.rhPtr->get_WindowX(), ty = G.texOriginY - e.rhPtr->get_WindowY();
-	const ULONG flags = (ULONG)(BlitOptions::CopyAlpha | BlitOptions::AntiAliasing);
+	const ULONG flags = (ULONG)(G.dots ? BlitOptions::CopyAlpha : BlitOptions::CopyAlpha | BlitOptions::AntiAliasing);   // (dithering: sharp dots)
 	G.target->Stretch(*D.surf, tx, ty, G.mw * d, G.mh * d, 0, 0, G.mw, G.mh, BMODE_TRANSP, BOP_COPY, 0, flags);
+}
+
+// Bloom, right after the lightmap: Fusion's frame is still bound on the card then, with everything below Lumen drawn on it.
+// LIMITATION: objects in front of Lumen are drawn later and do not glow.
+static void showBloom(Extension& e, LumenState& S) {
+	LumenGfx& G = *S.gfx;
+	std::string err;
+	if (S.bloom.strength <= 0) {
+		if (G.bloomOn && G.gpu) G.gpu->bloom(lumen::GpuBloom(), err);   // switched off: frees its textures
+		G.bloomOn = false; G.bloomFails = 0; G.bloomNote = "off";
+		return;
+	}
+	if (!G.gpu || G.bloomFails >= 60) return;                             // (about a second of failures: given up until set again)
+	lumen::GpuBloom b = S.bloom;
+	b.camX = (float)e.rhPtr->get_WindowX(); b.camY = (float)e.rhPtr->get_WindowY(); b.winW = (float)S.winW; b.winH = (float)S.winH;
+	b.ditherSteps = S.engine.ditherSteps(); b.pattern = S.engine.ditherPattern();
+	G.bloomOn = true;
+	if (G.gpu->bloom(b, err)) { G.bloomFails = 0; G.bloomNote = "drawn"; return; }
+	G.bloomNote = "not drawn: " + err;
+	if (++G.bloomFails == 60) { S.lastError = "Bloom is not drawn: " + err; crumb("bloom: " + G.bloomNote); }
 }
 
 // ------------------------------------------------------------------ light amounts from the graphics card

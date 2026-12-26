@@ -199,6 +199,13 @@ In the order of the action menu.
   - Float: Strength in percent of the light hitting walls (0 = off, 100 = as bright)
   - Float: Reach in pixels (16 to 2048; 0 = 160)
   - Float: Depth into walls in pixels (-1 = the same as the lights)
+- **Set bloom**: Set bloom to <Strength in percent> percent, from brightness <Brightness from which the picture glows, in percent>, size <Size of the glow in pixels>
+  - Float: Strength in percent (0 = off, 100 = normal, up to 500)
+  - Float: Brightness from which the picture glows, in percent (0 = everything, 70 = bright parts, 100 = almost nothing)
+  - Float: Size of the glow in pixels (8 to 256; 64 = default)
+- **Set dithering**: Set dithering to <Brightness steps between dark and fully lit> steps, pattern size <Size of a dot in pixels>
+  - Integer: Brightness steps between dark and fully lit (0 = off, up to 32; fewer = more retro)
+  - Integer: Size of a dot in pixels (1 to 16): the pixel size of your graphics fits best. 1 is the slowest
 
 #### Lights > Attach or detach lights
 - **Attach light to object**: Attach light <Light ID> to <Object to follow>, offset X=<Offset X from the object's hot spot>, Y=<Offset Y from the object's hot spot>
@@ -311,6 +318,11 @@ In the order of the action menu.
 - **Global illumination**: `GlobalIllumination()` returns Float
 - **Global illumination reach**: `GlobalIlluminationReach()` returns Float
 - **Global illumination depth into walls**: `GlobalIlluminationDepth()` returns Float
+- **Bloom**: `Bloom()` returns Float
+- **Bloom brightness**: `BloomBrightness()` returns Float
+- **Bloom size**: `BloomSize()` returns Float
+- **Dithering steps**: `DitheringSteps()` returns Integer
+- **Dithering pattern size**: `DitheringPatternSize()` returns Integer
 - **Shape**: `LightShape$(Light ID)` returns Text
 - **X position**: `LightX(Light ID)` returns Float
 - **Y position**: `LightY(Light ID)` returns Float
