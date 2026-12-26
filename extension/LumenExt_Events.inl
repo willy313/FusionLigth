@@ -723,6 +723,7 @@ static std::string debugText(LumenState& S) {
 	if (G && G->gpu) {
 		t += fmt(", passes %ld, prepare %.3f ms, pass %.3f ms (Fusion's render target %.3f, Lumen's uploads and draw %.3f)",
 			S.gpuPasses, S.gpuPrepMs, S.gpuMs, S.gpuFusionMs, S.gpuOwnMs);
+		t += ", color mixing " + G->blendNote;
 		if (G->gpu->gpuMs() >= 0) t += fmt(", card time %.3f ms per pass", G->gpu->gpuMs());
 		const std::string gs = G->gpu->stats();
 		if (!gs.empty()) t += ", " + gs;

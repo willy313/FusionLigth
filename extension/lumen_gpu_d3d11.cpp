@@ -46,7 +46,7 @@ struct FrameCB {
 	float backdropHeight; UINT heights; float fxOn, shortMax;   // fxOn: 1 = cbFx_ holds the haze streaks and dust (b5); shortMax: the tallest short caster
 	UINT flareCount;                 // lens flares in cbFlare_ (b6; 0: not bound)
 	INT depthX, depthY, depthSteps;  // the walls' depth map (0 steps: not made)
-	INT depthScale; float depthSmooth; INT dither; float pad;
+	INT depthScale; float depthSmooth; INT dither, premultiplied;
 };
 static_assert(sizeof(FrameCB) == 112, "matches cbuffer Frame");
 struct LightCB {
@@ -129,6 +129,15 @@ public:
 		release(ctx_); release(dev_);
 	}
 
+	int blendMode() override {
+		ID3D11BlendState* bs = nullptr; FLOAT factor[4]; UINT mask;
+		ctx_->OMGetBlendState(&bs, factor, &mask);
+		if (!bs) return -1;
+		D3D11_BLEND_DESC d; bs->GetDesc(&d); release(bs);
+		const D3D11_RENDER_TARGET_BLEND_DESC& t = d.RenderTarget[0];
+		if (!t.BlendEnable || t.BlendOp != D3D11_BLEND_OP_ADD || t.DestBlend != D3D11_BLEND_INV_SRC_ALPHA) return -1;
+		return t.SrcBlend == D3D11_BLEND_ONE ? 1 : t.SrcBlend == D3D11_BLEND_SRC_ALPHA ? 0 : -1;
+	}
 	void bloomTarget() override {
 		release(bloomRtv_);
 		ctx_->OMGetRenderTargets(1, &bloomRtv_, nullptr);
@@ -338,7 +347,7 @@ private:
 		fc.heights = heights ? 1u : 0u; fc.backdropHeight = heights ? f.backdropHeight : 0.0f; fc.shortMax = heights ? f.shortMax : 0.0f;
 		const bool depthMap = f.depthSteps > 0 && f.fillMask && depthOk_ && ensureDepth(f.depthW, f.depthH);
 		fc.depthX = f.depthX; fc.depthY = f.depthY; fc.depthSteps = depthMap ? f.depthSteps : 0;
-		fc.dither = f.ditherSteps; fc.depthScale = f.depthScale; fc.depthSmooth = depthMap ? f.depthSmooth : 0.0f;
+		fc.dither = f.ditherSteps; fc.premultiplied = f.premultiplied; fc.depthScale = f.depthScale; fc.depthSmooth = depthMap ? f.depthSmooth : 0.0f;
 		fxOn_ = false;   // haze streaks or dust on any light: their values go to cbFx_ (made the first time they are used)
 		for (int i = 0; i < n && !fxOn_; ++i) fxOn_ = f.lights[i].fx[0] > 0 || f.lights[i].fx[1] > 0;
 		if (fxOn_ && !cbFx_) {

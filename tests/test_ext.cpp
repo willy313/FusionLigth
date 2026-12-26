@@ -34,6 +34,7 @@ static const int CELL = 2;   // obstacle grid cell of the test frames (2000 x 15
 // frame it was given, so a test reads the picture it shades with gpuReferencePixel (the shader's maths).
 struct MockGpu;
 static MockGpu* g_gpu = nullptr;                 // the renderer of the newest Extension
+static int g_blend = 1;                                     // the mock card's blendMode
 static bool g_noD3D11 = false;                   // true: the display mode is not Direct3D 11 (no renderer)
 static int g_rendererStarts = 0;
 struct MockGpu : lumen::GpuRenderer {
@@ -46,6 +47,7 @@ struct MockGpu : lumen::GpuRenderer {
 	}
 	std::string describe() const override { return "mock Direct3D 11"; }
 	lumen::GpuBloom bl; int blooms = 0, bloomOffs = 0; bool bloomFail = false;
+	int blendMode() override { return g_waiting ? -1 : g_blend; }   // (as known only once all is sent)
 	int unfinished = 0; bool noted = false;                   // bloom on a picture Fusion had not sent completely
 	void bloomTarget() override { noted = g_waiting > 0; }    // (the frame is noted before it is sent)
 	bool bloom(const lumen::GpuBloom& b, std::string& err) override {
@@ -55,8 +57,8 @@ struct MockGpu : lumen::GpuRenderer {
 		bl = b; ++blooms; noted = false; return true;
 	}
 	// the drawn lightmap at frame point (x, y): ARGB, alpha = darkness
-	std::uint32_t at(float x, float y) const {
-		return lumen::gpuReferencePixel(last, (int)std::floor((x - last.originX) / last.pixel), (int)std::floor((y - last.originY) / last.pixel));
+	std::uint32_t at(float x, float y) const { lumen::GpuFrame f = last; f.premultiplied = false;
+		return lumen::gpuReferencePixel(f, (int)std::floor((x - last.originX) / last.pixel), (int)std::floor((y - last.originY) / last.pixel));
 	}
 	int alphaAt(float x, float y) const { return (int)(at(x, y) >> 24); }
 };
@@ -306,7 +308,7 @@ int main() {
 
 	// the graphics card shades the lightmap into a render target (between BeginRendering and EndRendering), which is
 	// stretched over the window with its alpha, edges smoothed
-	CHECK(g_gpu && g_gpu->renders == 1 && g_renderBegins == 1 && g_renderEnds == 1 && g_rendererStarts == 1);
+	CHECK(g_gpu && g_gpu->renders == 1 && g_renderBegins == 2 && g_renderEnds == 2 && g_rendererStarts == 1);
 	CHECK(g_stretches.size() == 1);
 	{
 		const Stretch& s0 = g_stretches[0]; const LumenGfx& G = *e.lx->gfx;
@@ -442,6 +444,20 @@ int main() {
 		CHECK(x.NumberOfLights() == 1 && x.LightAmountAtPosition(100, 100) > 50);   // the rest still works (light amounts on the processor)
 		g_noD3D11 = false;
 	}
+	// ---- how Fusion mixes colours: measured on the first draw, and the lightmap drawn again if it is not as assumed
+	for (int mode : { 1, 0, -1 }) {
+		g_blend = mode;
+		Frame fr; RunHeader r; r.rhFrame = &fr; EDITDATA edn; RunObject so;
+		Extension x(&r, &so, &edn);
+		x.CreateLightAtPosition(1, 100, 100, 60, 100);
+		x.LumenHandle(); x.LumenDisplay(); CHECK(g_gpu->renders == 1 && g_gpu->last.premultiplied);
+		x.LumenHandle(); x.LumenDisplay(); CHECK(g_gpu->renders == (mode == 0 ? 2 : 1) && g_gpu->last.premultiplied == (mode != 0));
+		const int begins = g_renderBegins;
+		for (int i = 0; i < 8; ++i) { x.LumenHandle(); x.LumenDisplay(); }
+		CHECK(g_gpu->renders == (mode == 0 ? 2 : 1) && g_renderBegins == begins + (mode < 0 ? 3 : 0));   // measured once, or given up
+		CHECK(std::wcsstr(x.DebugInformation(), mode < 0 ? L"color mixing not measured" : mode ? L"color mixing premultiplied" : L"color mixing straight") != nullptr);
+	}
+	g_blend = 1;
 	// ---- a failed graphics card pass: the last picture stays, the reason is reported
 	{
 		Frame fr; RunHeader r; r.rhFrame = &fr; EDITDATA edf; RunObject so;

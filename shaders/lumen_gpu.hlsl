@@ -23,7 +23,7 @@ cbuffer Frame : register(b0)
 	int gDepthScale;       // ... obstacle grid cells per cell of it, each way
 	float gDepthSmooth;    // ... the largest radius its distances are averaged over, pixels (0: gDepthSmoothMap not made)
 	int gDither;           // dithering: brightness steps between dark and fully lit (0 = off); one dot per output pixel
-	float gFramePad;
+	int gPremultiplied;    // 1: the output's colour is multiplied by its alpha
 };
 
 struct LightData
@@ -879,7 +879,7 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 	// dither against banding in the soft bounced light, only where something is drawn
 	if (giHere && gDither <= 0 && cov > 2 / 255.0) cov = saturate(cov + Dither(floor(pos.xy)) / 255.0);
 	if (cov < 0.5 / 255) col = float3(0, 0, 0);   // nothing drawn: no colour either
-	return float4(col, cov);
+	return float4(gPremultiplied ? col * cov : col, cov);
 }
 
 

@@ -383,6 +383,7 @@ struct GpuFrame {
 	float ambient = 0;                   // 0..1
 	std::uint32_t ambientColor = 0;      // 0xRRGGBB, the colour of the darkness
 	bool tint = true;                    // coloured lights tint
+	bool premultiplied = false;          // the output's colour is multiplied by its alpha (see GpuRenderer::blendMode)
 	// Global illumination: light that hits walls lights the open space around them, up to giReach pixels, never through a
 	// wall. Worked out on a coarse grid of giCell pixels over the output plus a margin of giReach (see gpuReferenceGi).
 	float giStrength = 0;                // 0 = off, 1 = bounced light as bright as the light hitting the wall
@@ -483,6 +484,9 @@ public:
 	// Draws the frame into the render target currently bound on the device context (Fusion's BeginRendering).
 	virtual bool render(const GpuFrame& f, std::string& error) = 0;
 	virtual std::string describe() const = 0;
+	// How the last thing drawn on Fusion's frame was mixed with it: 1 = its colour added as it is (colours must come
+	// multiplied by their alpha: Fusion's "premultiplied alpha"), 0 = its colour weighted by its alpha, -1 = neither.
+	virtual int blendMode() { return -1; }
 	// Bloom, in two calls. bloomTarget() remembers the render target bound now and its viewport: Fusion's frame. bloom()
 	// draws over the picture on it, once everything meant for it has been sent to the card (see showBloom). Strength 0:
 	// draws nothing and frees what bloom held.
@@ -1501,6 +1505,7 @@ inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const Gp
 	// Dither against banding in the soft bounced light, only where something is drawn (none where the scene shows as it is).
 	if (giHere && f.ditherSteps <= 0 && cov > 2 / 255.0f) cov = (std::min)(1.0f, cov + gpuDither(i, j) / 255.0f);
 	if (cov < 0.5f / 255) cr = cg = cb = 0;   // nothing drawn: no colour either, whatever way it is composed
+	if (f.premultiplied) { cr *= cov; cg *= cov; cb *= cov; }
 	auto q = [](float x) { return (std::uint32_t)(std::min)(255.0f, (std::max)(0.0f, x * 255.0f + 0.5f)); };
 	return (q(cov) << 24) | (q(cr) << 16) | (q(cg) << 8) | q(cb);
 }

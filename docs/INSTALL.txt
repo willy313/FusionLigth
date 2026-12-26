@@ -41,7 +41,8 @@ How it works in one minute
 * Color: "Set light color" (R, G, B 0-255) tints what the light lights; white means no tint. The overlay can only blend
   color over the scene, so a red light tints its area red rather than adding red light. "Set ambient color" colors the
   darkness. The "Colored lights" property or "Set colored lights" switches the lights' colors off (every light is
-  white; the ambient color stays).
+  white; the ambient color stays). The ambient color is a veil over the scene: light fades it out, and a lower ambient
+  brightness makes it denser. Both settings of Fusion's "premultiplied alpha" option look the same.
 * Lumen layers: a light is only blocked by shadow casters on the same Lumen layer. Everything starts on layer 0; use
   other layers only when some lights should ignore some objects (for example a torch that shines under tree crowns but
   not through walls: walls and torch on 0, trees on 1). Backdrops block every Lumen layer by default. "Set light Lumen

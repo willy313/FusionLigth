@@ -78,9 +78,9 @@ static void compare(const std::string& name, const Rgb& a, const Rgb& b, int w, 
 }
 
 // The overlay over a plain light grey scene.
-static void over(std::uint32_t argb, float* o) {
+static void over(std::uint32_t argb, float* o, bool premultiplied = false) {
 	const float a = (argb >> 24) / 255.0f;
-	for (int c = 0; c < 3; ++c) o[c] = 230 * (1 - a) + ((argb >> (16 - 8 * c)) & 0xFF) * a;
+	for (int c = 0; c < 3; ++c) o[c] = 230 * (1 - a) + ((argb >> (16 - 8 * c)) & 0xFF) * (premultiplied ? 1 : a);
 }
 
 static const int W = 480, H = 270;
@@ -102,6 +102,7 @@ static void scene(const std::string& name, const std::function<void(Engine&)>& m
 			for (int j = 0; j < h; ++j) for (int i = 0; i < w; ++i) over(gpuReferencePixel(f, i, j, nullptr, gi.empty() ? nullptr : &gi, ar.empty() ? nullptr : &ar), &ref[((size_t)j * w + i) * 3]);
 		}
 		CHECK(f.width == w && f.height == h);
+		f.premultiplied = onCard != 0;                                                     // (both ways give the same picture)
 		Target t(w, h); t.bind(0, 0, w, h);
 		const bool ok = r->render(f, err);
 		CHECK(ok); if (!ok) { std::printf("%s: %s\n", name.c_str(), err.c_str()); return; }
@@ -109,7 +110,7 @@ static void scene(const std::string& name, const std::function<void(Engine&)>& m
 		CHECK(now == t.rtv); if (now) now->Release();                                    // the state is put back
 		const auto px = t.read();
 		Rgb got((size_t)w * h * 3);
-		for (size_t p = 0; p < px.size(); ++p) over((px[p] & 0xFF00FF00) | ((px[p] & 0xFF) << 16) | ((px[p] >> 16) & 0xFF), &got[p * 3]);
+		for (size_t p = 0; p < px.size(); ++p) over((px[p] & 0xFF00FF00) | ((px[p] & 0xFF) << 16) | ((px[p] >> 16) & 0xFF), &got[p * 3], f.premultiplied);
 		compare(name + (onCard ? "_rays_on_card" : ""), got, ref, w, h, 8, onCard ? share * 2 : share, onCard ? mean * 2 : mean);
 	}
 }
@@ -176,6 +177,7 @@ int main(int argc, char** argv) {
 	scene("area_depth_64_fade_64", fill(64, 64, true));
 	scene("area_depth_32_fade_16", fill(32, 16, false));
 	scene("area_depth_200_fade_200", fill(200, 200, true));
+	scene("blue_ambient", [](Engine& e) { walls(e); e.setAmbient(0.7f); e.setAmbientColor(0x0000FF); e.setLight(light(1, 420, 200, 380, 1.5f)); });
 	scene("light_spill", [](Engine& e) { walls(e); e.setLight(light(1, 420, 200, 300, 0.8f)); e.setSpill(1, 0.7f); e.setEdge(1, 40, 30); });
 	scene("global_illumination", [](Engine& e) { walls(e); e.setLight(light(1, 420, 200, 300, 0.9f, 0xFFC080)); e.setGlobalIllumination(0.9f, 300); e.setGiDepth(40); }, 0.02, 1.0);
 	scene("dithering", [](Engine& e) { walls(e); e.setLight(light(1, 420, 200, 480, 1, 0xFFC080)); e.setLight(light(2, 700, 120, 260, 0.8f)); e.setHaze(2, 0.4f); e.setDithering(5, 4); }, 0.02, 1.5);

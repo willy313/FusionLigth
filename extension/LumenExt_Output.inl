@@ -145,6 +145,7 @@ static bool drawLightmap(Extension& e, LumenState& S) {
 	}
 	lumen::GpuFrame f;
 	S.engine.gpuFrame(f);
+	f.premultiplied = G.premultiplied;
 	const auto tPrep = clk::now();
 	S.gpuPrepMs = std::chrono::duration<double, std::milli>(tPrep - t0).count();
 	if (!gpuTarget(G, D.surf, f.width, f.height)) return false;
@@ -181,9 +182,35 @@ static void showLightmap(Extension& e, LumenState& S, Surface& D) {
 	G.target->Stretch(*D.surf, tx, ty, G.mw * d, G.mh * d, 0, 0, G.mw, G.mh, BMODE_TRANSP, BOP_COPY, 0, flags);
 }
 
+// Fusion collects what objects draw and sends it to the card later; BeginRendering on another surface makes it send all of
+// it. measure: also how the last of it (the lightmap just stretched) was mixed with the frame. False: no surface for it.
+static bool sendWaiting(LumenGfx& G, cSurface* fs, std::string& note, int* measure = nullptr) {
+	if (!G.flusher) G.flusher = newTarget(fs, 16, 16, note);
+	if (!G.flusher) return false;
+	G.flusher->BeginRendering(TRUE, 0);
+	if (measure) *measure = G.gpu->blendMode();
+	G.flusher->EndRendering();
+	return true;
+}
+
+// An application's "premultiplied alpha" option decides how Fusion mixes a picture with the frame, and with that how the
+// lightmap's colours must be prepared: wrongly, they are added at full strength (or come out too dark). Measured once, on
+// the first draw; if it is not as assumed, the lightmap is drawn again for the next one.
+static void measureBlend(LumenState& S, Surface& D) {
+	LumenGfx& G = *S.gfx;
+	if (G.blendTries >= 5 || !G.gpu || !D.surf) return;
+	++G.blendTries;
+	int mode = -1; std::string note;
+	if (!sendWaiting(G, D.surf, note, &mode) || mode < 0) { if (G.blendTries == 5) crumb("gpu: colour mixing not measured " + note); return; }
+	G.blendTries = 5;
+	G.blendNote = mode ? "premultiplied" : "straight";
+	crumb("gpu: colour mixing " + G.blendNote);
+	if ((mode == 1) != G.premultiplied) { G.premultiplied = mode == 1; S.lightmapChanged = true; S.forceRedraw = true; }
+}
+
 // Bloom, right after the lightmap, over everything below Lumen. Fusion collects what objects draw and sends it to the card
 // later: the lightmap just stretched and the objects below it may still be waiting, and the picture on the card is then
-// not finished. BeginRendering on another surface makes Fusion send all of it (seen in Fusion: without this, what glowed
+// not finished. sendWaiting makes Fusion send all of it (seen in Fusion: without this, what glowed
 // changed with whether the lightmap was drawn anew in that frame). bloomTarget() notes the frame before.
 // LIMITATION: objects in front of Lumen are drawn later and do not glow.
 static void showBloom(Extension& e, LumenState& S, Surface& D) {
@@ -200,8 +227,8 @@ static void showBloom(Extension& e, LumenState& S, Surface& D) {
 	b.ditherSteps = S.engine.ditherSteps(); b.pattern = S.engine.ditherPattern();
 	G.bloomOn = true;
 	if (!G.flusher) G.flusher = newTarget(D.surf, 16, 16, err);
-	if (G.flusher) { G.gpu->bloomTarget(); G.flusher->BeginRendering(TRUE, 0); G.flusher->EndRendering(); }
-	if (G.flusher && G.gpu->bloom(b, err)) { G.bloomFails = 0; G.bloomNote = "drawn"; return; }
+	if (G.flusher) G.gpu->bloomTarget();
+	if (sendWaiting(G, D.surf, err) && G.gpu->bloom(b, err)) { G.bloomFails = 0; G.bloomNote = "drawn"; return; }
 	G.bloomNote = "not drawn: " + err;
 	if (++G.bloomFails == 60) { S.lastError = "Bloom is not drawn: " + err; crumb("bloom: " + G.bloomNote); }
 }

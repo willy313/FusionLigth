@@ -2557,6 +2557,26 @@ static void test_dithering() {
 	b.setDithering(999, 999); CHECK(b.ditherSteps() == kMaxDitherSteps && b.settings().divisor == 16);
 }
 
+// Colours multiplied by alpha (Fusion's premultiplied alpha): mixed with the frame that way, the picture is the same as the
+// other way; a coloured darkness fades out under a white light without an edge.
+static void test_premultiplied() {
+	auto mix = [](std::uint32_t p, float scene, int shift, bool pm) { const float a = (p >> 24) / 255.0f, c = (float)((p >> shift) & 0xFF); return scene * (1 - a) + (pm ? c : c * a); };
+	Engine e(400, 400, S(2)); e.setAmbient(0.7f); e.setAmbientColor(0x0000FF);
+	Light W = mk(1, 200, 200, 170); W.brightness = 1.5f; e.setLight(W);
+	Light R = mk(2, 330, 120, 90); R.color = 0xFF4000; e.setLight(R); e.setHaze(2, 0.6f);
+	e.render(V); GpuFrame f; e.gpuFrame(f); CHECK(!f.premultiplied);
+	GpuFrame g = f; g.premultiplied = true;
+	float worst = 0, jump = 0; bool same = true;
+	for (int j = 20; j < 200; ++j) { float before = -1; for (int i = 20; i < 200; ++i) {
+		const std::uint32_t a = gpuReferencePixel(f, i, j), b = gpuReferencePixel(g, i, j);
+		same &= (a >> 24) == (b >> 24);
+		for (float scene : { 0.0f, 120.0f, 255.0f }) for (int s : { 0, 8, 16 }) worst = std::max(worst, std::fabs(mix(a, scene, s, false) - mix(b, scene, s, true)));
+		const float blue = mix(b, 10, 0, true); if (before >= 0) jump = std::max(jump, std::fabs(blue - before)); before = blue;
+	} }
+	CHECK(same && worst <= 1.1f && jump < 8);
+	CHECK(mix(gpuReferencePixel(g, 24, 180), 10, 0, true) < 90);      // a dark object under a 30 percent blue veil: not full blue
+}
+
 static void test_bloom() {
 	float w[kGpuBloomLevels];
 	for (float size : { 0.0f, 8.0f, 20.0f, 64.0f, 100.0f, 256.0f, 9999.0f }) {
@@ -2576,7 +2596,7 @@ static void test_bloom() {
 }
 
 int main() {
-	test_dithering(); test_bloom();
+	test_dithering(); test_bloom(); test_premultiplied();
 	test_grid_counting(); test_grid_count_saturates(); test_open_light(); test_ambient(); test_shadow(); test_layers();
 	test_light_inside_caster();
 	test_light_against_wall(); test_bad_values(); test_threads_and_heights(); test_heights(); test_two_short_shadows(); test_short_shadow_gaps(); test_short_shadow_on_top(); test_lens_flare(); test_emissive(); test_covered_light(); test_culling_and_cache(); test_selective_invalidation();
