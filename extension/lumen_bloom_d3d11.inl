@@ -114,7 +114,8 @@ private:
 		sd.Format = view; sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; sd.Texture2D.MipLevels = 1;
 		bool ok = SUCCEEDED(dev_->CreateTexture2D(&td, nullptr, &copy_)) && SUCCEEDED(dev_->CreateShaderResourceView(copy_, &sd, &copySrv_));
 		bytes_ = (std::uint64_t)w * h * 4;
-		td.Format = DXGI_FORMAT_R11G11B10_FLOAT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+		// (16 bits per channel: with the 11-bit format every step rounds down, and a large glow came out darker and tinted)
+		td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
 		int lw = w, lh = h;
 		for (int k = 0; ok && k < kGpuBloomLevels; ++k) {
 			lw = (lw + 1) / 2; lh = (lh + 1) / 2;
@@ -125,7 +126,7 @@ private:
 				ok = SUCCEEDED(dev_->CreateTexture2D(&td, nullptr, &L.tex[i])) && SUCCEEDED(dev_->CreateShaderResourceView(L.tex[i], nullptr, &L.srv[i])) &&
 				     SUCCEEDED(dev_->CreateRenderTargetView(L.tex[i], nullptr, &L.rtv[i]));
 			levels_.push_back(L);
-			bytes_ += (std::uint64_t)lw * lh * 4 * 2;
+			bytes_ += (std::uint64_t)lw * lh * 8 * 2;
 		}
 		if (!ok) { freeTextures(); return false; }
 		w_ = w; h_ = h; format_ = format; view_ = view;

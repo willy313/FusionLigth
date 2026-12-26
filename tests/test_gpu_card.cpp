@@ -2,6 +2,7 @@
 // other tests use (gpuReferencePixel, tests/bloom_reference.hpp). Windows only: the build workflow compiles and runs it
 // after the shaders are compiled, and keeps the pictures it writes (left: the card, right: the reference).
 //   test_gpu_card <folder for the pictures>
+#define _CRT_SECURE_NO_WARNINGS
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
