@@ -1765,6 +1765,25 @@ static void test_area_light() {
 		GpuFrame n0; in.gpuFrame(n0);
 		for (int i = 0; i < 5; ++i) { in.advanceTime(1.0 / 60); in.render(V); GpuFrame n1; in.gpuFrame(n1); CHECK(n1.arRegionVersion == n0.arRegionVersion); }
 	}
+	{   // depth into walls lights the walls as deep as asked: also with the rest hidden and in a narrow room
+		auto run = [](float depth, bool hide, int roomH, float wx, float wy) {
+			Engine e(600, 600, S(2));
+			e.addObstacle(0, { 0, 0, 600, 200 }); e.addObstacle(0, { 0, 200 + roomH, 600, 600 });   // a corridor from y 200
+			Light L = mk(1, 200, 200 + roomH * 0.5f, 100, 0, 0.7f); L.edge = depth; e.setLight(L); e.setRadius(1, 0);
+			e.setArea(1, 1); e.setAreaFill(1, 0, hide); e.render({ 0, 0, 600, 600 });
+			GpuFrame f; e.gpuFrame(f);
+			const int c = (int)(gpuReferencePixel(f, (int)((wx - f.originX) / f.pixel), (int)((wy - f.originY) / f.pixel)) >> 24);
+			CHECK(std::fabs(e.lightLevel(wx, wy) - (1 - c / 255.0f)) < 0.03f);   // the light amount agrees
+			return c;
+		};
+		for (bool hide : { false, true })
+			for (int roomH : { 96, 40, 24 }) {
+				for (float d : { 4.0f, 20.0f, 40.0f, 60.0f }) CHECK(run(64, hide, roomH, 200, 200.0f + roomH + d) < 100);
+				CHECK(run(64, hide, roomH, 200, 200.0f + roomH + 72) == 255);
+				CHECK(run(24, hide, roomH, 200, 200.0f + roomH + 16) < 100 && run(24, hide, roomH, 200, 200.0f + roomH + 32) == 255);
+				CHECK(run(0, hide, roomH, 200, 200.0f + roomH + 30) == 255);
+			}
+	}
 	{   // hide lights not in the fill: a light in the room next door goes dark; the lit room and its walls keep theirs
 		auto run = [](bool hide, float wx, float wy) {
 			Engine e(400, 400, S(2));

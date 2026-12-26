@@ -1394,8 +1394,7 @@ float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) con
 	auto deepest = [&](float depth, const std::function<float(float, float)>& at) {   // inside a wall: from open space within depth
 		if (!inWall(x, y)) return at(x, y);
 		float v = 0;
-		static const float dir[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
-		if (depth > 0) for (const auto& d : dir) { const float px = x + d[0] * depth, py = y + d[1] * depth; if (!inWall(px, py)) v = std::max(v, at(px, py)); }
+		gpuFromOpenSpace(C, x, y, depth, inWall, [&](float px, float py) { const float t = at(px, py); v = std::max(v, t); return t; });
 		return v;
 	};
 	GpuFrame q = levelArea_; q.arNow = (float)time_;
@@ -1419,7 +1418,8 @@ float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) con
 			});
 		}
 	}
-	if (q.arHide && q.arRegion && !q.arRegion->empty()) lit *= gpuRegionCover(q, x, y);   // hidden outside the fill
+	if (q.arHide && q.arRegion && !q.arRegion->empty())    // hidden outside the fill (walls: outside the reach of its depth)
+		lit *= std::max(gpuRegionCover(q, x, y), deepest(q.arDepth, [&](float px, float py) { return gpuRegionCover(q, px, py); }));
 	return std::min(1.0f, (onlyLight < 0 ? ambient_ : 0.0f) + lit);
 }
 

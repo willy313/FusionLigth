@@ -191,7 +191,7 @@ In the order of the action menu.
   - Integer: On or off (1 = on, 0 = off: it shines through walls and objects, and is faster)
 - **Set light depth into walls**: Set depth into walls of light <Light ID> to <Depth into walls in pixels: how far it lights the wall faces>
   - Integer: Light ID
-  - Float: Depth into walls in pixels: how far it lights the wall faces (0 = none)
+  - Float: Depth into walls in pixels: how far it lights the wall faces (0 = none, up to 64)
 
 #### Lights > Global light effects
 - **Set global illumination**: Set global illumination to <Strength in percent of the light hitting walls> percent, reach <Reach in pixels> px, depth into walls <Depth into walls in pixels>

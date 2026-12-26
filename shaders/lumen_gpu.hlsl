@@ -353,6 +353,26 @@ bool InAnyWall(float2 w)
 	return c.x >= 0 && c.y >= 0 && c.x < gMask.z && c.y < gMask.w && gMaskTex.Load(int3(c, 0)) != 0;
 }
 
+// gpuFromOpenSpace: the light found from inside a wall. OpenPoint gives the i-th of its 8 points for w: for each direction
+// first the nearest open point within depth, then (only while that gave no light: last) the one at the full depth.
+static const int DEPTH_STEPS = 16;   // kDepthSteps
+bool OpenPoint(float2 w, float depth, int i, float last, inout float r, out float2 p)
+{
+	const int k = i >> 1;
+	const float2 d = k == 0 ? float2(1, 0) : k == 1 ? float2(-1, 0) : k == 2 ? float2(0, 1) : float2(0, -1);
+	p = w + d * depth;
+	if ((i & 1) != 0) return r > 0 && r < depth && last <= 0 && !InAnyWall(p);   // (r: the nearest point's distance, 0 = none)
+	const float s = max(gCell, depth / DEPTH_STEPS);
+	r = 0;
+	[loop] for (int n = 1; n <= DEPTH_STEPS; ++n)
+	{
+		const float t = min(n * s, depth);
+		if (!InAnyWall(w + d * t)) { r = t; p = w + d * t; return true; }
+		if (t >= depth) break;
+	}
+	return false;
+}
+
 // gpuGiWeights: cubic B-spline weights.
 float4 GiWeights(float t)
 {
@@ -724,16 +744,16 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 		// bounced light (global illumination): added like one more light, in its colour
 		float4 g = float4(0, 0, 0, 0);
 		if (!InAnyWall(w)) g = GiSample(w);
-		else
+		else if (gGiQ.x > 0)
 		{
 			// inside a wall: only within the depth into walls of open space, with the bounced light found there
-			[unroll] for (int k = 0; k < 4; ++k)
+			float r = 0, last = 0;
+			[loop] for (int k = 0; k < 8; ++k)
 			{
-				if (gGiQ.x <= 0) break;
-				const float2 d = k == 0 ? float2(1, 0) : k == 1 ? float2(-1, 0) : k == 2 ? float2(0, 1) : float2(0, -1);
-				const float2 p = w + d * gGiQ.x;
-				if (InAnyWall(p)) continue;
+				float2 p;
+				if (!OpenPoint(w, gGiQ.x, k, last, r, p)) continue;
 				const float4 t = GiSample(p);
+				last = t.a;
 				if (t.a > g.a) g = t;
 			}
 		}
@@ -745,23 +765,24 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 			AddTint(v, rgb, tw, tc);
 		}
 	}
+	float cover = 0;   // (in a wall: how far the open space it takes its light from is inside a fill that hides the rest)
 	if (gArP.w > 0)
 	{
 		// area lights: their fill, added like one more light, in its colour
 		float3 rgb = float3(1, 1, 1);
 		float v = 0;
 		if (!InAnyWall(w)) v = FillAt(w, rgb);
-		else
+		else if (gArP.z > 0)
 		{
-			[unroll] for (int k = 0; k < 4; ++k)
+			float r = 0, last = 0;
+			[loop] for (int k = 0; k < 8; ++k)
 			{
-				if (gArP.z <= 0) break;
-				const float2 d = k == 0 ? float2(1, 0) : k == 1 ? float2(-1, 0) : k == 2 ? float2(0, 1) : float2(0, -1);
-				const float2 p = w + d * gArP.z;
-				if (InAnyWall(p)) continue;
+				float2 p;
+				if (!OpenPoint(w, gArP.z, k, last, r, p)) continue;
 				float3 c;
-				const float t = FillAt(p, c);
-				if (t > v) { v = t; rgb = c; }
+				last = FillAt(p, c);
+				if (last > v) { v = last; rgb = c; }
+				if (((uint)gArP.w & 4) != 0) cover = max(cover, RegionCover(p));
 			}
 		}
 		if (v > 0)
@@ -773,7 +794,7 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 	if (((uint)gArP.w & 4) != 0)
 	{
 		// an area light hides the light outside its fill (gpuRegionCover)
-		const float k = RegionCover(w);
+		const float k = max(cover, RegionCover(w));
 		lit *= k; tw *= k; tc *= k; hw *= k; hc *= k;
 	}
 	if (gFlareCount > 0) Flares(w, hw, hc);   // lens flares: over everything (hidden lights have none)
