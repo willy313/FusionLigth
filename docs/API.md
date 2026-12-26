@@ -191,7 +191,7 @@ In the order of the action menu.
   - Integer: On or off (1 = on, 0 = off: it shines through walls and objects, and is faster)
 - **Set light depth into walls**: Set depth into walls of light <Light ID> to <Depth into walls in pixels: how far it lights the wall faces>, fade <Fade in pixels: the last part of that depth fades to dark>
   - Integer: Light ID
-  - Float: Depth into walls in pixels: how far it lights the wall faces (0 = none, up to 64)
+  - Float: Depth into walls in pixels: how far it lights the wall faces (0 = none, up to 256)
   - Float: Fade in pixels: the last part of that depth fades to dark (0 = a sharp edge, the depth or more = from the surface)
 
 #### Lights > Global light effects

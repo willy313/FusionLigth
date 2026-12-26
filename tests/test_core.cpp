@@ -1786,7 +1786,7 @@ static void test_area_light() {
 	}
 	{   // fade of the depth into walls: full, then falling to nothing at the depth; round the corners; the same for all lights
 		struct Out { int c; float level; };
-		auto run = [](int kind, float depth, float fade, float wx, float wy) {   // kind 0: area light, 1: hides the rest, 2: the light itself
+		auto run = [](int kind, float depth, float fade, float wx, float wy, float tol = 0.05f) {   // kind 0: area light, 1: hides the rest, 2: the light itself
 			Engine e(400, 400, S(2));
 			e.addObstacle(0, { 0, 200, 400, 400 }); e.addObstacle(0, { 200, 0, 400, 200 });   // a room 0..200 x 0..200: a corner at 200, 200
 			Light L = mk(1, 104, 104, 400, 0, 0.7f); L.falloff = 0; e.setLight(L); CHECK(e.setEdge(1, depth, fade));
@@ -1794,21 +1794,44 @@ static void test_area_light() {
 			e.render(V); GpuFrame f; e.gpuFrame(f);
 			Out o; o.c = (int)(gpuReferencePixel(f, (int)((wx - f.originX) / f.pixel), (int)((wy - f.originY) / f.pixel)) >> 24);
 			o.level = e.lightLevel(wx, wy);
-			CHECK(std::fabs(o.level - (1 - o.c / 255.0f)) < 0.05f);              // the light amount agrees
+			CHECK(std::fabs(o.level - (1 - o.c / 255.0f)) < tol);              // the light amount agrees
 			return o;
 		};
 		for (int kind : { 0, 1, 2 }) {
 			const float full = run(kind, 64, 0, 105, 205).level;
 			CHECK(std::fabs(full - 0.7f) < 0.03f && std::fabs(run(kind, 64, 0, 105, 255).level - full) < 0.03f);   // no fade: a sharp end
 			CHECK(std::fabs(run(kind, 64, 32, 105, 225).level - full) < 0.03f);                                  // before the fade
-			CHECK(std::fabs(run(kind, 64, 32, 105, 249).level - full * 15 / 32) < 0.05f);                        // in the middle of it
+			CHECK(std::fabs(run(kind, 64, 32, 105, 249).level - full * 0.45f) < 0.06f);                          // the middle of it
+			CHECK(run(kind, 64, 32, 105, 237).level > full * 0.86f && run(kind, 64, 32, 105, 259).level < full * 0.14f);   // a gentle start and end
 			CHECK(run(kind, 64, 32, 105, 262).level < 0.08f && run(kind, 64, 32, 105, 275).level == 0);
-			CHECK(std::fabs(run(kind, 64, 64, 105, 233).level - full * 31 / 64) < 0.05f);                        // fade = depth: from the surface
+			CHECK(std::fabs(run(kind, 64, 64, 105, 233).level - full * 0.48f) < 0.06f);                          // fade = depth: from the surface
 			CHECK(std::fabs(run(kind, 32, 64, 105, 217).level - run(kind, 32, 32, 105, 217).level) < 1e-6f);     // more than the depth: as the depth
+			CHECK(run(kind, 256, 0, 105, 395).level > full - (kind == 2 ? 0.1f : 0.03f));                        // as deep as 256
+			CHECK(std::fabs(run(kind, 256, 256, 105, 329).level - full * 0.5f) < 0.07f);
 		}
-		// the corner: as far from the room's corner as straight in, not a square step
-		CHECK(std::fabs(run(0, 64, 64, 223, 223).level - run(0, 64, 64, 105, 233).level) < 0.04f);
+		// no fade: the true distance round a corner, not a square step; a fade rounds the corner off a little more
 		CHECK(run(0, 64, 0, 241, 241).level > 0.6f && run(0, 64, 0, 251, 251).level == 0);
+		CHECK(run(0, 64, 64, 223, 223, 0.2f).c >= run(0, 64, 64, 105, 233).c - 8);
+	}
+	{   // fade of the depth into walls: the steps of a stair melt into one slope
+		auto ripple = [](float fade, float below) {   // the largest difference along a line below the steps, 0..255
+			Engine e(800, 800, S(2));
+			for (int i = 0; i < 16; ++i) e.addObstacle(0, { i * 32, 200 + i * 32, (i + 1) * 32, 800 });
+			Light L = mk(1, 500, 100, 100, 0, 1.0f); e.setLight(L); e.setRadius(1, 0); e.setEdge(1, 64, fade); e.setArea(1, 1); e.setAreaFill(1, 0, true);
+			e.render({ 0, 0, 800, 800 }); GpuFrame f; e.gpuFrame(f);
+			int lo = 255, hi = 0;
+			for (int i = 0; i < 64; i += 2) {
+				const int c = (int)(gpuReferencePixel(f, (int)((200 + i - f.originX) / f.pixel), (int)((400 + i + below - f.originY) / f.pixel)) >> 24);
+				lo = std::min(lo, c); hi = std::max(hi, c);
+			}
+			CHECK(lo > 10 && hi < 250);
+			return hi - lo;
+		};
+		CHECK(ripple(64, 20) <= 14 && ripple(64, 40) <= 14 && ripple(64, 50) <= 14);
+		// a straight wall keeps its distances
+		CHECK(gpuDepthSmoothed(1) == 1 && std::fabs(gpuDepthSmoothed(0.2122f)) < 1e-3f && std::fabs(gpuDepthSmoothed(0.5401f) - 0.5f) < 0.01f);
+	}
+	{
 		Engine e(400, 400, S(2)); Light L = mk(1, 100, 100, 100); L.edge = 20; e.setLight(L); e.render(V);
 		CHECK(e.setEdge(1, 20, 10) && e.render(V) && !e.render(V) && e.find(1)->edgeFade == 10);                 // a new fade is drawn
 		CHECK(e.setEdge(1, 1e30f, 1e30f) && e.find(1)->edge == kMaxWallDepth && e.find(1)->edgeFade == kMaxWallDepth);

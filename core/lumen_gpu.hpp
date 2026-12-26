@@ -372,6 +372,9 @@ struct GpuFlare {
 	float rotation = 0;                  // radians, counter-clockwise (the light's rotation)
 };
 
+// The walls' depth map as the card makes it (tests; gpuReferenceDepth): per cell four packed offsets, and the smoothing.
+struct GpuDepthMap { std::vector<std::uint16_t> open, smooth; };
+
 struct GpuFrame {
 	int width = 0, height = 0;           // output size in lightmap pixels
 	float originX = 0, originY = 0;      // frame pixel at the output's top-left corner
@@ -411,9 +414,12 @@ struct GpuFrame {
 	bool arFading = false;
 	float giDepth = 0;                   // how deep bounced light reaches into walls: the lights' depth into walls (the largest)
 	float giDepthFade = 0;               // over the last giDepthFade pixels of that depth it fades out
-	// The walls' depth map (gpuNearestOpen), worked out by the card for each picture: obstacle grid cells, first cell and
-	// size; depthSteps = how many cells deep it looks (0 = no light that fills open space reaches into walls: not made).
-	int depthX = 0, depthY = 0, depthW = 0, depthH = 0, depthSteps = 0;
+	// The walls' depth map (gpuReferenceDepth), worked out by the card for each picture: cells of depthScale x depthScale
+	// obstacle grid cells, first cell and size; depthSteps = how many cells deep it looks (0 = no light that fills open
+	// space reaches into walls: not made); depthSmooth = the largest radius its distances are averaged over, pixels.
+	int depthX = 0, depthY = 0, depthW = 0, depthH = 0, depthSteps = 0, depthScale = 1;
+	float depthSmooth = 0;
+	mutable std::shared_ptr<const GpuDepthMap> depthRef;   // (gpuReferencePixel's own copy, made when first needed)
 	// obstacle mask: 16 bits per grid cell, bit k = Lumen layer k (layers above 14 share bit 14), bit 15 = backdrops
 	int maskX = 0, maskY = 0, maskW = 0, maskH = 0;   // in cells
 	// Fills w x h cells from (x, y), relative to maskX / maskY, into out (row-major, w per row). Set by the engine, valid
@@ -746,6 +752,12 @@ inline float gpuRayAt(const float* hits, int rays, float fpos) {
 	return hits[k];
 }
 
+// A light's end along a shadow ray, `left` pixels before it: over soft pixels, or inside a wall over the depth's fade, then
+// starting and ending gently.
+inline float gpuRayEnd(float left, float soft, float fade) {
+	const float t = (std::min)(1.0f, (std::max)(0.0f, left / (std::max)(soft, fade)));
+	return fade > soft ? t * t * (3 - 2 * t) : t;
+}
 // One light's contribution at frame pixel (wx, wy): its brightness there (0..1, after shape, shadow, soft shadow and light
 // images) and its colour (rgb, 0..1, projection included). Shared by the pixel shader and the global illumination seeds.
 inline float gpuLightValue(const GpuFrame& f, const GpuLight& L, float wx, float wy, float rgb[3]) {
@@ -759,7 +771,6 @@ inline float gpuLightValue(const GpuFrame& f, const GpuLight& L, float wx, float
 	if (L.rays > 0) {
 		const float fpos = (std::atan2(dy, dx) + kPi) * L.rays / (2 * kPi);
 		const float tolEmpty = f.soft, tolSolid = (std::max)(f.soft, L.edge);
-		const float endSolid = (std::max)(f.soft, L.edgeFade);   // inside walls: over how far the light ends (depth into walls, fade)
 		auto inWall = [&]() {
 			const int cx = (int)std::floor(wx / f.cell) - f.maskX, cy = (int)std::floor(wy / f.cell) - f.maskY;
 			return (f.maskAt(cx, cy) & L.solidMask) != 0;
@@ -776,12 +787,12 @@ inline float gpuLightValue(const GpuFrame& f, const GpuLight& L, float wx, float
 			if (hb < kGpuNoHit) {
 				const float pen = (std::min)(W, L.shadowSoft * (dist - hb) / ((std::max)(hb, f.cell) * dist));
 				const bool in = inWall();
-				const float tol = in ? tolSolid : tolEmpty, end = in ? endSolid : f.soft;
+				const float tol = in ? tolSolid : tolEmpty, fade = in ? L.edgeFade : 0.0f;
 				float sum = 0;
 				for (int t = 0; t < 8; ++t) {
 					const float o = (t + 0.5f) / 8 * 2 - 1;
 					const float h = gpuRayAt(L.hits, L.rays, fpos + o * pen * perRad);
-					sum += (std::min)(1.0f, (std::max)(0.0f, (h + tol - dist) / end));
+					sum += gpuRayEnd(h + tol - dist, f.soft, fade);
 				}
 				vis = sum / 8;
 			}
@@ -795,9 +806,9 @@ inline float gpuLightValue(const GpuFrame& f, const GpuLight& L, float wx, float
 			else if (dist >= (std::max)(h0, h1) + tolSolid) vis = 0;
 			else {
 				const bool in = inWall();
-				const float tol = in ? tolSolid : tolEmpty, end = in ? endSolid : f.soft;
-				const float v0 = (std::min)(1.0f, (std::max)(0.0f, (h0 + tol - dist) / end));
-				const float v1 = (std::min)(1.0f, (std::max)(0.0f, (h1 + tol - dist) / end));
+				const float tol = in ? tolSolid : tolEmpty, fade = in ? L.edgeFade : 0.0f;
+				const float v0 = gpuRayEnd(h0 + tol - dist, f.soft, fade);
+				const float v1 = gpuRayEnd(h1 + tol - dist, f.soft, fade);
 				vis = v0 + (v1 - v0) * fr;
 			}
 		}
@@ -927,9 +938,16 @@ inline bool gpuInAnyWall(const GpuFrame& f, float wx, float wy) {
 	return f.maskAt((int)std::floor(wx / f.cell) - f.maskX, (int)std::floor(wy / f.cell) - f.maskY) != 0;
 }
 // Depth into walls, for light that fills open space (bounced light, area light, light spill). The card first makes the
-// walls' depth map: for every wall cell the nearest open cell in each quarter round it (shader: DepthColumnPS, then
-// DepthRowPS). A point inside a wall takes its light from there, fading by its distance to it, so corners come out round.
-constexpr float kMaxWallDepth = 64;   // pixels
+// walls' depth map: for every wall cell the nearest open cell in each quarter round it, then the smoothed distance to
+// open space (gpuReferenceDepth). A point inside a wall takes its light from those cells, fading by its distance.
+constexpr float kMaxWallDepth = 256;     // pixels (= kAreaRegionMargin: further out nothing is known of the light)
+constexpr int kMaxDepthSteps = 128;      // cells the map looks each way: deeper, its cells are made larger instead
+// Smoothing: the distances are averaged over a disc of radius kDepthSmoothShare x the fade (at most kMaxDepthSmooth), open
+// space counting as 0, then set right for a straight wall (gpuDepthSmoothed), which keeps its distances. The creases that
+// the steps of a stair or the corners of a wall leave in them go.
+constexpr float kDepthSmoothShare = 0.7f, kMaxDepthSmooth = 64;
+constexpr int kDepthTaps = 16;           // pairs of opposite points averaged
+constexpr std::uint16_t kDepthNone = 0xFFFF;
 // An open cell light can come from: a gap one cell wide (between two tiles) is none. solid(cx, cy): true outside the frame.
 template <class Solid> bool gpuOpenSource(const Solid& solid, int cx, int cy) {
 	return !solid(cx, cy) && (!solid(cx - 1, cy) || !solid(cx + 1, cy)) && (!solid(cx, cy - 1) || !solid(cx, cy + 1));
@@ -942,25 +960,108 @@ template <class Solid> bool gpuNearestOpen(const Solid& solid, int cx, int cy, i
 			if (gpuOpenSource(solid, cx + sx * x, cy + sy * y)) { best = x * x + y * y; dx = x; dy = y; break; }
 	return best < (1 << 30);
 }
-// How much light is left d pixels into a wall: all of it, then none beyond depth, fading out over the last fade pixels.
+// How much light is left d pixels into a wall: all of it, then none beyond depth, fading out over the last fade pixels
+// (starting and ending gently).
 inline float gpuDepthFade(float d, float depth, float fade) {
 	if (d > depth) return 0;
 	fade = (std::min)(fade, depth);
-	return fade > 0 ? (std::min)(1.0f, (depth - d) / fade) : 1.0f;
+	if (fade <= 0) return 1;
+	const float t = (std::min)(1.0f, (depth - d) / fade);
+	return t * t * (3 - 2 * t);
 }
-// Asks at(px, py, how much is left) for the points the wall point (wx, wy) takes light from.
-template <class Solid, class At> void gpuFromOpenSpace(float cell, float wx, float wy, float depth, float fade, int steps, const Solid& solid, const At& at) {
+// Asks at(px, py, how much is left) for the points the wall point (wx, wy) takes light from. nearest(k, dx, dy): the open
+// cell in quarter k (bit 0: to the left, bit 1: up); smoothed: the smoothed distance to open space there (below 0: none),
+// which the nearest point gets, and the others as much more or less.
+template <class Nearest, class At> void gpuFromOpenSpace(float cell, float wx, float wy, float depth, float fade, float smoothed, const Nearest& nearest, const At& at) {
 	if (depth <= 0) return;
-	const int cx = (int)std::floor(wx / cell), cy = (int)std::floor(wy / cell);
+	const float cx = std::floor(wx / cell), cy = std::floor(wy / cell);
+	float px[4], py[4], d[4], least = 1e9f;
 	for (int k = 0; k < 4; ++k) {
-		const int sx = (k & 1) ? -1 : 1, sy = (k & 2) ? -1 : 1;
 		int dx = 0, dy = 0;
-		if (!gpuNearestOpen(solid, cx, cy, sx, sy, steps, dx, dy)) continue;
-		const float x0 = (cx + sx * dx) * cell, y0 = (cy + sy * dy) * cell;   // (the open cell: its point nearest to w)
-		const float px = (std::min)(x0 + cell, (std::max)(x0, wx)), py = (std::min)(y0 + cell, (std::max)(y0, wy));
-		const float left = gpuDepthFade(std::sqrt((px - wx) * (px - wx) + (py - wy) * (py - wy)), depth, fade);
-		if (left > 0) at(px, py, left);
+		d[k] = 1e9f;
+		if (!nearest(k, dx, dy)) continue;
+		const float x0 = (cx + ((k & 1) ? -dx : dx)) * cell, y0 = (cy + ((k & 2) ? -dy : dy)) * cell;   // (the open cell: its point nearest to w)
+		px[k] = (std::min)(x0 + cell, (std::max)(x0, wx)); py[k] = (std::min)(y0 + cell, (std::max)(y0, wy));
+		d[k] = std::sqrt((px[k] - wx) * (px[k] - wx) + (py[k] - wy) * (py[k] - wy));
+		least = (std::min)(least, d[k]);
 	}
+	const float more = smoothed >= 0 && fade > 0 ? smoothed - least : 0.0f;   // (fade 0: a sharp end at the true distance)
+	for (int k = 0; k < 4; ++k) {
+		const float left = d[k] < 1e9f ? gpuDepthFade(d[k] + more, depth, fade) : 0.0f;
+		if (left > 0) at(px[k], py[k], left);
+	}
+}
+// The distance into a straight wall whose average over a disc round it (open space: 0) is a, both in the disc's radius.
+inline float gpuDepthSmoothed(float a) {
+	if (a >= 1) return a;
+	const float x = (std::max)(0.0f, (a - 0.2122f) / 0.7878f);
+	return x * (1.4845f + x * (-0.7964f + x * 0.3119f));
+}
+// The walls' depth map as the card makes it, pass by pass (shader: DepthColumnPS, DepthRowPS, DepthSmoothPS).
+inline std::shared_ptr<const GpuDepthMap> gpuReferenceDepth(const GpuFrame& f) {
+	const int W = f.depthW, H = f.depthH, R = f.depthSteps, K = f.depthScale;
+	const float cd = f.cell * K;
+	auto out = std::make_shared<GpuDepthMap>();
+	std::vector<std::uint16_t> mask((size_t)(std::max)(0, f.maskW) * (std::max)(0, f.maskH));
+	if (!mask.empty()) f.fillMask(0, 0, f.maskW, f.maskH, mask.data());
+	auto solid = [&](int cx, int cy) {   // any obstacle cell in it; outside the frame: solid
+		for (int y = cy * K - f.maskY; y < (cy + 1) * K - f.maskY; ++y)
+			for (int x = cx * K - f.maskX; x < (cx + 1) * K - f.maskX; ++x)
+				if (x < 0 || y < 0 || x >= f.maskW || y >= f.maskH || mask[(size_t)y * f.maskW + x]) return true;
+		return false;
+	};
+	std::vector<std::uint16_t> col((size_t)W * H * 2, kDepthNone);   // cells to the nearest open one down and up the column
+	for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x)
+		for (int s = 0; s < 2; ++s)
+			for (int n = 0; n <= R; ++n) if (gpuOpenSource(solid, f.depthX + x, f.depthY + y + (s ? -n : n))) { col[((size_t)y * W + x) * 2 + s] = (std::uint16_t)n; break; }
+	out->open.assign((size_t)W * H * 4, kDepthNone);
+	for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) {
+		std::uint16_t* o = &out->open[((size_t)y * W + x) * 4];
+		if (!solid(f.depthX + x, f.depthY + y)) { o[0] = o[1] = o[2] = o[3] = 0; continue; }
+		for (int k = 0; k < 4; ++k) {
+			int best = 1 << 30;
+			for (int n = 0; n <= R && n * n < best; ++n) {
+				const int q = x + ((k & 1) ? -n : n);
+				const int v = q < 0 || q >= W ? kDepthNone : col[((size_t)y * W + q) * 2 + (k >> 1)];
+				if (v != kDepthNone && n * n + v * v < best) { best = n * n + v * v; o[k] = (std::uint16_t)(n | (v << 8)); }
+			}
+		}
+	}
+	if (f.depthSmooth <= 0) return out;
+	auto dist = [&](int x, int y) {      // pixels from a cell's middle to the nearest open cell
+		float best = R * cd;
+		if (x < 0 || y < 0 || x >= W || y >= H) return best;
+		for (int k = 0; k < 4; ++k) {
+			const int v = out->open[((size_t)y * W + x) * 4 + k];
+			if (v == kDepthNone) continue;
+			const float ax = (std::max)(0.0f, (v & 0xFF) - 0.5f) * cd, ay = (std::max)(0.0f, (v >> 8) - 0.5f) * cd;
+			best = (std::min)(best, std::sqrt(ax * ax + ay * ay));
+		}
+		return best;
+	};
+	out->smooth.assign((size_t)W * H, 0);
+	for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) {
+		const float d = dist(x, y), rad = f.depthSmooth / cd;
+		if (d <= 0) continue;
+		float sum = 0;
+		for (int i = 0; i < kDepthTaps; ++i) {
+			const float a = i * 2.3999632f, r = rad * std::sqrt((i + 0.5f) / kDepthTaps);
+			const int ox = (int)std::floor(std::cos(a) * r + 0.5f), oy = (int)std::floor(std::sin(a) * r + 0.5f);
+			sum += dist(x + ox, y + oy) + dist(x - ox, y - oy);
+		}
+		const float v = gpuDepthSmoothed(sum / (2 * kDepthTaps) / f.depthSmooth) * f.depthSmooth;
+		out->smooth[(size_t)y * W + x] = (std::uint16_t)(64 * v + 0.5f);   // (1/64 pixels)
+	}
+	return out;
+}
+// The smoothed distance at frame pixel (wx, wy), between the 4 cells round it (-1 = no smoothing).
+inline float gpuDepthSmooth(const GpuFrame& f, float wx, float wy) {
+	if (!f.depthRef || f.depthRef->smooth.empty()) return -1;
+	const float cd = f.cell * f.depthScale, u = wx / cd - f.depthX - 0.5f, v = wy / cd - f.depthY - 0.5f;
+	const int x = (int)std::floor(u), y = (int)std::floor(v);
+	auto at = [&](int i, int j) { return i < 0 || j < 0 || i >= f.depthW || j >= f.depthH ? 0.0f : f.depthRef->smooth[(size_t)j * f.depthW + i] / 64.0f; };
+	const float fu = u - x, fv = v - y;
+	return (at(x, y) * (1 - fu) + at(x + 1, y) * fu) * (1 - fv) + (at(x, y + 1) * (1 - fu) + at(x + 1, y + 1) * fu) * fv;
 }
 // Bilinear sample of the grid at frame pixel (wx, wy). Wall cells are left out and the weights of the open ones scaled up
 // (with big cells, counting them as dark drew a dark rim up to a cell wide round every wall); kGiFloor and below become 0.
@@ -1282,12 +1383,20 @@ inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const Gp
 		}
 	}
 	bool giHere = false;
-	auto solid = [&](int cx, int cy) {   // (outside the frame: solid, no light comes from there)
-		cx -= f.maskX; cy -= f.maskY; return cx < 0 || cy < 0 || cx >= f.maskW || cy >= f.maskH || f.maskAt(cx, cy) != 0; };
+	const bool inside = f.depthSteps > 0 && gpuInAnyWall(f, wx, wy);
+	if (inside && !f.depthRef) f.depthRef = gpuReferenceDepth(f);
+	const float cd = f.cell * f.depthScale, smooth = inside ? gpuDepthSmooth(f, wx, wy) : -1.0f;
+	auto nearest = [&](int k, int& dx, int& dy) {   // (from the walls' depth map)
+		const int x = (int)std::floor(wx / cd) - f.depthX, y = (int)std::floor(wy / cd) - f.depthY;
+		if (!inside || x < 0 || y < 0 || x >= f.depthW || y >= f.depthH) return false;
+		const int v = f.depthRef->open[((size_t)y * f.depthW + x) * 4 + k];
+		dx = v & 0xFF; dy = v >> 8;
+		return v != kDepthNone;
+	};
 	if (gi && !gi->empty() && f.giStrength > 0) {   // bounced light: added like one more light, in its colour
 		float s4[4] = { 0, 0, 0, 0 };
 		if (!gpuInAnyWall(f, wx, wy)) gpuGiSample(f, *gi, wx, wy, s4);
-		else gpuFromOpenSpace(f.cell, wx, wy, f.giDepth, f.giDepthFade, f.depthSteps, solid, [&](float px, float py, float k) {
+		else gpuFromOpenSpace(cd, wx, wy, f.giDepth, f.giDepthFade, smooth, nearest, [&](float px, float py, float k) {
 			float t4[4]; gpuGiSample(f, *gi, px, py, t4);
 			if (t4[3] * k > s4[3]) for (int c = 0; c < 4; ++c) s4[c] = t4[c] * k;
 		});
@@ -1308,7 +1417,7 @@ inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const Gp
 	if ((area && !area->empty()) || (f.arRegion && !f.arRegion->empty())) {   // area lights: their fill, added like one more light, in its colour
 		float rgb[3] = { 1, 1, 1 }, v = 0;
 		if (!gpuInAnyWall(f, wx, wy)) v = fillAt(wx, wy, rgb);
-		else gpuFromOpenSpace(f.cell, wx, wy, f.arDepth, f.arDepthFade, f.depthSteps, solid, [&](float px, float py, float k) {
+		else gpuFromOpenSpace(cd, wx, wy, f.arDepth, f.arDepthFade, smooth, nearest, [&](float px, float py, float k) {
 			float c[3]; const float t = fillAt(px, py, c) * k;
 			if (t > v) { v = t; rgb[0] = c[0]; rgb[1] = c[1]; rgb[2] = c[2]; }
 			if (f.arHide) cover = (std::max)(cover, gpuRegionCover(f, px, py));

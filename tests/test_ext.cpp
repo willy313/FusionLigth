@@ -1160,6 +1160,7 @@ int main() {
 			CHECK(L->x == 510 && L->radius == 70 && L->color == 0x00FF00 && L->falloff == 3.0f && L->edge == 5.0f && L->layer == 1);
 			CHECK(x.LightShadows(20) == 1); x.SetLightShadows(20, 0); CHECK(x.LightShadows(20) == 0); x.SetLightShadows(20, 1);
 			CHECK(x.LightShadows(20) == 1 && x.LightShadows(99) == 0);
+			x.SetLightDepthIntoWalls(20, 999, 999); CHECK(x.LightDepthIntoWalls(20) == 256 && x.LightDepthFade(20) == 256);
 			x.SetLightDepthIntoWalls(20, 30, 12); CHECK(x.LightDepthIntoWalls(20) == 30 && x.LightDepthFade(20) == 12 && x.LightDepthFade(99) == 0);
 			x.SetLightShadows(99, 0); CHECK(std::wcsstr(x.LastErrorMessage(), L"Light shadows: no such light") != nullptr);
 			x.SetLightDepthIntoWalls(20, 9, 4); x.SetLightLumenLayer(20, 3);

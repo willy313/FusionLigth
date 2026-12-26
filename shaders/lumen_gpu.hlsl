@@ -20,6 +20,9 @@ cbuffer Frame : register(b0)
 	float gShortMax;       // heights: the tallest short caster or short backdrop (ShortTopVis)
 	uint gFlareCount;      // lens flares in gFlare (0: b6 not bound, nothing read)
 	int3 gDepth;           // the walls' depth map: first cell x, y, how many cells deep it looks (0 = not made)
+	int gDepthScale;       // ... obstacle grid cells per cell of it, each way
+	float gDepthSmooth;    // ... the largest radius its distances are averaged over, pixels (0: gDepthSmoothMap not made)
+	float2 gFramePad;
 };
 
 struct LightData
@@ -58,7 +61,8 @@ Texture2D<float> gHits : register(t0);    // one row per light: distance to the 
 Texture2D<uint> gShortTex : register(t15);
 Texture2D<float4> gShortHits : register(t16);
 Texture2D<uint> gMaskTex : register(t1);  // 16 bits per cell: bit k = Lumen layer k (above 14 share 14), bit 15 = backdrops
-Texture2D<uint4> gDepthMap : register(t17); // the walls' depth map (PSMain: see DepthPoint; DepthRowPS: DepthColumnPS's result)
+Texture2D<uint4> gDepthMap : register(t17); // the walls' depth map (PSMain: see DepthPoints; DepthRowPS: DepthColumnPS's result)
+Texture2D<uint4> gDepthSmoothMap : register(t18); // the smoothed distance to open space: x = 64 x pixels
 Texture2D<uint2> gTiles : register(t2);   // per 32 x 32 pixel tile: first entry in gIndex, number of lights
 Buffer<uint> gIndex : register(t3);       // light numbers (16-bit), tile after tile
 // Light images (lightImageFactor in core/lumen_gpu.hpp). A light with images has a record of 12 entries in gLayers: for
@@ -362,24 +366,39 @@ float DepthFade(float d, float depth, float fade)   // gpuDepthFade
 {
 	if (d > depth) return 0;
 	fade = min(fade, depth);
-	return fade > 0 ? min(1.0, (depth - d) / fade) : 1.0;
+	if (fade <= 0) return 1;
+	const float t = min(1.0, (depth - d) / fade);
+	return t * t * (3 - 2 * t);
 }
-// gpuFromOpenSpace: the k-th point the wall point w takes light from, and how much of it is left (0 = none there).
-float DepthPoint(float2 w, int k, float depth, float fade, out float2 p)
+// gpuDepthSmooth: the smoothed distance at w (-1 = no smoothing).
+float DepthSmoothAt(int2 c) { return (float)gDepthSmoothMap.Load(int3(c, 0)).x / 64.0; }
+float DepthSmooth(float2 w)
 {
-	p = w;
-	const float2 cell = floor(w / gCell);
-	const uint4 q = gDepthMap.Load(int3(int2(cell) - gDepth.xy, 0));
-	const uint v = k == 0 ? q.x : k == 1 ? q.y : k == 2 ? q.z : q.w;
-	float left = 0;
-	if (v != DEPTH_NONE)
+	float v = -1;
+	if (gDepthSmooth > 0)
 	{
-		const float2 o = float2((float)(v & 0xFF), (float)(v >> 8)) * float2((k & 1) != 0 ? -1 : 1, (k & 2) != 0 ? -1 : 1);
-		const float2 c0 = (cell + o) * gCell;
-		p = clamp(w, c0, c0 + gCell);
-		left = DepthFade(length(p - w), depth, fade);
+		const float2 u = w / (gCell * gDepthScale) - gDepth.xy - 0.5, b = floor(u), t = u - b;
+		const int2 c = int2(b);
+		v = lerp(lerp(DepthSmoothAt(c), DepthSmoothAt(c + int2(1, 0)), t.x), lerp(DepthSmoothAt(c + int2(0, 1)), DepthSmoothAt(c + int2(1, 1)), t.x), t.y);
 	}
-	return left;
+	return v;
+}
+// gpuFromOpenSpace: the four points the wall point w takes light from, and how much of it is left (0 = none there).
+void DepthPoints(float2 w, float depth, float fade, out float4 left, out float2 p[4])
+{
+	const float size = gCell * gDepthScale;
+	const float2 cell = floor(w / size);
+	const uint4 q = gDepthMap.Load(int3(int2(cell) - gDepth.xy, 0));
+	const float4 ox = float4(q & 0xFF) * float4(1, -1, 1, -1), oy = float4(q >> 8) * float4(1, 1, -1, -1);
+	const float4 x0 = (cell.x + ox) * size, y0 = (cell.y + oy) * size;
+	const float4 px = clamp(w.x, x0, x0 + size), py = clamp(w.y, y0, y0 + size);
+	const float4 d = q != DEPTH_NONE ? sqrt((px - w.x) * (px - w.x) + (py - w.y) * (py - w.y)) : 1e9;
+	const float smoothed = DepthSmooth(w);
+	const float least = min(min(d.x, d.y), min(d.z, d.w));
+	const float more = smoothed >= 0 && fade > 0 && least < 1e8 ? smoothed - least : 0;   // (fade 0: a sharp end)
+	left.x = DepthFade(d.x + more, depth, fade); left.y = DepthFade(d.y + more, depth, fade);
+	left.z = DepthFade(d.z + more, depth, fade); left.w = DepthFade(d.w + more, depth, fade);
+	p[0] = float2(px.x, py.x); p[1] = float2(px.y, py.y); p[2] = float2(px.z, py.z); p[3] = float2(px.w, py.w);
 }
 
 // gpuGiWeights: cubic B-spline weights.
@@ -504,6 +523,13 @@ float ShortTopVis(LightData L, float2 w, float hp, float lightHeight)
 	return vis;
 }
 
+// gpuRayEnd: a light's end along a shadow ray, left pixels before it (inside a wall over the depth's fade, gently)
+float RayEnd(float left, float fade)
+{
+	const float t = saturate(left / max(gSoft, fade));
+	return fade > gSoft ? t * t * (3 - 2 * t) : t;
+}
+
 // gpuLightValue in core/lumen_gpu.hpp: one light's brightness at frame pixel w (shape, shadow, soft shadow, light images)
 // and its colour (projection included). row: the light's index (gLights, and its row of rays in gHits).
 float LightValue(uint row, float2 w, out float3 rgb)
@@ -525,7 +551,7 @@ float LightValue(uint row, float2 w, out float3 rgb)
 	{
 		const float fpos = (Atan2(dv.y, dv.x) + PI) * rays / (2 * PI);
 		const float tolEmpty = gSoft, tolSolid = max(gSoft, L.b.y);
-		const float endSolid = max(gSoft, (float)(L.c.z >> 24));   // inside walls: over how far the light ends
+		const float edgeFade = (float)(L.c.z >> 24);   // inside walls: over how far the light ends
 		const float shadowSoft = (float)(L.c.x >> 24);
 		if (shadowSoft > 0)
 		{
@@ -538,13 +564,13 @@ float LightValue(uint row, float2 w, out float3 rgb)
 			{
 				const float pen = min(W, shadowSoft * (dist - hb) / (max(hb, gCell) * dist));
 				const bool inside = InWall(w, L.c.y);
-				const float tol = inside ? tolSolid : tolEmpty, end = inside ? endSolid : gSoft;
+				const float tol = inside ? tolSolid : tolEmpty, fade = inside ? edgeFade : 0;
 				float sum = 0;
 				[loop] for (int u = 0; u < 8; ++u)
 				{
 					const float o = (u + 0.5) / 8 * 2 - 1;
 					const float h = RayAt(row, rays, fpos + o * pen * perRad);
-					sum += saturate((h + tol - dist) / end);
+					sum += RayEnd(h + tol - dist, fade);
 				}
 				vis = sum / 8;
 			}
@@ -561,8 +587,8 @@ float LightValue(uint row, float2 w, out float3 rgb)
 			else
 			{
 				const bool inside = InWall(w, L.c.y);
-				const float tol = inside ? tolSolid : tolEmpty, end = inside ? endSolid : gSoft;
-				const float v0 = saturate((h0 + tol - dist) / end), v1 = saturate((h1 + tol - dist) / end);
+				const float tol = inside ? tolSolid : tolEmpty, fade = inside ? edgeFade : 0;
+				const float v0 = RayEnd(h0 + tol - dist, fade), v1 = RayEnd(h1 + tol - dist, fade);
 				vis = v0 + (v1 - v0) * fr;
 			}
 		}
@@ -759,12 +785,12 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 		else if (gGiQ.x > 0 && gDepth.z > 0)
 		{
 			// inside a wall: only within the depth into walls of open space, with the bounced light found there
+			float4 left; float2 p[4];
+			DepthPoints(w, gGiQ.x, gGiQ.z, left, p);
 			[loop] for (int k = 0; k < 4; ++k)
 			{
-				float2 p;
-				const float left = DepthPoint(w, k, gGiQ.x, gGiQ.z, p);
-				if (left <= 0) continue;
-				const float4 t = GiSample(p) * left;
+				if (left[k] <= 0) continue;
+				const float4 t = GiSample(p[k]) * left[k];
 				if (t.a > g.a) g = t;
 			}
 		}
@@ -785,15 +811,15 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 		if (!InAnyWall(w)) v = FillAt(w, rgb);
 		else if (gArP.z > 0 && gDepth.z > 0)
 		{
+			float4 left; float2 p[4];
+			DepthPoints(w, gArP.z, gArQ.y, left, p);
 			[loop] for (int k = 0; k < 4; ++k)
 			{
-				float2 p;
-				const float left = DepthPoint(w, k, gArP.z, gArQ.y, p);
-				if (left <= 0) continue;
+				if (left[k] <= 0) continue;
 				float3 c;
-				const float t = FillAt(p, c) * left;
+				const float t = FillAt(p[k], c) * left[k];
 				if (t > v) { v = t; rgb = c; }
-				if (((uint)gArP.w & 4) != 0) cover = max(cover, RegionCover(p));
+				if (((uint)gArP.w & 4) != 0) cover = max(cover, RegionCover(p[k]));
 			}
 		}
 		if (v > 0)
@@ -1012,12 +1038,16 @@ float4 AreaBlurPS(float4 pos : SV_Position) : SV_Target
 }
 
 // ---------------------------------------------------------------------------------------- the walls' depth map
-// gpuNearestOpen in two passes over the map's cells: down each column, then across the rows.
-bool SolidCell(int2 c)   // (outside the frame: solid)
+// gpuReferenceDepth in core/lumen_gpu.hpp: down each column, then across the rows, then the smoothing.
+bool SolidCell(int2 c)   // (any obstacle cell in it; outside the frame: solid)
 {
-	c -= gMask.xy;
-	if (c.x < 0 || c.y < 0 || c.x >= gMask.z || c.y >= gMask.w) return true;
-	return gMaskTex.Load(int3(c, 0)) != 0;
+	c = c * gDepthScale - gMask.xy;
+	if (c.x < 0 || c.y < 0 || c.x + gDepthScale > gMask.z || c.y + gDepthScale > gMask.w) return true;
+	bool solid = false;
+	[loop] for (int y = 0; y < gDepthScale && !solid; ++y)
+		[loop] for (int x = 0; x < gDepthScale && !solid; ++x)
+			solid = gMaskTex.Load(int3(c + int2(x, y), 0)) != 0;
+	return solid;
 }
 bool OpenSource(int2 c)   // gpuOpenSource
 {
@@ -1042,7 +1072,7 @@ uint4 DepthRowPS(float4 pos : SV_Position) : SV_Target
 {
 	const int2 p = int2(pos.xy);
 	uint4 o = uint4(DEPTH_NONE, DEPTH_NONE, DEPTH_NONE, DEPTH_NONE);
-	if (!SolidCell(gDepth.xy + p)) return o;   // (only wall cells are asked)
+	if (!SolidCell(gDepth.xy + p)) return uint4(0, 0, 0, 0);
 	int4 best = int4(0x7FFFFFFF, 0x7FFFFFFF, 0x7FFFFFFF, 0x7FFFFFFF);
 	[loop] for (int x = 0; x <= gDepth.z; ++x)
 	{
@@ -1055,6 +1085,41 @@ uint4 DepthRowPS(float4 pos : SV_Position) : SV_Target
 		o = nearer ? ((uint)x | (y << 8)) : o;
 	}
 	return o;
+}
+
+// Pixels from the middle of map cell c to the nearest open cell (at most as far as the map looks).
+float DepthDistance(int2 c)
+{
+	const uint4 v = gDepthMap.Load(int3(c, 0));
+	const float4 x = max(0.0, float4(v & 0xFF) - 0.5), y = max(0.0, float4(v >> 8) - 0.5);
+	const float4 d = v != DEPTH_NONE ? x * x + y * y : 1e9;
+	return min((float)gDepth.z, sqrt(min(min(d.x, d.y), min(d.z, d.w)))) * gCell * gDepthScale;
+}
+static const int DEPTH_TAPS = 16;          // kDepthTaps
+// gpuDepthSmoothed: the distance into a straight wall whose average over a disc round it is a, both in the disc's radius.
+float DepthSmoothed(float a)
+{
+	const float x = max(0.0, (a - 0.2122) / 0.7878);
+	return a >= 1 ? a : x * (1.4845 + x * (-0.7964 + x * 0.3119));
+}
+uint4 DepthSmoothPS(float4 pos : SV_Position) : SV_Target
+{
+	const int2 p = int2(pos.xy);
+	const float size = gCell * gDepthScale, d = DepthDistance(p);
+	const float rad = gDepthSmooth / size;
+	uint o = 0;
+	if (d > 0)
+	{
+		float sum = 0;
+		[loop] for (int i = 0; i < DEPTH_TAPS; ++i)
+		{
+			const float a = i * 2.3999632, r = rad * sqrt((i + 0.5) / DEPTH_TAPS);
+			const int2 q = int2(floor(float2(cos(a), sin(a)) * r + 0.5));
+			sum += DepthDistance(p + q) + DepthDistance(p - q);
+		}
+		o = (uint)(64 * DepthSmoothed(sum / (2 * DEPTH_TAPS) / gDepthSmooth) * gDepthSmooth + 0.5);
+	}
+	return uint4(o, 0, 0, 0);
 }
 
 // ---------------------------------------------------------------------------------------------------- ray pass

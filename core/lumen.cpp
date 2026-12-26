@@ -506,7 +506,7 @@ void Engine::gpuFrame(GpuFrame& f) {
 		// displaced by however far it had moved, which showed on slow machines with fast lights.
 		GpuLight g;
 		g.id = id; g.x = c.x; g.y = c.y; g.radius = c.radius; g.brightness = c.brightness; g.falloff = c.falloff; g.edge = c.edge;
-		g.edgeFade = std::round(std::min(c.edge, L->edgeFade));
+		g.edgeFade = std::round(std::min(255.0f, std::min(c.edge, L->edgeFade)));   // (8 bits on the card)
 		g.own = c.own; g.height = c.height;
 		g.color = L->color; g.solidMask = gpuSolidBits(c.layer, backdropAffects(c.layer));
 		g.sp = makeShapeParams(c.shape, c.radius, c.sx, c.sy, c.rotation, c.softness, c.falloff);
@@ -600,17 +600,25 @@ void Engine::gpuFrame(GpuFrame& f) {
 		for (const GpuLight& g : f.lights) f.giDepthFade = std::max(f.giDepthFade, g.edgeFade);
 	}
 	{   // the walls' depth map (see gpuNearestOpen): the cells the output covers and as many round it as the largest depth
-		const float deepest = std::max(f.arW > 0 ? f.arDepth : 0.0f, f.giDepth);
-		const int M = ceilDiv((int)kMaxWallDepth, C);
-		f.depthSteps = std::min(M, (int)std::ceil(deepest / C));
-		f.depthX = floorDiv(ox_ * d, C) - M; f.depthY = floorDiv(oy_ * d, C);
-		f.depthW = ceilDiv(gw_ * d, C) + 1 + 2 * M; f.depthH = ceilDiv(gh_ * d, C) + 1;   // (the same size wherever the view is)
+		const bool fills = f.arW > 0;
+		const float deepest = std::max(fills ? f.arDepth : 0.0f, f.giDepth), fade = std::max(fills ? f.arDepthFade : 0.0f, f.giDepthFade);
+		f.depthSmooth = std::min(kMaxDepthSmooth, kDepthSmoothShare * std::min(fade, deepest));
+		const float look = deepest + f.depthSmooth;  // (smoothing looks further than the depth)
+		int k = 1; while (look > (float)(kMaxDepthSteps * C * k)) ++k;                        // very deep: coarser cells, not more of them
+		const int cd = C * k;
+		if (f.depthSmooth < cd) f.depthSmooth = 0;                                            // (nothing to average)
+		f.depthScale = k; f.depthSteps = (int)std::ceil(look / cd);
+		const int my = (int)std::ceil(f.depthSmooth / cd) + 1, mx = my + f.depthSteps;
+		f.depthX = floorDiv(ox_ * d, cd) - mx; f.depthY = floorDiv(oy_ * d, cd) - my;
+		f.depthW = ceilDiv(gw_ * d, cd) + 1 + 2 * mx; f.depthH = ceilDiv(gh_ * d, cd) + 1 + 2 * my;   // (the same size wherever the view is)
+		f.depthRef.reset();
 	}
 	// Obstacle mask over the cells the output covers: bit k = layer k (layers above 14 share bit 14), bit 15 = backdrops. Built
 	// with a margin of 64 cells, so scrolling rebuilds and uploads it only every 64 cells, and only when some light casts
 	// rays (the shader reads it for nothing else).
-	const IRect r{ std::max(0, floorDiv(ox_ * d, C)), std::max(0, floorDiv(oy_ * d, C)),
-		std::min(grid_.cellsWide(), ceilDiv((ox_ + gw_) * d, C)), std::min(grid_.cellsHigh(), ceilDiv((oy_ + gh_) * d, C)) };
+	const int mapM = f.depthSteps > 0 ? (f.depthSteps + (int)std::ceil(f.depthSmooth / C) + 2) * f.depthScale : 0;   // (the walls' depth map looks round the view)
+	const IRect r{ std::max(0, floorDiv(ox_ * d, C) - mapM), std::max(0, floorDiv(oy_ * d, C) - mapM),
+		std::min(grid_.cellsWide(), ceilDiv((ox_ + gw_) * d, C) + mapM), std::min(grid_.cellsHigh(), ceilDiv((oy_ + gh_) * d, C) + mapM) };
 	bool anyRays = gpuRays_;                         // with rays on the card the mask is kept up to date all the time
 	for (const GpuLight& g : f.lights) if (g.rays > 0) { anyRays = true; break; }
 	if (f.giStrength > 0 || f.arW > 0) anyRays = true;     // global illumination and area lights read the map too
@@ -1365,7 +1373,7 @@ float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) con
 		const float maxDist = L.radius + C + L.edge;
 		const float tolEmpty = soft, tolSolid = std::max(soft, L.edge);
 		const bool inside = levelSolidAt(x, y, &L, ignore);
-		const float tol = inside ? tolSolid : tolEmpty, end = inside ? std::max(soft, std::min(L.edge, L.edgeFade)) : soft;
+		const float tol = inside ? tolSolid : tolEmpty, fade = inside ? std::min(L.edge, L.edgeFade) : 0.0f;
 		auto ray = [&](float ang) { return levelRay(L, std::cos(ang), std::sin(ang), maxDist, ignore).full; };
 		const float ang = std::atan2(dy, dx);
 		float vis;
@@ -1381,11 +1389,11 @@ float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) con
 				float sum = 0;
 				for (int t = 0; t < 8; ++t) {
 					const float o = (t + 0.5f) / 8 * 2 - 1;
-					sum += std::min(1.0f, std::max(0.0f, (ray(ang + o * pen) + tol - dist) / end));
+					sum += gpuRayEnd(ray(ang + o * pen) + tol - dist, soft, fade);
 				}
 				vis = sum / 8;
 			}
-		} else vis = std::min(1.0f, std::max(0.0f, (ray(ang) + tol - dist) / end));
+		} else vis = gpuRayEnd(ray(ang) + tol - dist, soft, fade);
 		if (vis > 0 && L.height > 0 && L.shadows) {                // a short shadow (heights)
 			float ph = 0;                             // on top of a short object (the one measured): shortTopVis
 			const RayGrids g = rayGrids(L);
@@ -1403,12 +1411,21 @@ float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) con
 		lit += std::min(1.0f, std::max(0.0f, L.brightness * shape * vis * img));
 	}
 	auto inWall = [&](float px, float py) { return levelSolidAt(px, py, nullptr, ignore); };
-	const float frameW = (float)grid_.cellsWide(), frameH = (float)grid_.cellsHigh();
-	auto solid = [&](int cx, int cy) { return cx < 0 || cy < 0 || cx >= frameW || cy >= frameH || inWall((cx + 0.5f) * C, (cy + 0.5f) * C); };
+	// (the smoothing of the walls' depth map is left out here: a small difference, and slow to work out for one point)
 	auto deepest = [&](float depth, float fade, const std::function<float(float, float)>& at) {   // inside a wall: from open space within depth
 		if (!inWall(x, y)) return at(x, y);
 		float v = 0;
-		gpuFromOpenSpace(C, x, y, depth, fade, (int)std::ceil(depth / C), solid, [&](float px, float py, float k) { v = std::max(v, at(px, py) * k); });
+		const int k = std::max(1, (int)std::ceil(depth / (24.0f * C)));   // (deep: coarser cells, not a longer search)
+		const float cs = C * k;
+		auto solid = [&](int cx, int cy) {
+			for (int j = cy * k; j < (cy + 1) * k; ++j)
+				for (int i = cx * k; i < (cx + 1) * k; ++i)
+					if (i < 0 || j < 0 || i >= grid_.cellsWide() || j >= grid_.cellsHigh() || inWall((i + 0.5f) * C, (j + 0.5f) * C)) return true;
+			return false;
+		};
+		const int steps = (int)std::ceil(depth / cs), cx = (int)std::floor(x / cs), cy = (int)std::floor(y / cs);
+		auto near4 = [&](int q, int& dx, int& dy) { return gpuNearestOpen(solid, cx, cy, (q & 1) ? -1 : 1, (q & 2) ? -1 : 1, steps, dx, dy); };
+		gpuFromOpenSpace(cs, x, y, depth, fade, -1, near4, [&](float px, float py, float k) { v = std::max(v, at(px, py) * k); });
 		return v;
 	};
 	GpuFrame q = levelArea_; q.arNow = (float)time_;

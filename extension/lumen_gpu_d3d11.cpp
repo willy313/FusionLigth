@@ -24,6 +24,7 @@
 #include "lumen_gpu_arblur_ps.h"   // g_LumenAreaBlurPS: area lights, smoothing
 #include "lumen_gpu_depthcol_ps.h" // g_LumenDepthColumnPS: the walls' depth map, down the columns
 #include "lumen_gpu_depthrow_ps.h" // g_LumenDepthRowPS: ... and across the rows
+#include "lumen_gpu_depthsm_ps.h"  // g_LumenDepthSmoothPS: ... and its smoothing
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -42,8 +43,9 @@ struct FrameCB {
 	float backdropHeight; UINT heights; float fxOn, shortMax;   // fxOn: 1 = cbFx_ holds the haze streaks and dust (b5); shortMax: the tallest short caster
 	UINT flareCount;                 // lens flares in cbFlare_ (b6; 0: not bound)
 	INT depthX, depthY, depthSteps;  // the walls' depth map (0 steps: not made)
+	INT depthScale; float depthSmooth, pad[2];
 };
-static_assert(sizeof(FrameCB) == 96, "matches cbuffer Frame");
+static_assert(sizeof(FrameCB) == 112, "matches cbuffer Frame");
 struct LightCB {
 	float x, y, radius, brightness;
 	float falloff, edge, rays; UINT own;     // rays: the count + 4096 x the light's height (whole pixels, below 4096); own: OwnCells::pack
@@ -74,7 +76,7 @@ static_assert(sizeof(ArCB) == 48, "matches cbuffer Area");
 struct SavedState {
 	ID3D11InputLayout* layout = nullptr; D3D11_PRIMITIVE_TOPOLOGY topo = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
 	ID3D11VertexShader* vs = nullptr; ID3D11PixelShader* ps = nullptr; ID3D11GeometryShader* gs = nullptr;
-	ID3D11Buffer* psCB[7] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr }; ID3D11Buffer* vsCB[3] = { nullptr, nullptr, nullptr }; ID3D11ShaderResourceView* psSRV[18] = {}; ID3D11SamplerState* psSmp[2] = {};
+	ID3D11Buffer* psCB[7] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr }; ID3D11Buffer* vsCB[3] = { nullptr, nullptr, nullptr }; ID3D11ShaderResourceView* psSRV[19] = {}; ID3D11SamplerState* psSmp[2] = {};
 	ID3D11RasterizerState* rs = nullptr; D3D11_VIEWPORT vp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]; UINT vpCount = 0;
 	ID3D11BlendState* bs = nullptr; FLOAT blendFactor[4] = { 0, 0, 0, 0 }; UINT sampleMask = 0xFFFFFFFF;
 	ID3D11DepthStencilState* dss = nullptr; UINT stencilRef = 0;
@@ -82,7 +84,7 @@ struct SavedState {
 	void save(ID3D11DeviceContext* c) {
 		c->IAGetInputLayout(&layout); c->IAGetPrimitiveTopology(&topo);
 		c->VSGetShader(&vs, nullptr, nullptr); c->PSGetShader(&ps, nullptr, nullptr); c->GSGetShader(&gs, nullptr, nullptr);
-		c->PSGetConstantBuffers(0, 7, psCB); c->VSGetConstantBuffers(0, 3, vsCB); c->PSGetShaderResources(0, 18, psSRV); c->PSGetSamplers(0, 2, psSmp);
+		c->PSGetConstantBuffers(0, 7, psCB); c->VSGetConstantBuffers(0, 3, vsCB); c->PSGetShaderResources(0, 19, psSRV); c->PSGetSamplers(0, 2, psSmp);
 		c->RSGetState(&rs); vpCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE; c->RSGetViewports(&vpCount, vp);
 		c->OMGetBlendState(&bs, blendFactor, &sampleMask); c->OMGetDepthStencilState(&dss, &stencilRef);
 		c->OMGetRenderTargets(1, &rtv, &dsv);
@@ -90,7 +92,7 @@ struct SavedState {
 	void restore(ID3D11DeviceContext* c) {
 		c->IASetInputLayout(layout); c->IASetPrimitiveTopology(topo);
 		c->VSSetShader(vs, nullptr, 0); c->PSSetShader(ps, nullptr, 0); c->GSSetShader(gs, nullptr, 0);
-		c->PSSetConstantBuffers(0, 7, psCB); c->VSSetConstantBuffers(0, 3, vsCB); c->PSSetShaderResources(0, 18, psSRV); c->PSSetSamplers(0, 2, psSmp);
+		c->PSSetConstantBuffers(0, 7, psCB); c->VSSetConstantBuffers(0, 3, vsCB); c->PSSetShaderResources(0, 19, psSRV); c->PSSetSamplers(0, 2, psSmp);
 		c->RSSetState(rs); if (vpCount) c->RSSetViewports(vpCount, vp);
 		c->OMSetBlendState(bs, blendFactor, sampleMask); c->OMSetDepthStencilState(dss, stencilRef);
 		c->OMSetRenderTargets(1, &rtv, dsv);
@@ -105,7 +107,7 @@ public:
 	~D3D11Renderer() override {
 		release(vs_); release(ps_); release(rayVs_); release(rayPs_); release(cbFrame_); release(cbLights_); release(cbFx_); release(cbFlare_); release(cbRays_); release(rs_); release(dss_);
 		release(hitsRtv_); release(giSeedPs_); release(giStepPs_); release(giBlurPs_); release(cbGi_);
-		release(depthColPs_); release(depthRowPs_);
+		release(depthColPs_); release(depthRowPs_); release(depthSmPs_);
 		for (int i = 0; i < 2; ++i) { release(dpRtv_[i]); release(dpSrv_[i]); release(dpTex_[i]); }
 		release(arSeedPs_); release(arStepPs_); release(arBlurPs_); release(cbAr_);
 		for (int i = 0; i < 2; ++i) { release(arRtv_[i]); release(arSrv_[i]); release(arTex_[i]); }
@@ -157,7 +159,8 @@ public:
 		        SUCCEEDED(dev_->CreateBuffer(&bd, nullptr, &cbAr_));
 		// the walls' depth map (optional: without it bounced light, area light and light spill end at the walls)
 		depthOk_ = SUCCEEDED(dev_->CreatePixelShader(g_LumenDepthColumnPS, sizeof(g_LumenDepthColumnPS), nullptr, &depthColPs_)) &&
-		           SUCCEEDED(dev_->CreatePixelShader(g_LumenDepthRowPS, sizeof(g_LumenDepthRowPS), nullptr, &depthRowPs_));
+		           SUCCEEDED(dev_->CreatePixelShader(g_LumenDepthRowPS, sizeof(g_LumenDepthRowPS), nullptr, &depthRowPs_)) &&
+		           SUCCEEDED(dev_->CreatePixelShader(g_LumenDepthSmoothPS, sizeof(g_LumenDepthSmoothPS), nullptr, &depthSmPs_));
 		D3D11_RASTERIZER_DESC rd = {};
 		rd.FillMode = D3D11_FILL_SOLID; rd.CullMode = D3D11_CULL_NONE; rd.DepthClipEnable = TRUE;
 		if (FAILED(dev_->CreateRasterizerState(&rd, &rs_))) { err = "rasterizer state not created"; return false; }
@@ -301,6 +304,7 @@ private:
 		fc.heights = heights ? 1u : 0u; fc.backdropHeight = heights ? f.backdropHeight : 0.0f; fc.shortMax = heights ? f.shortMax : 0.0f;
 		const bool depthMap = f.depthSteps > 0 && f.fillMask && depthOk_ && ensureDepth(f.depthW, f.depthH);
 		fc.depthX = f.depthX; fc.depthY = f.depthY; fc.depthSteps = depthMap ? f.depthSteps : 0;
+		fc.depthScale = f.depthScale; fc.depthSmooth = depthMap ? f.depthSmooth : 0.0f;
 		fxOn_ = false;   // haze streaks or dust on any light: their values go to cbFx_ (made the first time they are used)
 		for (int i = 0; i < n && !fxOn_; ++i) fxOn_ = f.lights[i].fx[0] > 0 || f.lights[i].fx[1] > 0;
 		if (fxOn_ && !cbFx_) {
@@ -586,9 +590,10 @@ private:
 			arResult = arSrv_[cur]; arSteps_ = f.arSteps; arResultTex = arTex_[cur];
 		}
 		if (depthMap) {
-			// the walls' depth map, two passes from the obstacle map: down the columns, then across the rows
-			ID3D11ShaderResourceView* noDepth = nullptr;
-			ctx_->PSSetShaderResources(17, 1, &noDepth);
+			// the walls' depth map from the obstacle map: down the columns, then across the rows, then its smoothing (over
+			// the first, no longer needed)
+			ID3D11ShaderResourceView* noDepth[2] = { nullptr, nullptr };
+			ctx_->PSSetShaderResources(17, 2, noDepth);
 			ctx_->VSSetShader(vs_, nullptr, 0); ctx_->PSSetShader(depthColPs_, nullptr, 0);
 			ctx_->PSSetConstantBuffers(0, 1, &cbFrame_);
 			ctx_->PSSetShaderResources(1, 1, &maskSrv_);
@@ -602,7 +607,14 @@ private:
 			ctx_->Draw(3, 0);
 			ID3D11RenderTargetView* noRt = nullptr;
 			ctx_->OMSetRenderTargets(1, &noRt, nullptr);
-			ctx_->PSSetShaderResources(17, 1, &dpSrv_[1]);         // read by the shading pass
+			ctx_->PSSetShaderResources(17, 1, &dpSrv_[1]);         // (the first is no longer read, nor the second written)
+			if (f.depthSmooth > 0) {
+				ctx_->OMSetRenderTargets(1, &dpRtv_[0], nullptr);
+				ctx_->PSSetShader(depthSmPs_, nullptr, 0);
+				ctx_->Draw(3, 0);
+				ctx_->OMSetRenderTargets(1, &noRt, nullptr);
+				ctx_->PSSetShaderResources(18, 1, &dpSrv_[0]);     // both read by the shading pass
+			}
 		}
 		{   // this pass's bounced light and light spill: copied back for light amounts when asked (refreshGridCopies)
 			giLast_.tex = giResultTex && f.giW > 0 && f.giH > 0 ? giResultTex : nullptr;
@@ -632,8 +644,8 @@ private:
 		ctx_->OMSetRenderTargets(1, &rtv, nullptr);
 		ctx_->Draw(3, 0);
 		if (tm) { ctx_->End(tm->end); ctx_->End(tm->disjoint); tm->pending = true; }
-		ID3D11ShaderResourceView* none[18] = {};
-		ctx_->PSSetShaderResources(0, 18, none);
+		ID3D11ShaderResourceView* none[19] = {};
+		ctx_->PSSetShaderResources(0, 19, none);
 		st.restore(ctx_);
 		return true;
 	}
@@ -882,7 +894,7 @@ private:
 	ID3D11PixelShader* arSeedPs_ = nullptr; ID3D11PixelShader* arStepPs_ = nullptr; ID3D11PixelShader* arBlurPs_ = nullptr; ID3D11Buffer* cbAr_ = nullptr;
 	ID3D11Texture2D* arTex_[2] = { nullptr, nullptr }; ID3D11ShaderResourceView* arSrv_[2] = { nullptr, nullptr }; ID3D11RenderTargetView* arRtv_[2] = { nullptr, nullptr };
 	bool arOk_ = false; int arW_ = 0, arH_ = 0, arTexW_ = 0, arTexH_ = 0, arSteps_ = 0;
-	ID3D11PixelShader* depthColPs_ = nullptr; ID3D11PixelShader* depthRowPs_ = nullptr; bool depthOk_ = false;   // the walls' depth map
+	ID3D11PixelShader* depthColPs_ = nullptr; ID3D11PixelShader* depthRowPs_ = nullptr; ID3D11PixelShader* depthSmPs_ = nullptr; bool depthOk_ = false;   // the walls' depth map
 	ID3D11Texture2D* dpTex_[2] = { nullptr, nullptr }; ID3D11ShaderResourceView* dpSrv_[2] = { nullptr, nullptr }; ID3D11RenderTargetView* dpRtv_[2] = { nullptr, nullptr };
 	int dpTexW_ = 0, dpTexH_ = 0;
 	ID3D11Texture2D* regTex_ = nullptr; ID3D11ShaderResourceView* regSrv_ = nullptr; int regW_ = 0, regH_ = 0;   // mode 1 fill

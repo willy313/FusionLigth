@@ -224,7 +224,7 @@ public:
 	bool setFalloff(int id, float f);
 	bool setEnabled(int id, bool on);
 	bool setColor(int id, uint32_t rgb);
-	bool setEdge(int id, float px, float fade = 0);   // depth into walls (0..64) and the last pixels of it over which it fades out
+	bool setEdge(int id, float px, float fade = 0);   // depth into walls (0..kMaxWallDepth) and the last pixels of it over which it fades out
 	// Shapes: circle (a = radius), ellipse / rectangle (a, b = X and Y radius), cone (a = reach, b = width in degrees).
 	bool setShape(int id, int shape, float a, float b = 0);
 	bool setRotation(int id, float degrees);
@@ -324,7 +324,7 @@ public:
 	void setGlobalIllumination(float strength, float reach);
 	float giStrength() const { return giStrength_; }
 	float giReach() const { return giReach_; }
-	void setGiDepth(float px) { px = px < 0 ? -1.0f : std::min(64.0f, px); if (px != giDepth_) { giDepth_ = px; dirty_ = true; } }   // -1 = as deep as the lights
+	void setGiDepth(float px) { px = px < 0 ? -1.0f : std::min(kMaxWallDepth, px); if (px != giDepth_) { giDepth_ = px; dirty_ = true; } }   // -1 = as deep as the lights
 	float giDepth() const { return giDepth_; }
 	bool colorInUse() const { return colorUsed_; }   // the last lightmap has colour (some light or the ambient is not plain)
 	void setDivisor(int d);                    // runtime quality change; drops all cached light buffers

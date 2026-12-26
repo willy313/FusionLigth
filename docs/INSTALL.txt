@@ -152,9 +152,9 @@ LightConeWidth(, LightAngle(, LightEdgeFade(.
 
 Depth into walls
 ----------------
-Lights > Update light > Set light depth into walls: how far a light reaches into walls and objects, in pixels (up to 64),
+Lights > Update light > Set light depth into walls: how far a light reaches into walls and objects, in pixels (up to 256),
 and its fade: over the last pixels of that depth the light fades to dark. Depth 32 with fade 16: the first 16 pixels are
-fully lit, the next 16 fade. 0 = a sharp edge; the depth or more = it fades from the surface. It works for the light
+fully lit, the next 16 fade. The larger the fade, the more it rounds off corners and steps. 0 = a sharp edge; the depth or more = it fades from the surface. It works for the light
 itself, its area light and light spill, and global illumination (several lights that fill the same space share the
 largest depth and fade). Expressions: LightDepthIntoWalls(, LightDepthFade(.
 

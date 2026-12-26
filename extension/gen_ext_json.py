@@ -140,7 +140,7 @@ ACTIONS = [
  Act("SetLightShadows", "Enable / disable light shadows", "Set shadows of light %0 on: %1",
      [(I, "Light ID"), (I, "On or off (1 = on, 0 = off: it shines through walls and objects, and is faster)")], "Lights"),
  Act("SetLightDepthIntoWalls", "Set light depth into walls", "Set depth into walls of light %0 to %1, fade %2",
-     [(I, "Light ID"), (F, "Depth into walls in pixels: how far it lights the wall faces (0 = none, up to 64)"),
+     [(I, "Light ID"), (F, "Depth into walls in pixels: how far it lights the wall faces (0 = none, up to 256)"),
       (F, "Fade in pixels: the last part of that depth fades to dark (0 = a sharp edge, the depth or more = from the surface)")], "Lights"),
  Act("SetGlobalIllumination", "Set global illumination", "Set global illumination to %0 percent, reach %1 px, depth into walls %2",
      [(F, "Strength in percent of the light hitting walls (0 = off, 100 = as bright)"),
