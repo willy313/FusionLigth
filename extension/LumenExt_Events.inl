@@ -402,7 +402,7 @@ void Extension::SetObjectLumenLayer(RunObject* p0, int p1) {
 void Extension::SetAmbientBrightness(float p0) { lx->engine.setAmbient(p0 / 100.0f); }
 
 void Extension::SetAmbientColor(int p0, int p1, int p2) { lx->engine.setAmbientColor(rgbFrom(p0, p1, p2)); }
-void Extension::SetLightmapPixelSize(int p0) { lx->engine.setDivisor(p0); lx->lightmapChanged = true; lx->forceRedraw = true; }
+void Extension::SetLightmapPixelSize(int p0) { lx->engine.setPixelSize(p0); lx->lightmapChanged = true; lx->forceRedraw = true; }
 void Extension::SetShadowRaysPerLight(int p0) { lx->engine.setMaxRays(p0); }
 
 void Extension::SetShadowPrecision(int p0) {
@@ -670,10 +670,7 @@ static MemoryParts memoryParts(LumenState& S) {
 	MemoryParts r; r.m = S.engine.memory();
 	r.images = S.imageCacheBytes;
 	for (const auto& kv : S.extCasters) r.ext += kv.second.tiles.capacity() * sizeof(kv.second.tiles[0]);
-	if (const LumenGfx* G = S.gfx.get()) {
-		if (G->gpu) r.gpu += (std::size_t)G->gpu->memoryBytes();
-		r.gpu += (std::size_t)G->targetW * G->targetH * 4;          // the render target
-	}
+	if (S.gfx && S.gfx->gpu) r.gpu += (std::size_t)S.gfx->gpu->memoryBytes();
 	r.cpu = r.m.wallGrids + r.m.lightCaches + r.images + r.ext;
 	return r;
 }
@@ -721,9 +718,8 @@ static std::string debugText(LumenState& S) {
 	// drawing: the graphics card pass and its times
 	t += "gpu: " + (G ? G->note : std::string("not started"));
 	if (G && G->gpu) {
-		t += fmt(", passes %ld, prepare %.3f ms, pass %.3f ms (Fusion's render target %.3f, Lumen's uploads and draw %.3f)",
-			S.gpuPasses, S.gpuPrepMs, S.gpuMs, S.gpuFusionMs, S.gpuOwnMs);
-		t += ", color mixing " + G->blendNote;
+		t += fmt(", passes %ld, prepare %.3f ms, pass %.3f ms, light %s (Fusion's waiting drawing sent in %.3f ms)",
+			S.gpuPasses, S.gpuPrepMs, S.gpuMs, G->showNote.c_str(), S.gpuFusionMs);
 		if (G->gpu->gpuMs() >= 0) t += fmt(", card time %.3f ms per pass", G->gpu->gpuMs());
 		const std::string gs = G->gpu->stats();
 		if (!gs.empty()) t += ", " + gs;

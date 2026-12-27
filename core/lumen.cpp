@@ -474,6 +474,16 @@ void Engine::setGpuRays(bool on) {
 	dirty_ = true;
 }
 
+// The cell size of the grids light spreads on (bounced light, light spill, area lights), for light that reaches `reach`
+// pixels: at least 8 pixels and 4 lightmap pixels, larger for a long reach (at most 48 cells of it). Always one of a few
+// sizes: one that followed the reach moved the cells across the walls with every small change of it.
+static float spreadCell(float reach, int divisor) {
+	const float least = std::max(std::max(8.0f, 4.0f * divisor), reach / 48.0f);
+	float c = 8;
+	while (c < least) c *= c * 1.5f >= least ? 1.5f : 2.0f;
+	return c;
+}
+
 void Engine::gpuFrame(GpuFrame& f) {
 	const int d = s_.divisor, C = grid_.cell();
 	f.width = gw_; f.height = gh_;
@@ -484,14 +494,14 @@ void Engine::gpuFrame(GpuFrame& f) {
 	f.giStrength = giStrength_;
 	if (giStrength_ > 0) {
 		// a long reach uses bigger cells (at most 48 steps), so the light always fades out fully within the steps
-		f.giReach = giReach_; f.giCell = std::max(std::max(8.0f, 4.0f * d), giReach_ / 48.0f);
+		f.giReach = giReach_; f.giCell = spreadCell(giReach_, d);
 		f.giX = (int)std::floor((f.originX - giReach_) / f.giCell); f.giY = (int)std::floor((f.originY - giReach_) / f.giCell);
 		f.giW = (int)std::ceil((f.originX + gw_ * d + giReach_) / f.giCell) - f.giX;
 		f.giH = (int)std::ceil((f.originY + gh_ * d + giReach_) / f.giCell) - f.giY;
-		f.giSteps = std::max(1, std::min(64, (int)std::lround(giReach_ / f.giCell)));
-		f.giDecay = std::exp(std::log(0.05f) / f.giSteps);
+		f.giSteps = std::max(1, (int)std::ceil(giReach_ / f.giCell));
+		f.giDecay = std::exp(std::log(0.05f) * f.giCell / giReach_);   // (by the reach itself: brighter with every pixel of it)
 	} else { f.giW = f.giH = 0; f.giSteps = 0; }
-	f.cell = (float)C; f.soft = C * 0.5f;
+	f.cell = (float)C; f.soft = C * 0.5f; f.frameW = (float)(grid_.cellsWide() * C); f.frameH = (float)(grid_.cellsHigh() * C);
 	f.ambient = ambient_; f.ambientColor = ambientColor_; f.tint = tintEnabled_;
 	f.raysOnGpu = gpuRays_;
 	f.lights.clear();
@@ -528,15 +538,19 @@ void Engine::gpuFrame(GpuFrame& f) {
 	// Area lights (the whole enclosed space) need a margin of kAreaRegionMargin pixels.
 	{
 		float maxR = 0, depth = 0, depthFade = 0; bool region = false;
+		f.arOutside = false;
 		for (const GpuLight& g : f.lights) {
 			if (g.area > 0 || g.spill > 0) { depth = std::max(depth, g.edge); depthFade = std::max(depthFade, g.edgeFade); }
 			if (g.area > 0) region = true;
-			if (g.spill > 0) maxR = std::max(maxR, g.radius);
+			if (g.spill > 0) {
+				maxR = std::max(maxR, g.radius);
+				if (g.x < 0 || g.y < 0 || g.x >= f.frameW || g.y >= f.frameH) f.arOutside = true;
+			}
 		}
 		const float margin = std::max(maxR, region ? kAreaRegionMargin : 0.0f);
 		f.arRegion.reset();
 		if (margin > 0) {
-			f.arCell = std::max(std::max(8.0f, 4.0f * d), maxR / 48.0f);
+			f.arCell = spreadCell(maxR, d);
 			// snapped to blocks of kAreaBlock cells: scrolling inside a block keeps the grid (and everything made on it)
 			const int B = kAreaBlock;
 			f.arX = floorDiv((int)std::floor((f.originX - margin) / f.arCell), B) * B; f.arY = floorDiv((int)std::floor((f.originY - margin) / f.arCell), B) * B;
@@ -736,7 +750,7 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 		}
 		return src;
 	};
-	// one cell: any of 4 x 4 points across it in a wall; outside the frame counts as wall (no way round there; and left out
+	// one cell: any part of it in a wall; outside the frame counts as wall (no way round there; and left out
 	// when the fill is sampled: counted as open and dark, it drew a dark rim along the frame's edges)
 	auto cellSolid = [&](const std::vector<const ObstacleGrid::Count*>& src, bool backdrops, int x, int y) {
 		if (backdrops && areaUnread_) {              // backdrop walls not read here yet: closed (the fill grows in once read)
@@ -744,15 +758,12 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 			const int px1 = (int)std::ceil((f.arX + x + 1) * cell) - 1, py1 = (int)std::ceil((f.arY + y + 1) * cell) - 1;
 			if (areaUnread_(px0, py0) || areaUnread_(px1, py0) || areaUnread_(px0, py1) || areaUnread_(px1, py1)) return true;
 		}
-		for (int sy = 0; sy < 4; ++sy) {
-			const int py = (int)std::floor(((f.arY + y) + (sy + 0.5f) / 4) * cell / C);
-			for (int sx = 0; sx < 4; ++sx) {
-				const int px = (int)std::floor(((f.arX + x) + (sx + 0.5f) / 4) * cell / C);
-				if (px < 0 || py < 0 || px >= cw || py >= ch) return true;
-				const size_t i = (size_t)py * cw + px;
-				for (const ObstacleGrid::Count* d : src) if (d[i]) return true;
-			}
-		}
+		const int px0 = (int)std::floor((f.arX + x) * cell / C), px1 = (int)std::ceil((f.arX + x + 1) * cell / C);
+		const int py0 = (int)std::floor((f.arY + y) * cell / C), py1 = (int)std::ceil((f.arY + y + 1) * cell / C);
+		if (px0 < 0 || py0 < 0 || px1 > cw || py1 > ch) return true;
+		for (const ObstacleGrid::Count* d : src)
+			for (int py = py0; py < py1; ++py)
+				for (int px = px0; px < px1; ++px) if (d[(size_t)py * cw + px]) return true;
 		return false;
 	};
 	// wall changes since the last frame (not first reads): a door opening or closing fades the space it adds or cuts off
@@ -843,11 +854,11 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 			for (int x = x0; x < x1; ++x) {
 				std::uint8_t& s = buf[(size_t)y * W + x];
 				if (!s || (backdropAffects(layer) && areaUnread_ && cellSolid({}, true, x, y))) continue;
-				bool wall = false;                    // any of the 4 x 4 points in a wall that is not the object
-				for (int sy = 0; sy < 4 && !wall; ++sy) {
-					const int py = (int)std::floor(((f.arY + y) + (sy + 0.5f) / 4) * cell / C);
-					for (int sx = 0; sx < 4 && !wall; ++sx) {
-						const int px = (int)std::floor(((f.arX + x) + (sx + 0.5f) / 4) * cell / C);
+				bool wall = false;                    // any part of it in a wall that is not the object
+				const int px0 = (int)std::floor((f.arX + x) * cell / C), px1 = (int)std::ceil((f.arX + x + 1) * cell / C);
+				const int py0 = (int)std::floor((f.arY + y) * cell / C), py1 = (int)std::ceil((f.arY + y + 1) * cell / C);
+				for (int py = py0; py < py1 && !wall; ++py) {
+					for (int px = px0; px < px1 && !wall; ++px) {
 						if (px < 0 || py < 0 || px >= cw || py >= ch) { wall = true; break; }
 						const size_t i = (size_t)py * cw + px;
 						int n = 0;
@@ -1092,8 +1103,13 @@ void Engine::setMaxRays(int n) {
 	dirty_ = true;
 }
 
-void Engine::setDivisor(int d) {
+void Engine::setPixelSize(int d) {
 	d = std::max(1, std::min(16, d));
+	if (ditherSteps_ > 0) plainDivisor_ = d;     // (dithering draws one lightmap pixel per dot: used once it is off)
+	else setDivisor(d);
+}
+
+void Engine::setDivisor(int d) {
 	if (d == s_.divisor) return;
 	s_.divisor = d;
 	caches_.clear();
@@ -1437,13 +1453,17 @@ float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) con
 		gpuFromOpenSpace(cs, x, y, depth, fade, -1, near4, [&](float px, float py, float k) { v = std::max(v, at(px, py) * k); });
 		return v;
 	};
-	GpuFrame q = levelArea_; q.arNow = (float)time_;
+	auto walls = [this](GpuFrame& f) {               // (the grids' samples look at the walls round the point)
+		f.cell = (float)grid_.cell(); f.maskX = f.maskY = 0; f.maskW = grid_.cellsWide(); f.maskH = grid_.cellsHigh();
+		f.fillMask = [this](int cx, int cy, int w, int h, std::uint16_t* out) { fillGpuMask(cx, cy, w, h, out); };
+	};
+	GpuFrame q = levelArea_; q.arNow = (float)time_; walls(q);
 	if (onlyLight < 0) {
 		// area lights' fill and light spill (as the shader's fillAt), then bounced light
 		const bool region = q.arRegion && !q.arRegion->empty() && q.arW > 0;
 		const bool spill = !spillCopy_.data.empty();
 		if (region || spill) {
-			GpuFrame sf; sf.arX = spillCopy_.x; sf.arY = spillCopy_.y; sf.arW = spillCopy_.w; sf.arH = spillCopy_.h; sf.arCell = spillCopy_.cell; sf.arFade = spillCopy_.fade;
+			GpuFrame sf; sf.arX = spillCopy_.x; sf.arY = spillCopy_.y; sf.arW = spillCopy_.w; sf.arH = spillCopy_.h; sf.arCell = spillCopy_.cell; sf.arFade = spillCopy_.fade; walls(sf);
 			lit += deepest(q.arDepth, q.arDepthFade, [&](float px, float py) {
 				float c[3];
 				const float v1 = spill ? gpuAreaValue(sf, spillCopy_.data, px, py, c) : 0.0f, v2 = region ? gpuRegionValue(q, px, py, c) : 0.0f;
@@ -1451,7 +1471,7 @@ float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) con
 			});
 		}
 		if (!giCopy_.data.empty() && giCopy_.strength > 0) {
-			GpuFrame gf; gf.giX = giCopy_.x; gf.giY = giCopy_.y; gf.giW = giCopy_.w; gf.giH = giCopy_.h; gf.giCell = giCopy_.cell;
+			GpuFrame gf; gf.giX = giCopy_.x; gf.giY = giCopy_.y; gf.giW = giCopy_.w; gf.giH = giCopy_.h; gf.giCell = giCopy_.cell; walls(gf);
 			lit += deepest(giCopy_.depth, giCopy_.depthFade, [&](float px, float py) {
 				float s4[4]; gpuGiSample(gf, giCopy_.data, px, py, s4);
 				return s4[3] > 0 ? std::min(1.0f, giCopy_.strength * s4[3]) : 0.0f;
@@ -1645,7 +1665,12 @@ bool Engine::render(const View& v) {
 	for (auto& dr : dirtyRects) gpuDirty_.push_back(dr.rect);   // patched into the GPU mask in gpuFrame
 	if (!dirtyRects.empty()) {
 		++wallsVersion_;
-		// area lights fill the whole enclosed space: any wall change is drawn, not only those near a light
+		// area lights fill the whole enclosed space: any wall change is drawn, not only those near a light. Without one on
+		// screen the changes are still noted: a door may open while the light is off.
+		if (regions_.empty() && !solidCache_.empty()) {
+			for (auto& dr : dirtyRects) if (!isShortLayer(dr.layer)) areaDirty_.push_back(dr.rect);
+			dropLongAreaChanges();
+		}
 		if (!regions_.empty()) {
 			dirty_ = true;
 			for (auto& dr : dirtyRects) {

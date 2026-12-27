@@ -38,11 +38,13 @@ How it works in one minute
   shown when you type the value. docs/API.md lists every action, condition and expression.
 * Depth into walls: how many pixels deep a light reaches into the backdrops and objects that block it, so their side
   facing the light looks lit. 0 = the shadow starts right at the edge. It works in steps of the lightmap pixel size.
-* Color: "Set light color" (R, G, B 0-255) tints what the light lights; white means no tint. The overlay can only blend
-  color over the scene, so a red light tints its area red rather than adding red light. "Set ambient color" colors the
-  darkness. The "Colored lights" property or "Set colored lights" switches the lights' colors off (every light is
-  white; the ambient color stays). The ambient color is a veil over the scene: light fades it out, and a lower ambient
-  brightness makes it denser. Both settings of Fusion's "premultiplied alpha" option look the same.
+* Color: "Set light color" (R, G, B 0-255). Colors mix as light does: red and green light together make yellow, red,
+  green and blue make white, and the scene is shown in the light that falls on it. So a red light on a blue object
+  shows little (there is no red in it to light up), and a black object stays black. A dark light color is a dim light;
+  black gives none. Only haze, dust, lens flares and bloom add brightness of their own over the scene.
+  "Set ambient color" is the light of the darkness: blue makes a moonlit night. The "Colored lights" property or "Set
+  colored lights" switches the lights' colors off (every light, its haze and its flares are white; the ambient color
+  stays).
 * Lumen layers: a light is only blocked by shadow casters on the same Lumen layer. Everything starts on layer 0; use
   other layers only when some lights should ignore some objects (for example a torch that shines under tree crowns but
   not through walls: walls and torch on 0, trees on 1). Backdrops block every Lumen layer by default. "Set light Lumen
@@ -190,7 +192,8 @@ walls 0. Lights > Global light effects > Set global illumination changes it whil
 percent (0 = off), a reach in pixels (16 to 2048; 0 = 160) and a depth into walls in pixels (-1 = as deep as the
 lights). Light that hits walls lights the open
 space around them, up to the reach, never through a wall: a lit room fills with soft light, light comes round corners
-and through doorways, and a closed room stays dark. The bounced light takes the color of the lights. Lights outside the
+and through doorways, and a closed room stays dark. The longer the reach, the coarser it is worked out: a gap in a wall
+narrower than about a twentieth of the reach may count as closed (reach 512: about 24 px). The bounced light takes the color of the lights. Lights outside the
 window do not add bounced light. With global illumination on, backdrops are read out to each light's radius plus the
 reach. Off, it costs nothing. Expressions: GlobalIllumination(, GlobalIlluminationReach(, GlobalIlluminationDepth(.
 
@@ -206,7 +209,7 @@ Dithering
 Lights > Global light effects > Set dithering: a retro look. The light gets a few brightness steps (0 = off) with a
 pattern of dots between them. The size of a dot should be the pixel size of your graphics. The pattern stays with the
 frame as it scrolls. While it is on, the lighting is worked out at one pixel per dot, whatever the "Lightmap pixel size"
-property says: a dot size of 1 is the slowest. Light that falls between two steps shows dots all over: with 5 steps, 20,
+property says (that counts again once dithering is off): a dot size of 1 is the slowest. Light that falls between two steps shows dots all over: with 5 steps, 20,
 40, 60 and 80 percent are plain. Light amounts (expressions and conditions) are not changed by it. Expressions:
 DitheringSteps(, DitheringPatternSize(.
 

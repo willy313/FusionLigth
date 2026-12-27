@@ -75,7 +75,7 @@ struct LumenState {
 	// Times in ms: the whole Handle, its light calculation, the graphics card pass (in Display) and the whole Display
 	double handleMs = 0, calcMs = 0, gpuMs = 0, drawMs = 0;
 	double gpuPrepMs = 0;            // building the frame description (rays, obstacle map) on the processor
-	double gpuFusionMs = 0, gpuOwnMs = 0;   // the pass split into Fusion's BeginRendering/EndRendering and Lumen's part
+	double gpuFusionMs = 0;                 // Fusion sending what it holds back, before the light is laid over it (sendWaiting)
 	long gpuPasses = 0;
 	// Light calculation frame skipping: after an expensive update up to frameSkipMax frames reuse the last picture
 	int frameSkipMax = 3;

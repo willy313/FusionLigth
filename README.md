@@ -1,7 +1,7 @@
 # Lumen: a lighting engine for Clickteam Fusion 2.5
 NOTE: This extension is made with Claude
 
-Ambient darkness (any color), many lights (optionally tinted), soft falloff, shadows from obstacles. Built on DarkEdif,
+Ambient darkness (any color), many lights whose colors mix as light does, soft falloff, shadows from obstacles. Built on DarkEdif,
 Windows only, and it needs the Direct3D 11 display mode (in any other mode it draws nothing and LastErrorMessage$( says
 why). The overlay object sits on a high layer; each light has a Lumen layer, and only shadow casters on that layer block
 it.
@@ -11,7 +11,8 @@ it.
 The processor keeps a coarse **obstacle grid** (walls from objects, backdrops, rectangles and other extensions' masks)
 and works out what changed each frame. The graphics card casts the shadow rays over a whole-frame copy of that grid
 (patched where it changes) and a Direct3D 11 pixel shader shades the **lightmap** (1, 1/2, 1/4 ... of window
-resolution) into a render target, which is stretched over the window with its alpha. Cost control:
+resolution). A second shader lays it over Fusion's frame: the picture is multiplied by the light, per color, and haze
+and lens flares are added. Cost control:
 
 * lights outside the window are skipped; a light's rays are cast again only when it or a wall in its reach changed;
   scrolling casts nothing again (the rays do not depend on the view); a scene that did not change is not drawn again,

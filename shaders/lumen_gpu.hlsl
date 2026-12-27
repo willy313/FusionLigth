@@ -10,9 +10,9 @@ cbuffer Frame : register(b0)
 	float gAmbient;        // 0..1
 	float gSoft;           // shadow edge fade length
 	uint gLightCount;
-	uint gTint;            // 1 = coloured lights tint
+	uint gTint;            // 0 = every light, its haze and its flares are white
 	float3 gAmbientColor;  // colour of the darkness, 0..1
-	float gPad0;           // (padding)
+	float gFrameW;         // Fusion's frame in pixels: light that spreads does not leave it (and gFrameH)
 	int4 gMask;            // obstacle mask: x, y (first cell), width, height (cells)
 	float gBackdropHeight; // heights: backdrop walls' height in pixels (0 = full height)
 	uint gHeights;         // 1 = heights in use: gShortTex and gShortHits hold the short casters and their shadows
@@ -23,7 +23,7 @@ cbuffer Frame : register(b0)
 	int gDepthScale;       // ... obstacle grid cells per cell of it, each way
 	float gDepthSmooth;    // ... the largest radius its distances are averaged over, pixels (0: gDepthSmoothMap not made)
 	int gDither;           // dithering: brightness steps between dark and fully lit (0 = off); one dot per output pixel
-	int gPremultiplied;    // 1: the output's colour is multiplied by its alpha
+	float gFrameH;
 };
 
 struct LightData
@@ -99,7 +99,8 @@ cbuffer Area : register(b4)
 {
 	int4 gArRect;   // first cell x, y (in cells of gArP.x pixels), width, height
 	float4 gArP;    // cell size in pixels, fade length in pixels, depth into walls, flags: 1 = spill grid, 2 = area fill, 4 = hide outside it, 8 = cells fading
-	float4 gArQ;    // x: the clock (seconds) for the cells' fades (gRegionTime); y: fade of the depth into walls (pixels)
+	float4 gArQ;    // x: the clock (seconds) for the cells' fades (gRegionTime); y: fade of the depth into walls (pixels);
+	                // z: 1 = light spill may walk outside the frame
 };
 Texture2D<float4> gArea : register(t6);   // area light grid (PSMain: the result; AreaStepPS / AreaBlurPS: the previous step)
 Texture2D<float4> gRegion : register(t7); // area lights: the fill per cell (rgb); a x 255 = 0 wall, 1 + 254 x hiding cover (made on the processor)
@@ -156,7 +157,7 @@ float Atan2(float y, float x)
 	return atan2(y, x);
 }
 
-// Lens flares at frame pixel w (gpuFlare in core/lumen_gpu.hpp, line for line): added to the haze veil (weight hw, colour hc)
+// Lens flares at frame pixel w (gpuFlare in core/lumen_gpu.hpp, line for line): light in the air (AddAir)
 void FlareGhost(int k, out float t, out float size, out float amp, out float3 tint)
 {
 	t = k == 0 ? 0.45 : k == 1 ? 0.75 : k == 2 ? 1.2 : k == 3 ? 1.55 : 2.0;
@@ -164,7 +165,10 @@ void FlareGhost(int k, out float t, out float size, out float amp, out float3 ti
 	amp = k == 0 ? 0.30 : k == 1 ? 0.45 : k == 2 ? 0.20 : k == 3 ? 0.35 : 0.12;
 	tint = k == 0 ? float3(1, 0.8, 0.55) : k == 1 ? float3(0.55, 1, 0.7) : k == 2 ? float3(0.6, 0.7, 1) : k == 3 ? float3(1, 0.55, 0.8) : float3(0.75, 0.8, 1);
 }
-void Flares(float2 w, inout float hw, inout float3 hc)
+// gpuAddAir: light in the air (haze, dust, lens flares), h (0..1) of a colour; through is what is left of the picture behind.
+void AddAir(float h, float3 rgb, inout float3 through) { through *= 1 - min(1.0, h * (gTint == 0 ? float3(1, 1, 1) : rgb)); }
+
+void Flares(float2 w, inout float3 through)
 {
 	[loop] for (uint i = 0; i < gFlareCount; ++i)
 	{
@@ -187,7 +191,7 @@ void Flares(float2 w, inout float hw, inout float3 hc)
 				v += 0.7 * exp(-e * e) * fade * fade;
 			}
 		}
-		if (v > 0) { const float h = A * v; hw += h; hc += h * c; }
+		if (v > 0) AddAir(A * v, c, through);
 		const float2 l = gFlareView.xy - p.xy;
 		[unroll] for (int k = 0; k < 5; ++k)
 		{
@@ -198,7 +202,7 @@ void Flares(float2 w, inout float hw, inout float3 hc)
 			if (d >= 1) continue;
 			const float edge = min(1.0, (1 - d) / 0.15);
 			const float h = A * amp * edge * edge * (3 - 2 * edge) * (0.55 + 0.45 * d * d);
-			hw += h; hc += h * c * tint;
+			AddAir(h, c * tint, through);
 		}
 	}
 }
@@ -409,6 +413,47 @@ float4 GiWeights(float t)
 	return float4((1 - t) * (1 - t) * (1 - t) / 6, (3 * t3 - 6 * t2 + 4) / 6, (-3 * t3 + 3 * t2 + 3 * t + 1) / 6, t3 / 6);
 }
 
+// gpuPatchFlood, gpuPatchSide: of the 4 x 4 cells a grid's sample at frame pixel w blends (bit j * 4 + i: cell c0 - 1 + (i, j)
+// of a grid that starts at cell g0, cells of `cell` pixels), those of `open` on w's side of a thin wall.
+uint PatchFlood(uint m, uint open)
+{
+	[unroll] for (int k = 0; k < 10; ++k) m |= (((m & 0x7777u) << 1) | ((m >> 1) & 0x7777u) | (m << 4) | (m >> 4)) & open;
+	return m;
+}
+uint PatchSide(uint open, int2 c0, int2 g0, float cell, float2 w)
+{
+	if (open == 0 || PatchFlood(open & (0u - open), open) == open) return open;   // all of them hang together: no wall between
+	const int2 c = clamp(int2(floor(w / cell)) - g0 - c0 + 1, 1, 2);              // w's own cell
+	uint from = open & (1u << (uint)(c.y * 4 + c.x));
+	if (from == 0)      // a cell with a wall in it: from the cells next to it that w sees
+	{
+		[loop] for (int n = 0; n < 9; ++n)
+		{
+			const int2 q = c + int2(n % 3 - 1, n / 3 - 1);
+			const uint bit = 1u << (uint)(q.y * 4 + q.x);
+			if ((open & bit) == 0) continue;
+			const float2 d = (float2(g0 + c0 - 1 + q) + 0.5) * cell - w;
+			const int steps = (int)ceil(max(abs(d.x), abs(d.y)) / gCell);
+			bool clear = true;
+			[loop] for (int s = 1; s < steps && clear; ++s) clear = !InAnyWall(w + d * s / steps);
+			if (clear) from |= bit;
+		}
+	}
+	return from != 0 ? PatchFlood(from, open) : open;
+}
+// The cells of a sample blended with its weights: the ones in `use`, their weights scaled up. cover: their share.
+float4 PatchBlend(float4 cells[16], uint use, float4 wx, float4 wy, out float cover)
+{
+	float4 o = float4(0, 0, 0, 0);
+	cover = 0;
+	[unroll] for (int k = 0; k < 16; ++k)
+	{
+		const float wt = ((use >> (uint)k) & 1u) != 0 ? wx[k % 4] * wy[k / 4] : 0;
+		cover += wt; o += wt * cells[k];
+	}
+	return cover > 0.0001 ? o / cover : float4(0, 0, 0, 0);
+}
+
 // gpuRegionCell: one cell of the fill as shown (while it fades, what it fades from blended into it).
 float4 RegionCell(int x, int y)
 {
@@ -421,50 +466,42 @@ float4 RegionCell(int x, int y)
 	return float4(p.rgb, max(1.0 / 255, p.a));
 }
 
+// gpuRegionPatch: the area fill round frame pixel w, blended (a: as gRegion, 0..1). cover 0: only walls there.
+float4 RegionSample(float2 w, out float cover)
+{
+	const float2 u = w / gArP.x - gArRect.xy - 0.5;
+	const int2 c0 = int2(floor(u));
+	float4 cells[16];
+	uint use = 0;
+	[unroll] for (int k = 0; k < 16; ++k)
+	{
+		const int2 c = c0 - 1 + int2(k % 4, k / 4);
+		cells[k] = float4(0, 0, 0, 0);
+		if (c.x < 0 || c.y < 0 || c.x >= gArRect.z || c.y >= gArRect.w) continue;
+		cells[k] = RegionCell(c.x, c.y);
+		if (cells[k].a * 255 >= 0.5) use |= 1u << (uint)k;
+	}
+	return PatchBlend(cells, PatchSide(use, c0, gArRect.xy, gArP.x, w), GiWeights(u.x - c0.x), GiWeights(u.y - c0.y), cover);
+}
+
 // gpuRegionValue: the area light fill at frame pixel w (brightness; rgb its colour).
 float RegionValue(float2 w, out float3 rgb)
 {
 	rgb = float3(1, 1, 1);
-	const float u = w.x / gArP.x - gArRect.x - 0.5, v = w.y / gArP.x - gArRect.y - 0.5;
-	const int x0 = (int)floor(u), y0 = (int)floor(v);
-	const float4 wx = GiWeights(u - x0), wy = GiWeights(v - y0);
-	float3 o = float3(0, 0, 0);
-	float tw = 0;
-	[unroll] for (int j = 0; j < 4; ++j)
-		[unroll] for (int i = 0; i < 4; ++i)
-		{
-			const int x = x0 - 1 + i, y = y0 - 1 + j;
-			if (x < 0 || y < 0 || x >= gArRect.z || y >= gArRect.w) continue;
-			const float4 c = RegionCell(x, y);
-			if (c.a * 255 < 0.5) continue;
-			const float wt = wx[i] * wy[j];
-			tw += wt; o += wt * c.rgb;
-		}
-	if (tw <= 0.0001) return 0;
-	const float m = max(o.r, max(o.g, o.b)) / tw;
+	float cover;
+	const float4 o = RegionSample(w, cover);
+	const float m = max(o.r, max(o.g, o.b));
 	if (m <= 0) return 0;
-	rgb = o / tw / m;
+	rgb = o.rgb / m;
 	return min(1.0, m);
 }
 
 // gpuRegionCover: how much of w is inside a fill that hides the light outside it.
 float RegionCover(float2 w)
 {
-	const float u = w.x / gArP.x - gArRect.x - 0.5, v = w.y / gArP.x - gArRect.y - 0.5;
-	const int x0 = (int)floor(u), y0 = (int)floor(v);
-	const float4 wx = GiWeights(u - x0), wy = GiWeights(v - y0);
-	float o = 0, tw = 0;
-	[unroll] for (int j = 0; j < 4; ++j)
-		[unroll] for (int i = 0; i < 4; ++i)
-		{
-			const int x = x0 - 1 + i, y = y0 - 1 + j;
-			if (x < 0 || y < 0 || x >= gArRect.z || y >= gArRect.w) continue;
-			const float a = RegionCell(x, y).a * 255;
-			if (a < 0.5) continue;
-			const float wt = wx[i] * wy[j];
-			tw += wt; o += wt * (a - 1) / 254.0;
-		}
-	return tw > 0.0001 ? saturate(o / tw) : 0;
+	float cover;
+	const float a = RegionSample(w, cover).a * 255;
+	return cover > 0.0001 ? saturate((a - 1) / 254.0) : 0;
 }
 
 // What cell (x, y) holds for a light of solid mask `bits` (gpuCellFor in core/lumen_gpu.hpp; RayCell: 0 open, 1 object,
@@ -609,30 +646,24 @@ float LightValue(uint row, float2 w, out float3 rgb)
 	return v;
 }
 
-// gpuGiSample: bilinear sample of the global illumination grid at frame pixel w; wall cells left out, the open ones'
-// weights scaled up.
-
-
-// gpuGiSample: cubic B-spline over the 4 x 4 cells around w; wall cells left out, the open ones' weights scaled up.
+// gpuGiSample: cubic B-spline over the 4 x 4 cells around w; walls and what is behind them left out, the
+// others' weights scaled up.
 float4 GiSample(float2 w)
 {
-	const float u = w.x / gGiP.x - gGiRect.x - 0.5, v = w.y / gGiP.x - gGiRect.y - 0.5;
-	const int x0 = (int)floor(u), y0 = (int)floor(v);
-	const float4 wx = GiWeights(u - x0), wy = GiWeights(v - y0);
-	float4 o = float4(0, 0, 0, 0);
-	float tw = 0;
-	[unroll] for (int j = 0; j < 4; ++j)
-		[unroll] for (int i = 0; i < 4; ++i)
-		{
-			const int x = x0 - 1 + i, y = y0 - 1 + j;
-			if (x < 0 || y < 0 || x >= gGiRect.z || y >= gGiRect.w) continue;
-			const float4 c = gGi.Load(int3(x, y, 0));
-			if (c.a < 0) continue;
-			const float wt = wx[i] * wy[j];
-			tw += wt; o += wt * c;
-		}
-	if (tw <= 0.0001) return float4(0, 0, 0, 0);
-	o /= tw;
+	const float2 u = w / gGiP.x - gGiRect.xy - 0.5;
+	const int2 c0 = int2(floor(u));
+	float4 cells[16];
+	uint use = 0;
+	[unroll] for (int k = 0; k < 16; ++k)
+	{
+		const int2 c = c0 - 1 + int2(k % 4, k / 4);
+		cells[k] = float4(0, 0, 0, 0);
+		if (c.x < 0 || c.y < 0 || c.x >= gGiRect.z || c.y >= gGiRect.w) continue;
+		cells[k] = gGi.Load(int3(c, 0));
+		if (cells[k].a >= 0) use |= 1u << (uint)k;
+	}
+	float cover;
+	const float4 o = PatchBlend(cells, PatchSide(use, c0, gGiRect.xy, gGiP.x, w), GiWeights(u.x - c0.x), GiWeights(u.y - c0.y), cover);
 	if (o.a <= GI_FLOOR) return float4(0, 0, 0, 0);
 	return o * ((o.a - GI_FLOOR) / (1 - GI_FLOOR) / o.a);
 }
@@ -657,23 +688,20 @@ float DitherStep(float t, int2 p) { return floor(t * gDither + Bayer(p)) / gDith
 float AreaValue(float2 w, out float3 rgb)
 {
 	rgb = float3(1, 1, 1);
-	const float u = w.x / gArP.x - gArRect.x - 0.5, v = w.y / gArP.x - gArRect.y - 0.5;
-	const int x0 = (int)floor(u), y0 = (int)floor(v);
-	const float4 wx = GiWeights(u - x0), wy = GiWeights(v - y0);
-	float4 o = float4(0, 0, 0, 0);
-	float tw = 0;
-	[unroll] for (int j = 0; j < 4; ++j)
-		[unroll] for (int i = 0; i < 4; ++i)
-		{
-			const int x = x0 - 1 + i, y = y0 - 1 + j;
-			if (x < 0 || y < 0 || x >= gArRect.z || y >= gArRect.w) continue;
-			const float4 c = gArea.Load(int3(x, y, 0));
-			if (c.a < 0) continue;
-			const float wt = wx[i] * wy[j];
-			tw += wt; o += wt * c;
-		}
-	if (tw <= 0.0001) return 0;
-	o /= tw;
+	const float2 u = w / gArP.x - gArRect.xy - 0.5;
+	const int2 c0 = int2(floor(u));
+	float4 cells[16];
+	uint use = 0;
+	[unroll] for (int k = 0; k < 16; ++k)
+	{
+		const int2 c = c0 - 1 + int2(k % 4, k / 4);
+		cells[k] = float4(0, 0, 0, 0);
+		if (c.x < 0 || c.y < 0 || c.x >= gArRect.z || c.y >= gArRect.w) continue;
+		cells[k] = gArea.Load(int3(c, 0));
+		if (cells[k].a >= 0) use |= 1u << (uint)k;
+	}
+	float cover;
+	const float4 o = PatchBlend(cells, PatchSide(use, c0, gArRect.xy, gArP.x, w), GiWeights(u.x - c0.x), GiWeights(u.y - c0.y), cover);
 	const float m = max(o.r, max(o.g, o.b));
 	if (o.a <= 0 || m <= 0) return 0;
 	rgb = o.rgb / m;
@@ -750,19 +778,20 @@ float Dust(uint row, float2 w)
 	return min(1.0, d);
 }
 
-// gpuAddTint: a coloured light adds its colour, weighted by how far from white it is; near white counts as white.
-void AddTint(float v, float3 rgb, inout float tw, inout float3 tc)
+// What a lightmap pixel does to the picture below it (GpuShade in core/lumen_gpu.hpp; shaders/lumen_show.hlsl applies it).
+struct Shade
 {
-	const float wt = 1 - min(rgb.r, min(rgb.g, rgb.b));
-	if (gTint == 0 || wt < 1.0 / 16) return;
-	tw += v * wt; tc += v * wt * rgb;
-}
+	float4 light : SV_Target0;   // rgb: the picture is multiplied by it; a: how dark it is, whatever the colours are
+	float4 air : SV_Target1;     // rgb: haze, dust and lens flares, added (the target is only bound while something makes any)
+};
+// One light's brightness and colour.
+void AddLight(float v, float3 rgb, inout float lit, inout float3 sum) { lit += v; sum += v * (gTint == 0 ? float3(1, 1, 1) : rgb); }
 
-float4 PSMain(float4 pos : SV_Position) : SV_Target
+Shade PSMain(float4 pos : SV_Position)
 {
 	const float2 w = gOrigin + (floor(pos.xy) + 0.5) * gPixel;
-	float lit = 0, tw = 0, hw = 0;
-	float3 tc = float3(0, 0, 0), hc = float3(0, 0, 0);
+	float lit = 0;
+	float3 sum = float3(0, 0, 0), through = float3(1, 1, 1);   // the light per colour channel; see AddAir
 	const uint2 se = gTiles.Load(int3(uint2(pos.xy) / TILE, 0));   // only the lights that reach this tile
 	[loop] for (uint q = 0; q < se.y; ++q)
 	{
@@ -771,8 +800,7 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 		float3 rgb;
 		const float v = LightValue(row, w, rgb);
 		if (v <= 0) continue;
-		lit += v;
-		AddTint(v, rgb, tw, tc);
+		AddLight(v, rgb, lit, sum);
 		const float haze = (float)((L.c.y >> 16) & 0xFF) / 255.0;
 		float4 fx = float4(0, 0, 0, 0);
 		if (gFxOn != 0) fx = gFx[row * 4];
@@ -781,9 +809,9 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 			// haze: lit parts only
 			float hv = haze * v;
 			if (fx.x > 0) hv *= Streaks(fx.x, gFx[row * 4 + 2].w, w, L.a.xy);   // (an if: ?: would run both sides)
-			hw += hv; hc += hv * rgb;
+			AddAir(hv, rgb, through);
 		}
-		if (fx.y > 0) { const float dv = fx.y * v * Dust(row, w); hw += dv; hc += dv * rgb; }   // dust: lit specks, laid over like the haze
+		if (fx.y > 0) AddAir(fx.y * v * Dust(row, w), rgb, through);   // dust: lit specks
 	}
 	bool giHere = false;
 	if (gGiP.y > 0)
@@ -807,8 +835,8 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 		{
 			const float v = min(1.0, gGiP.y * g.a);
 			const float3 rgb = g.rgb / g.a;
-			lit += v; giHere = true;
-			AddTint(v, rgb, tw, tc);
+			AddLight(v, rgb, lit, sum);
+			giHere = true;
 		}
 	}
 	float cover = 0;   // (in a wall: how far the open space it takes its light from is inside a fill that hides the rest)
@@ -831,19 +859,15 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 				if (((uint)gArP.w & 4) != 0) cover = max(cover, RegionCover(p[k]));
 			}
 		}
-		if (v > 0)
-		{
-			lit += v;
-			AddTint(v, rgb, tw, tc);
-		}
+		if (v > 0) AddLight(v, rgb, lit, sum);
 	}
 	if (((uint)gArP.w & 4) != 0)
 	{
 		// an area light hides the light outside its fill (gpuRegionCover)
 		const float k = max(cover, RegionCover(w));
-		lit *= k; tw *= k; tc *= k; hw *= k; hc *= k;
+		lit *= k; sum *= k; through = 1 - (1 - through) * k;
 	}
-	if (gFlareCount > 0) Flares(w, hw, hc);   // lens flares: over everything (hidden lights have none)
+	if (gFlareCount > 0) Flares(w, through);   // lens flares: over everything (hidden lights have none)
 	if (gDither > 0)
 	{
 		// the light between the darkness and fully lit in steps, colours as they are; the same for haze and flares
@@ -852,34 +876,19 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 		if (room > 0 && lit > 0)
 		{
 			const float t = min(1.0, lit / room), k = DitherStep(t, p) / t;
-			lit *= k; tw *= k; tc *= k;
+			lit *= k; sum *= k;
 		}
-		if (hw > 0)
-		{
-			const float t = min(1.0, hw), k = DitherStep(t, p) / t;
-			hw *= k; hc *= k;
-		}
+		const float h = 1 - min(through.r, min(through.g, through.b));
+		if (h > 0) through = 1 - (1 - through) * (DitherStep(h, p) / h);
 	}
-	const float a = 1 - min(1.0, gAmbient + lit);
-	float3 col = gAmbientColor;
-	float cov = a;
-	if (tw > 0)
-	{
-		const float s = min(1 - a, tw * 0.5);
-		cov = a + s;
-		if (cov > 0) col = (a * gAmbientColor + s * tc / tw) / cov;
-	}
-	if (hw > 0)
-	{
-		// haze: a veil of the lights' colour laid over the result (see gpuReferencePixel)
-		const float h = min(1.0, hw), c2 = cov + h - cov * h;
-		if (c2 > 0) col = (col * cov * (1 - h) + hc / hw * h) / c2;
-		cov = c2;
-	}
+	Shade o;
+	const float dark = 1 - min(1.0, gAmbient + lit);
 	// dither against banding in the soft bounced light, only where something is drawn
-	if (giHere && gDither <= 0 && cov > 2 / 255.0) cov = saturate(cov + Dither(floor(pos.xy)) / 255.0);
-	if (cov < 0.5 / 255) col = float3(0, 0, 0);   // nothing drawn: no colour either
-	return float4(gPremultiplied ? col * cov : col, cov);
+	const float grain = giHere && gDither <= 0 && dark > 2 / 255.0 ? Dither(floor(pos.xy)) / 255.0 : 0;
+	const float3 ambient = gAmbient + (1 - gAmbient) * gAmbientColor;   // the darkness lets this much of the picture show
+	o.light = float4(max(0.0, min(1.0, ambient + sum) - grain) * through, dark);
+	o.air = float4(1 - through, 0);
+	return o;
 }
 
 
@@ -888,21 +897,23 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 // the step pass runs giSteps times, reading the previous step (gGi) and writing the next.
 bool GridSolid(int gx, int gy, float cell)
 {
-	[unroll] for (int sy = 0; sy < 4; ++sy)
-		[unroll] for (int sx = 0; sx < 4; ++sx)
-		{
-			const float2 p = float2(gx + (sx + 0.5) / 4, gy + (sy + 0.5) / 4) * cell;
-			const int2 c = int2(floor(p / gCell)) - gMask.xy;
-			if (c.x >= 0 && c.y >= 0 && c.x < gMask.z && c.y < gMask.w && gMaskTex.Load(int3(c, 0)) != 0) return true;
-		}
+	const int4 r = int4(floor(float2(gx, gy) * cell / gCell), ceil(float2(gx + 1, gy + 1) * cell / gCell)) - gMask.xyxy;
+	const int4 m = int4(max(r.xy, 0), min(r.zw, gMask.zw));
+	[loop] for (int y = m.y; y < m.w; ++y)
+		[loop] for (int x = m.x; x < m.z; ++x) if (gMaskTex.Load(int3(x, y, 0)) != 0) return true;
 	return false;
+}
+// gpuGridOutside: the whole cell lies outside Fusion's frame.
+bool GridOutside(int gx, int gy, float cell)
+{
+	return gFrameW > 0 && ((gx + 1) * cell <= 0 || (gy + 1) * cell <= 0 || gx * cell >= gFrameW || gy * cell >= gFrameH);
 }
 bool GiSolid(int gx, int gy) { return GridSolid(gx, gy, gGiP.x); }
 
 float4 GISeedPS(float4 pos : SV_Position) : SV_Target
 {
 	const int gx = gGiRect.x + (int)pos.x, gy = gGiRect.y + (int)pos.y;
-	if (GiSolid(gx, gy)) return float4(0, 0, 0, -1);
+	if (GridOutside(gx, gy, gGiP.x) || GiSolid(gx, gy)) return float4(0, 0, 0, -1);
 	if (!GiSolid(gx - 1, gy) && !GiSolid(gx + 1, gy) && !GiSolid(gx, gy - 1) && !GiSolid(gx, gy + 1)) return float4(0, 0, 0, 0);
 	const float2 w = (float2(gx, gy) + 0.5) * gGiP.x;
 	float sum = 0;
@@ -987,7 +998,7 @@ float4 GIBlurPS(float4 pos : SV_Position) : SV_Target
 float4 AreaSeedPS(float4 pos : SV_Position) : SV_Target
 {
 	const int gx = gArRect.x + (int)pos.x, gy = gArRect.y + (int)pos.y;
-	if (GridSolid(gx, gy, gArP.x)) return float4(0, 0, 0, -1);
+	if ((gArQ.z <= 0 && GridOutside(gx, gy, gArP.x)) || GridSolid(gx, gy, gArP.x)) return float4(0, 0, 0, -1);
 	float4 o = float4(0, 0, 0, 0);
 	[loop] for (uint q = 0; q < gLightCount; ++q)
 	{

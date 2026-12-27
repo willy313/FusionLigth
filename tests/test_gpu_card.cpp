@@ -1,5 +1,5 @@
 // The real renderer and shaders, run on Windows' software graphics card (WARP) and compared with the C++ reference the
-// other tests use (gpuReferencePixel, tests/bloom_reference.hpp). Windows only: the build workflow compiles and runs it
+// other tests use (gpuReferenceShade, tests/bloom_reference.hpp). Windows only: the build workflow compiles and runs it
 // after the shaders are compiled, and keeps the pictures it writes (left: the card, right: the reference).
 //   test_gpu_card <folder for the pictures>
 #define _CRT_SECURE_NO_WARNINGS
@@ -77,10 +77,10 @@ static void compare(const std::string& name, const Rgb& a, const Rgb& b, int w, 
 	++g_checks; if (!ok) { ++g_fail; std::printf("FAIL %s\n", name.c_str()); }
 }
 
-// The overlay over a plain light grey scene.
-static void over(std::uint32_t argb, float* o, bool premultiplied = false) {
-	const float a = (argb >> 24) / 255.0f;
-	for (int c = 0; c < 3; ++c) o[c] = 230 * (1 - a) + ((argb >> (16 - 8 * c)) & 0xFF) * (premultiplied ? 1 : a);
+// The picture the light falls on: light grey, with blocks of red, green, blue, a dark and a black one.
+static std::uint32_t picture(int x, int y) {
+	static const std::uint32_t blocks[5] = { 0xFF3030C8, 0xFF30A030, 0xFFD04020, 0xFF282828, 0xFF000000 };   // (red lowest)
+	return x % 80 >= 50 && y % 60 >= 30 ? blocks[(x / 80 + y / 60 * 2) % 5] : 0xFFE6E6E6;
 }
 
 static const int W = 480, H = 270;
@@ -99,19 +99,53 @@ static void scene(const std::string& name, const std::function<void(Engine&)>& m
 			std::vector<float> gi, ar;
 			if (f.giStrength > 0) gpuReferenceGi(f, gi);
 			if (f.arSteps > 0) gpuReferenceArea(f, ar);
-			for (int j = 0; j < h; ++j) for (int i = 0; i < w; ++i) over(gpuReferencePixel(f, i, j, nullptr, gi.empty() ? nullptr : &gi, ar.empty() ? nullptr : &ar), &ref[((size_t)j * w + i) * 3]);
+			for (int j = 0; j < h; ++j) for (int i = 0; i < w; ++i) {
+				const GpuShade q = gpuReferenceShade(f, i, j, nullptr, gi.empty() ? nullptr : &gi, ar.empty() ? nullptr : &ar);
+				for (int k = 0; k < 3; ++k) ref[((size_t)j * w + i) * 3 + k] = (picture(i, j) >> (8 * k) & 0xFF) * q.mul[k] + 255 * q.add[k];
+			}
 		}
 		CHECK(f.width == w && f.height == h);
-		f.premultiplied = onCard != 0;                                                     // (both ways give the same picture)
-		Target t(w, h); t.bind(0, 0, w, h);
-		const bool ok = r->render(f, err);
+		std::vector<std::uint32_t> px((size_t)w * h);
+		for (int j = 0; j < h; ++j) for (int i = 0; i < w; ++i) px[(size_t)j * w + i] = picture(i, j);
+		Target t(w, h, &px); t.bind(0, 0, w, h);
+		CHECK(r->noteFrame());
+		Target other(16, 16); other.bind(0, 0, 16, 16);                                  // the frame is remembered, whatever is bound since
+		bool ok = r->render(f, err);
+		GpuPlace p; p.w = p.frameW = (float)w; p.h = p.frameH = (float)h; p.dots = f.ditherSteps > 0;
+		ok = ok && r->showLight(p, err);
+		r->doneWithFrame();
 		CHECK(ok); if (!ok) { std::printf("%s: %s\n", name.c_str(), err.c_str()); return; }
 		ID3D11RenderTargetView* now = nullptr; g_ctx->OMGetRenderTargets(1, &now, nullptr);
-		CHECK(now == t.rtv); if (now) now->Release();                                    // the state is put back
-		const auto px = t.read();
+		CHECK(now == other.rtv); if (now) now->Release();                                // the state is put back
+		px = t.read();
 		Rgb got((size_t)w * h * 3);
-		for (size_t p = 0; p < px.size(); ++p) over((px[p] & 0xFF00FF00) | ((px[p] & 0xFF) << 16) | ((px[p] >> 16) & 0xFF), &got[p * 3], f.premultiplied);
+		for (size_t q = 0; q < px.size(); ++q) for (int k = 0; k < 3; ++k) got[q * 3 + k] = (float)(px[q] >> (8 * k) & 0xFF);
 		compare(name + (onCard ? "_rays_on_card" : ""), got, ref, w, h, 8, onCard ? share * 2 : share, onCard ? mean * 2 : mean);
+	}
+}
+
+// Where the light lands on the frame: moved, larger than its pixels, inside a part of the target; its size is that of the
+// frame in window pixels, which may be shown larger. And the alpha of a frame with see-through parts.
+static void placeScene() {
+	std::string err;
+	auto r = createD3D11Renderer(g_dev, g_ctx, err);
+	CHECK(r != nullptr); if (!r) return;
+	Engine::Settings s; s.divisor = 4; s.cell = 4;
+	Engine e(400, 400, s); e.setAmbient(0.4f); e.render({ 0, 0, 100, 100 });
+	GpuFrame f; e.gpuFrame(f);
+	CHECK(r->render(f, err));
+	for (int dots = 0; dots < 2; ++dots) {
+		std::vector<std::uint32_t> px(200 * 100, 0x00000000);                             // nothing there, and see-through
+		for (int y = 0; y < 100; ++y) for (int x = 0; x < 100; ++x) px[(size_t)y * 200 + x] = 0xFFC8C8C8;
+		Target t(200, 100, &px); t.bind(20, 10, 160, 80); r->noteFrame();
+		GpuPlace p; p.x = 10; p.y = 5; p.w = 40; p.h = 20; p.frameW = 80; p.frameH = 40; p.dots = dots != 0;   // shown twice as large
+		CHECK(r->showLight(p, err)); r->doneWithFrame();
+		const auto o = t.read(); int wrong = 0;
+		for (int y = 0; y < 100; ++y) for (int x = 0; x < 200; ++x) {
+			const bool in = x >= 40 && x < 120 && y >= 20 && y < 60; const std::uint32_t v = o[(size_t)y * 200 + x], g = v & 0xFF, a = v >> 24;
+			if (x < 100) wrong += a != 255 || (in ? g < 78 || g > 82 : g != 200); else wrong += (v & 0xFFFFFF) != 0 || (in ? a < 151 || a > 155 : a != 0);
+		}
+		CHECK(wrong == 0); if (wrong) std::printf("light in the wrong place: %d pixels\n", wrong);
 	}
 }
 
@@ -143,9 +177,9 @@ static void bloomScene(const std::string& name, GpuBloom b, int x, int y, int tw
 	}
 	b.winW = (float)w; b.winH = (float)h;
 	Target t(tw, th, &px); t.bind(x, y, w, h);
-	r->bloomTarget();
+	r->noteFrame();
 	Target other(16, 16); other.bind(0, 0, 16, 16);                                                    // the frame is remembered, whatever is bound since
-	const bool ok = r->bloom(b, err);
+	const bool ok = r->bloom(b, err); r->doneWithFrame();
 	{ ID3D11RenderTargetView* now = nullptr; g_ctx->OMGetRenderTargets(1, &now, nullptr); CHECK(now == other.rtv); if (now) now->Release(); }
 	CHECK(ok); if (!ok) { std::printf("%s: %s\n", name.c_str(), err.c_str()); return; }
 	const BloomPicture ref = bloomReference(in, b);
@@ -178,10 +212,20 @@ int main(int argc, char** argv) {
 	scene("area_depth_32_fade_16", fill(32, 16, false));
 	scene("area_depth_200_fade_200", fill(200, 200, true));
 	scene("blue_ambient", [](Engine& e) { walls(e); e.setAmbient(0.7f); e.setAmbientColor(0x0000FF); e.setLight(light(1, 420, 200, 380, 1.5f)); });
+	scene("colors_overlap", [](Engine& e) { walls(e); e.setLight(light(1, 400, 160, 260, 1, 0xFF0000)); e.setLight(light(2, 540, 160, 260, 1, 0x00FF00)); e.setLight(light(3, 470, 290, 260, 1, 0x0000FF)); });
+	scene("colors_overlap_haze", [](Engine& e) { walls(e); int id = 0; for (std::uint32_t c : { 0xFF0000, 0x00FF00, 0x0000FF }) { e.setLight(light(++id, 340.0f + 90 * id, 200, 260, 0.8f, c)); e.setHaze(id, 0.6f); } });
+	scene("colored_lights_off", [](Engine& e) { walls(e); e.setLight(light(1, 420, 200, 380, 0.8f, 0xFF4020)); e.setHaze(1, 0.5f); e.setLensFlare(1, 0.6f, 64, 6); e.setDust(1, 1, 1, 2, 5, 9, -1, 0.5f); e.setTintEnabled(false); });
+	auto box = [](float reach) { return [=](Engine& e) { for (int k = 0; k < 2; ++k) { const int x = 200 + 380 * k, t = 4 + 8 * k; e.addObstacle(0, { x, 120, x + 260, 120 + t }); e.addObstacle(0, { x, 400 - t, x + 260, 400 }); e.addObstacle(0, { x, 120, x + t, 400 }); e.addObstacle(0, { x + 260 - t, 120, x + 260, 400 }); }
+		e.setLight(light(1, 330, 260, 200, 0.9f, 0xFFC080)); e.setLight(light(2, 700, 260, 200, 0.9f)); e.setGlobalIllumination(0.9f, reach); }; };
+	scene("gi_thin_walls_300", box(300), 0.02, 1.0);
+	scene("gi_thin_walls_1000", box(1000), 0.02, 1.0);
+	scene("spill_at_frame_edge", [](Engine& e) { e.addObstacle(0, { 400, 0, 408, 500 }); e.setLight(light(1, 200, 60, 240, 0.8f)); e.setSpill(1, 0.7f); });
 	scene("light_spill", [](Engine& e) { walls(e); e.setLight(light(1, 420, 200, 300, 0.8f)); e.setSpill(1, 0.7f); e.setEdge(1, 40, 30); });
 	scene("global_illumination", [](Engine& e) { walls(e); e.setLight(light(1, 420, 200, 300, 0.9f, 0xFFC080)); e.setGlobalIllumination(0.9f, 300); e.setGiDepth(40); }, 0.02, 1.0);
 	scene("dithering", [](Engine& e) { walls(e); e.setLight(light(1, 420, 200, 480, 1, 0xFFC080)); e.setLight(light(2, 700, 120, 260, 0.8f)); e.setHaze(2, 0.4f); e.setDithering(5, 4); }, 0.02, 1.5);
 	scene("dithering_area", [](Engine& e) { walls(e); e.setLight(light(1, 420, 200, 100, 0.8f)); e.setRadius(1, 0); e.setEdge(1, 100, 100); e.setArea(1, 1); e.setAreaFill(1, 0, true); e.setDithering(5, 4); }, 0.02, 1.5);
+
+	placeScene();
 
 	GpuBloom b; b.strength = 1; b.from = 0.6f; b.size = 64;
 	bloomScene("bloom", b, 0, 0, W, H);
@@ -193,7 +237,7 @@ int main(int argc, char** argv) {
 	std::string err;
 	auto r = createD3D11Renderer(g_dev, g_ctx, err);
 	g_ctx->OMSetRenderTargets(0, nullptr, nullptr);
-	r->bloomTarget();
+	CHECK(!r->noteFrame());
 	CHECK(r && !r->bloom(b, err) && !err.empty());                                                     // nothing bound: said, not a crash
 	std::printf("%d checks, %d failed\n", g_checks, g_fail);
 	return g_fail ? 1 : 0;

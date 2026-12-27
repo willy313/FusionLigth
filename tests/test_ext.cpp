@@ -15,7 +15,7 @@
 #include <iterator>
 #include <string>
 
-std::vector<Stretch> g_stretches; int g_renderBegins = 0, g_renderEnds = 0, g_waiting = 0;
+int g_renderBegins = 0, g_renderEnds = 0; bool g_waiting = true;
 std::map<int, MockBankImage> g_bank; int g_bankLocks = 0, g_bankOpen = 0, g_alphaOpen = 0, g_bufferOpen = 0, g_maskCalls = 0, g_copies = 0, g_colourRows = 0, g_pixelReads = 0;
 int g_maskLayout = 2; bool g_maskInverted = false;
 static const std::map<std::string, std::wstring> kDefaultProps = {
@@ -34,7 +34,6 @@ static const int CELL = 2;   // obstacle grid cell of the test frames (2000 x 15
 // frame it was given, so a test reads the picture it shades with gpuReferencePixel (the shader's maths).
 struct MockGpu;
 static MockGpu* g_gpu = nullptr;                 // the renderer of the newest Extension
-static int g_blend = 1;                                     // the mock card's blendMode
 static bool g_noD3D11 = false;                   // true: the display mode is not Direct3D 11 (no renderer)
 static int g_rendererStarts = 0;
 struct MockGpu : lumen::GpuRenderer {
@@ -47,18 +46,24 @@ struct MockGpu : lumen::GpuRenderer {
 	}
 	std::string describe() const override { return "mock Direct3D 11"; }
 	lumen::GpuBloom bl; int blooms = 0, bloomOffs = 0; bool bloomFail = false;
-	int blendMode() override { return g_waiting ? -1 : g_blend; }   // (as known only once all is sent)
-	int unfinished = 0; bool noted = false;                   // bloom on a picture Fusion had not sent completely
-	void bloomTarget() override { noted = g_waiting > 0; }    // (the frame is noted before it is sent)
+	int unfinished = 0; bool noted = false, bound = true, showFail = false;   // unfinished: drawn on a picture Fusion had not sent completely
+	bool noteFrame() override { noted = bound; bound = true; return noted; }  // (bound false: nothing is, until something was sent)
+	void doneWithFrame() override { noted = false; g_waiting = true; }         // (the next frame's objects wait again)
+	lumen::GpuPlace place; int shows = 0;
+	bool showLight(const lumen::GpuPlace& p, std::string& err) override {
+		if (showFail) { err = "no blending (test)"; return false; }
+		if (g_waiting || !noted) ++unfinished;
+		place = p; ++shows; return true;
+	}
 	bool bloom(const lumen::GpuBloom& b, std::string& err) override {
 		if (b.strength <= 0) { ++bloomOffs; return true; }
 		if (bloomFail) { err = "no picture (test)"; return false; }
 		if (g_waiting || !noted) ++unfinished;
-		bl = b; ++blooms; noted = false; return true;
+		bl = b; ++blooms; return true;
 	}
 	// the drawn lightmap at frame point (x, y): ARGB, alpha = darkness
-	std::uint32_t at(float x, float y) const { lumen::GpuFrame f = last; f.premultiplied = false;
-		return lumen::gpuReferencePixel(f, (int)std::floor((x - last.originX) / last.pixel), (int)std::floor((y - last.originY) / last.pixel));
+	std::uint32_t at(float x, float y) const {
+		return lumen::gpuReferencePixel(last, (int)std::floor((x - last.originX) / last.pixel), (int)std::floor((y - last.originY) / last.pixel));
 	}
 	int alphaAt(float x, float y) const { return (int)(at(x, y) >> 24); }
 };
@@ -303,35 +308,31 @@ int main() {
 
 	CHECK(e.LumenHandle() == REFLAG::DISPLAY);
 	CHECK(e.Runtime.posCalls == 1 && e.Runtime.posX == 0 && e.Runtime.posY == 0);   // object moved to the window origin
-	g_stretches.clear();
 	CHECK(e.LumenDisplay() == REFLAG(0));
 
-	// the graphics card shades the lightmap into a render target (between BeginRendering and EndRendering), which is
-	// stretched over the window with its alpha, edges smoothed
-	CHECK(g_gpu && g_gpu->renders == 1 && g_renderBegins == 2 && g_renderEnds == 2 && g_rendererStarts == 1);
-	CHECK(g_stretches.size() == 1);
+	// the graphics card shades the lightmap, Fusion sends what it holds back, and the lightmap is laid over the frame, smoothed
+	CHECK(g_gpu && g_gpu->renders == 1 && g_gpu->shows == 1 && g_gpu->unfinished == 0 && !g_gpu->noted && g_renderBegins == 1 && g_renderEnds == 1 && g_rendererStarts == 1);
 	{
-		const Stretch& s0 = g_stretches[0]; const LumenGfx& G = *e.lx->gfx;
-		CHECK(s0.mode == BMODE_TRANSP && s0.flags == (ULONG)(BlitOptions::CopyAlpha | BlitOptions::AntiAliasing));
-		CHECK(s0.sw == G.mw && s0.sh == G.mh && G.mw == e.lx->engine.mapWidth() && G.targetW == G.mw && G.targetH == G.mh);
-		CHECK(s0.dw == G.mw * 2 && s0.dh == G.mh * 2 && s0.dx == G.texOriginX && s0.dx <= 0 && s0.dx + s0.dw >= 640);
+		const lumen::GpuPlace& p = g_gpu->place; const LumenGfx& G = *e.lx->gfx;
+		CHECK(!p.dots && p.frameW == 640 && p.frameH == 480 && G.mw == e.lx->engine.mapWidth());
+		CHECK(p.w == G.mw * 2 && p.h == G.mh * 2 && p.x == G.texOriginX && p.x <= 0 && p.x + p.w >= 640);
 	}
 	CHECK(g_gpu->alphaAt(210, 150) < 20);                       // bright at the light
 	CHECK(g_gpu->alphaAt(0, 0) == 255);                         // fully dark far away
 	CHECK(g_gpu->alphaAt(210, 150) == e.lx->engine.darknessAtWorld(210, 150));
 	CHECK(std::wcsstr(e.DebugInformation(), L"mock Direct3D 11") != nullptr);
 	CHECK(e.LumenHandle() == REFLAG::DISPLAY);                 // nothing changed, still drawn: lights may move in the events
-	g_stretches.clear(); e.LumenDisplay();
-	CHECK(g_stretches.size() == 1 && g_gpu->renders == 1);      // the same picture, no new pass
+	e.LumenDisplay();
+	CHECK(g_gpu->shows == 2 && g_gpu->renders == 1);            // the same picture, no new pass
 
 	rh.winX = 3;                                               // camera moved: redraw requested
 	CHECK(e.LumenHandle() == REFLAG::DISPLAY);
 	CHECK(e.Runtime.posCalls == 2 && e.Runtime.posX == 3);
-	g_stretches.clear(); e.LumenDisplay();
-	CHECK(g_stretches.size() == 1 && g_stretches[0].dx == e.lx->gfx->texOriginX - 3);   // camera read at draw time
+	e.LumenDisplay();
+	CHECK(g_gpu->shows == 3 && g_gpu->place.x == e.lx->gfx->texOriginX - 3);   // camera read at draw time
 	rh.winX = 5;                                               // scrolled again before drawing: no lag
-	g_stretches.clear(); e.LumenDisplay();
-	CHECK(g_stretches.size() == 1 && g_stretches[0].dx == e.lx->gfx->texOriginX - 5);
+	e.LumenDisplay();
+	CHECK(g_gpu->shows == 4 && g_gpu->place.x == e.lx->gfx->texOriginX - 5);
 	rh.winX = 3;
 	rh.rh3.rh3WindowSx = 800;                                  // window resized: object follows
 	CHECK(e.LumenHandle() == REFLAG::DISPLAY && ho.sizeW == 800 && ho.setSizeCalls == 2);
@@ -436,36 +437,35 @@ int main() {
 		Frame fr; RunHeader r; r.rhFrame = &fr; EDITDATA edn; RunObject so;
 		Extension x(&r, &so, &edn);
 		x.CreateLightAtPosition(1, 100, 100, 60, 100);
-		g_stretches.clear();
 		for (int i = 0; i < 3; ++i) { x.SetLightPosition(1, 100.0f + i, 100); x.LumenHandle(); x.LumenDisplay(); }
-		CHECK(g_stretches.empty() && g_rendererStarts == starts + 1);
+		CHECK(!x.lx->gfx->gpu && g_rendererStarts == starts + 1);
 		CHECK(std::wcsstr(x.LastErrorMessage(), L"Lumen draws no lighting: Direct3D 9 display mode. Set the application's display mode to Direct3D 11") != nullptr);
 		CHECK(std::wcsstr(x.DebugInformation(), L"not drawing: Direct3D 9 display mode") != nullptr);
 		CHECK(x.NumberOfLights() == 1 && x.LightAmountAtPosition(100, 100) > 50);   // the rest still works (light amounts on the processor)
 		g_noD3D11 = false;
 	}
-	// ---- how Fusion mixes colours: measured on the first draw, and the lightmap drawn again if it is not as assumed
-	for (int mode : { 1, 0, -1 }) {
-		g_blend = mode;
+	// ---- laying the light over the frame: nothing bound until Fusion has sent what it holds back; and a failure is reported
+	{
 		Frame fr; RunHeader r; r.rhFrame = &fr; EDITDATA edn; RunObject so;
 		Extension x(&r, &so, &edn);
 		x.CreateLightAtPosition(1, 100, 100, 60, 100);
-		x.LumenHandle(); x.LumenDisplay(); CHECK(g_gpu->renders == 1 && g_gpu->last.premultiplied);
-		x.LumenHandle(); x.LumenDisplay(); CHECK(g_gpu->renders == (mode == 0 ? 2 : 1) && g_gpu->last.premultiplied == (mode != 0));
-		const int begins = g_renderBegins;
-		for (int i = 0; i < 8; ++i) { x.LumenHandle(); x.LumenDisplay(); }
-		CHECK(g_gpu->renders == (mode == 0 ? 2 : 1) && g_renderBegins == begins + (mode < 0 ? 3 : 0));   // measured once, or given up
-		CHECK(std::wcsstr(x.DebugInformation(), mode < 0 ? L"color mixing not measured" : mode ? L"color mixing premultiplied" : L"color mixing straight") != nullptr);
+		x.LumenHandle(); x.LumenDisplay(); CHECK(g_gpu->shows == 1);
+		g_gpu->bound = false; x.LumenHandle(); x.LumenDisplay(); CHECK(g_gpu->shows == 2 && g_gpu->unfinished == 0);
+		CHECK(std::wcsstr(x.DebugInformation(), L"light drawn on the frame (") != nullptr);
+		x.SetBloom(100, 50, 64); g_gpu->showFail = true;
+		for (int i = 0; i < 70; ++i) { x.LumenHandle(); x.LumenDisplay(); }
+		CHECK(g_gpu->shows == 2 && g_gpu->blooms == 0 && std::wcsstr(x.LastErrorMessage(), L"Lumen's light is not drawn: no blending (test)") != nullptr);
+		CHECK(std::wcsstr(x.DebugInformation(), L"light not drawn on the frame: no blending (test)") != nullptr);
+		g_gpu->showFail = false; x.LumenHandle(); x.LumenDisplay(); CHECK(g_gpu->shows == 3 && g_gpu->blooms == 1);
 	}
-	g_blend = 1;
 	// ---- a failed graphics card pass: the last picture stays, the reason is reported
 	{
 		Frame fr; RunHeader r; r.rhFrame = &fr; EDITDATA edf; RunObject so;
 		Extension x(&r, &so, &edf);
 		x.CreateLightAtPosition(1, 100, 100, 60, 100); x.LumenHandle(); x.LumenDisplay();
 		MockGpu* gpu = g_gpu; CHECK(gpu && gpu->renders == 1);
-		gpu->fail = true; x.SetLightPosition(1, 120, 100); x.LumenHandle(); g_stretches.clear(); x.LumenDisplay();
-		CHECK(g_stretches.size() == 1 && std::wcsstr(x.LastErrorMessage(), L"the graphics card pass failed: device lost (test)") != nullptr);
+		gpu->fail = true; x.SetLightPosition(1, 120, 100); x.LumenHandle(); const int shows = gpu->shows; x.LumenDisplay();
+		CHECK(gpu->shows == shows + 1 && std::wcsstr(x.LastErrorMessage(), L"the graphics card pass failed: device lost (test)") != nullptr);
 		gpu->fail = false; x.SetLightPosition(1, 130, 100); x.LumenHandle(); x.LumenDisplay();
 		CHECK(gpu->renders == 2);
 	}
@@ -738,16 +738,16 @@ int main() {
 		Extension x(&r, &so, &ed7);
 		x.SetAmbientBrightness(20);
 		x.CreateLightAtPosition(1, 300, 200, 60, 100);
-		x.LumenHandle(); g_stretches.clear(); x.LumenDisplay();
+		x.LumenHandle(); x.LumenDisplay();
 		const int d = x.lx->engine.settings().divisor;
 		const LumenGfx& G = *x.lx->gfx;
-		CHECK(g_stretches.size() == 1 && g_stretches[0].sw == G.mw && g_stretches[0].dw == G.mw * d);
+		CHECK(g_gpu->shows > 0 && g_gpu->place.w == G.mw * d);
 		CHECK(G.mw <= x.lx->engine.mapWidth() && G.texOriginX <= r.get_WindowX() && G.texOriginX + G.mw * d >= r.get_WindowX() + 640);   // the visible part
 		CHECK(G.texOriginY <= r.get_WindowY() && G.texOriginY + G.mh * d >= r.get_WindowY() + 480);
 		CHECK(G.mw * d < 1500 && G.mh * d < 1500);
 		const long passes = x.lx->gpuPasses;
-		x.LumenHandle(); g_stretches.clear(); x.LumenDisplay();
-		CHECK(x.lx->gpuPasses == passes && g_stretches.size() == 1);   // the same picture shown again, no new pass
+		x.LumenHandle(); const int shows = g_gpu->shows; x.LumenDisplay();
+		CHECK(x.lx->gpuPasses == passes && g_gpu->shows == shows + 1);   // the same picture shown again, no new pass
 		x.CreateLightAtPosition(2, 3000, 3000, 50, 100); x.LumenHandle(); x.LumenDisplay();   // far off screen: same picture
 		x.SetLightPosition(2, 3100, 3000); x.SetLightColor(2, 255, 0, 0); x.LumenHandle(); x.LumenDisplay();
 		CHECK(x.lx->gpuPasses == passes);
@@ -843,8 +843,8 @@ int main() {
 		{
 			Frame fr; RunHeader r; r.rhFrame = &fr; EDITDATA edn; RunObject so;
 			Extension x(&r, &so, &edn);
-			x.CreateLightAtPosition(1, 200, 150, 100, 100); x.LumenHandle(); g_stretches.clear(); x.LumenDisplay();
-			CHECK(!g_stretches.empty() && std::wcsstr(x.DebugInformation(), L"files: crash report not set up, log files written 0") != nullptr);
+			x.CreateLightAtPosition(1, 200, 150, 100, 100); x.LumenHandle(); x.LumenDisplay();
+			CHECK(g_gpu->shows == 1 && std::wcsstr(x.DebugInformation(), L"files: crash report not set up, log files written 0") != nullptr);
 		}
 		CHECK(std::filesystem::is_empty(dirN));                         // nothing at all
 		{
@@ -1150,11 +1150,11 @@ int main() {
 		{
 			const std::uint32_t far = g_gpu->at(5, 5), mid = g_gpu->at(301, 200);
 			CHECK((far & 0xFFFFFF) == 0x000050 && (far >> 24) == 255);       // darkness in the ambient colour
-			CHECK(((mid >> 16) & 0xFF) > 200 && (mid >> 24) > 60);           // red tint at the light
+			CHECK(((mid >> 16) & 0xFF) > 230 && ((mid >> 8) & 0xFF) < 5 && (mid & 0xFF) <= 0x51 && (mid >> 24) < 25);   // red light, and the night's blue
 		}
 		x.SetColoredLights(0); x.LumenHandle(); x.LumenDisplay();
 		CHECK(std::wcsstr(x.DebugInformation(), L"color on (ambient only, colored lights off)") != nullptr && (g_gpu->at(5, 5) & 0xFFFFFF) == 0x000050);
-		CHECK((g_gpu->at(301, 200) & 0xFFFFFF) == 0x000050);               // the light is white now: only the ambient colour
+		{ const std::uint32_t p = g_gpu->at(301, 200); CHECK(((p >> 16) & 0xFF) > 230 && ((p >> 16) & 0xFF) == ((p >> 8) & 0xFF)); }   // the light is white now
 		x.SetColoredLights(1);
 		x.SetLightColor(1, 255, 255, 255); x.SetAmbientColor(0, 0, 0); x.LumenHandle(); x.LumenDisplay();
 		CHECK(!x.lx->engine.colorInUse() && std::wcsstr(x.DebugInformation(), L"color off") != nullptr);
@@ -1273,16 +1273,16 @@ int main() {
 			g_gpu->bloomFail = false; draw(); CHECK(g_gpu->blooms == 2);          // given up ...
 			x.SetBloom(9999, -5, 9999); draw(); CHECK(g_gpu->blooms == 3 && x.Bloom() == 500 && x.BloomBrightness() == 0 && x.BloomSize() == 256);   // ... until set again
 			x.SetBloom(std::nanf(""), std::nanf(""), std::nanf("")); CHECK(x.Bloom() == 0);
-			draw(); draw(); CHECK(g_gpu->blooms == 3 && g_gpu->bloomOffs == 1 && !x.lx->gfx->flusher && g_gpu->unfinished == 0);
+			draw(); draw(); CHECK(g_gpu->blooms == 3 && g_gpu->bloomOffs == 1 && g_gpu->unfinished == 0);
 			// dithering: one lightmap pixel per dot, shown unsmoothed; the picture on screen keeps its own size until the next one
 			x.SetDithering(5, 6); CHECK(x.DitheringSteps() == 5 && x.DitheringPatternSize() == 6 && std::wcsstr(x.DebugInformation(), L"dithering 5 steps, pattern 6 px") != nullptr);
-			g_stretches.clear(); x.LumenDisplay();
-			CHECK(!g_stretches.empty() && g_stretches.back().dw == g_stretches.back().sw * x.lx->gfx->pixel);
-			g_stretches.clear(); draw();
-			CHECK(!g_stretches.empty() && g_stretches.back().dw == g_stretches.back().sw * 6 && g_stretches.back().flags == (ULONG)BlitOptions::CopyAlpha && g_gpu->last.ditherSteps == 5);
+			auto dot = [&]() { return g_gpu->place.w / x.lx->gfx->mw; };
+			x.LumenDisplay(); CHECK(dot() == x.lx->gfx->pixel);
+			draw(); CHECK(dot() == 6 && g_gpu->place.dots && g_gpu->last.ditherSteps == 5);
+			x.SetLightmapPixelSize(3); draw(); CHECK(dot() == 6);   // the dots keep their size; it counts once dithering is off
 			x.SetBloom(100, 70, 64); draw(); CHECK(g_gpu->bl.ditherSteps == 5 && g_gpu->bl.pattern == 6); x.SetBloom(0, 70, 64);
-			x.SetDithering(0, 4); g_stretches.clear(); draw();
-			CHECK(x.DitheringSteps() == 0 && g_stretches.back().dw == g_stretches.back().sw * 4 && g_stretches.back().flags == (ULONG)(BlitOptions::CopyAlpha | BlitOptions::AntiAliasing));
+			x.SetDithering(0, 4); draw(); CHECK(x.DitheringSteps() == 0 && dot() == 3 && !g_gpu->place.dots);
+			x.SetLightmapPixelSize(4); draw(); CHECK(dot() == 4);
 		}
 	}
 	// ---- review fixes

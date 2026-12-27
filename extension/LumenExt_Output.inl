@@ -96,27 +96,6 @@ static bool gpuSetup(LumenState& S, cSurface* fs) {
 	return true;
 }
 
-// A Fusion render-target texture; null and the reason in note if it cannot be made.
-static std::unique_ptr<cSurface, CSurfaceDelete> newTarget(cSurface* fs, int w, int h, std::string& note) {
-	cSurface* proto = nullptr;
-	if (!GetSurfacePrototype(&proto, 32, (int)SurfaceType::HWA_RenderTargetTexture, fs->GetDriver()) || !proto) {
-		note = "no render target prototype (driver " + std::to_string(fs->GetDriver()) + ")"; return nullptr;
-	}
-	std::unique_ptr<cSurface, CSurfaceDelete> rt(new cSurface());
-	rt->Create(w, h, proto);
-	if (!rt->IsValid()) { note = "render target not created"; return nullptr; }
-	return rt;
-}
-// The one the renderer draws into, sized to the lightmap.
-static bool gpuTarget(LumenGfx& G, cSurface* fs, int w, int h) {
-	if (G.target && G.targetW == w && G.targetH == h) return true;
-	G.target.reset();
-	G.target = newTarget(fs, w, h, G.note);
-	if (!G.target) return false;
-	G.targetW = w; G.targetH = h;
-	return true;
-}
-
 // Whether the last picture still covers the window at camera (camX, camY), so a frame may be skipped (frame skipping).
 static bool drawnCoversView(const LumenState& S, int camX, int camY) {
 	if (!S.gfx) return false;
@@ -127,7 +106,7 @@ static bool drawnCoversView(const LumenState& S, int camX, int camY) {
 }
 
 // Draws the engine's lightmap on the graphics card: the engine has cast the shadow rays (or left them to the card); the
-// pixel shader shades the lightmap into the render target (bound with BeginRendering). False: nothing new to show.
+// pixel shader shades the lightmap into textures of Lumen's own. False: nothing new to show.
 static bool drawLightmap(Extension& e, LumenState& S) {
 	using clk = std::chrono::steady_clock;
 	const auto t0 = clk::now();
@@ -145,23 +124,14 @@ static bool drawLightmap(Extension& e, LumenState& S) {
 	}
 	lumen::GpuFrame f;
 	S.engine.gpuFrame(f);
-	f.premultiplied = G.premultiplied;
 	const auto tPrep = clk::now();
 	S.gpuPrepMs = std::chrono::duration<double, std::milli>(tPrep - t0).count();
-	if (!gpuTarget(G, D.surf, f.width, f.height)) return false;
 	static int logged = 0;
 	const bool logIt = logged < 3;
-	const int begin = G.target->BeginRendering(TRUE, 0);
-	const auto tb = clk::now();
-	if (logIt) { ++logged; crumb("gpu: render " + std::to_string(f.width) + "x" + std::to_string(f.height) + ", " + std::to_string(f.lights.size()) + " lights, BeginRendering " + std::to_string(begin)); }
+	if (logIt) { ++logged; crumb("gpu: render " + std::to_string(f.width) + "x" + std::to_string(f.height) + ", " + std::to_string(f.lights.size()) + " lights"); }
 	std::string err;
 	const bool ok = G.gpu->render(f, err);
-	const auto te = clk::now();
-	G.target->EndRendering();
-	const auto t1 = clk::now();
-	S.gpuFusionMs = std::chrono::duration<double, std::milli>((tb - tPrep) + (t1 - te)).count();   // BeginRendering + EndRendering
-	S.gpuOwnMs = std::chrono::duration<double, std::milli>(te - tb).count();                      // Lumen's uploads and draw call
-	S.gpuMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+	S.gpuMs = std::chrono::duration<double, std::milli>(clk::now() - t0).count();
 	if (logIt) crumb(ok ? "gpu: rendered" : "gpu: " + err);
 	if (!ok) { G.note = "the last pass failed: " + err; S.lastError = "Lumen: the graphics card pass failed: " + err; return false; }
 	++S.gpuPasses;
@@ -171,66 +141,70 @@ static bool drawLightmap(Extension& e, LumenState& S) {
 	return true;
 }
 
-// Stretches the last picture over the window (camera read now, at draw time: no lag of a frame).
-static void showLightmap(Extension& e, LumenState& S, Surface& D) {
-	(void)S;
-	const LumenGfx& G = *S.gfx;
-	if (!G.target || !D.surf) return;
-	const int d = G.pixel;
-	const int tx = G.texOriginX - e.rhPtr->get_WindowX(), ty = G.texOriginY - e.rhPtr->get_WindowY();
-	const ULONG flags = (ULONG)(G.dots ? BlitOptions::CopyAlpha : BlitOptions::CopyAlpha | BlitOptions::AntiAliasing);   // (dithering: sharp dots)
-	G.target->Stretch(*D.surf, tx, ty, G.mw * d, G.mh * d, 0, 0, G.mw, G.mh, BMODE_TRANSP, BOP_COPY, 0, flags);
-}
-
 // Fusion collects what objects draw and sends it to the card later; BeginRendering on another surface makes it send all of
-// it. measure: also how the last of it (the lightmap just stretched) was mixed with the frame. False: no surface for it.
-static bool sendWaiting(LumenGfx& G, cSurface* fs, std::string& note, int* measure = nullptr) {
-	if (!G.flusher) G.flusher = newTarget(fs, 16, 16, note);
-	if (!G.flusher) return false;
+// it. False: no surface for it.
+static bool sendWaiting(LumenGfx& G, cSurface* fs, std::string& note) {
+	if (!G.flusher) {
+		cSurface* proto = nullptr;
+		if (!GetSurfacePrototype(&proto, 32, (int)SurfaceType::HWA_RenderTargetTexture, fs->GetDriver()) || !proto) {
+			note = "no render target prototype (driver " + std::to_string(fs->GetDriver()) + ")"; return false;
+		}
+		G.flusher.reset(new cSurface());
+		G.flusher->Create(16, 16, proto);
+		if (!G.flusher->IsValid()) { G.flusher.reset(); note = "render target not created"; return false; }
+	}
 	G.flusher->BeginRendering(TRUE, 0);
-	if (measure) *measure = G.gpu->blendMode();
 	G.flusher->EndRendering();
 	return true;
 }
 
-// An application's "premultiplied alpha" option decides how Fusion mixes a picture with the frame, and with that how the
-// lightmap's colours must be prepared: wrongly, they are added at full strength (or come out too dark). Measured once, on
-// the first draw; if it is not as assumed, the lightmap is drawn again for the next one.
-static void measureBlend(LumenState& S, Surface& D) {
-	LumenGfx& G = *S.gfx;
-	if (G.blendTries >= 5 || !G.gpu || !D.surf) return;
-	++G.blendTries;
-	int mode = -1; std::string note;
-	if (!sendWaiting(G, D.surf, note, &mode) || mode < 0) { if (G.blendTries == 5) crumb("gpu: colour mixing not measured " + note); return; }
-	G.blendTries = 5;
-	G.blendNote = mode ? "premultiplied" : "straight";
-	crumb("gpu: colour mixing " + G.blendNote);
-	if ((mode == 1) != G.premultiplied) { G.premultiplied = mode == 1; S.lightmapChanged = true; S.forceRedraw = true; }
-}
-
-// Bloom, right after the lightmap, over everything below Lumen. Fusion collects what objects draw and sends it to the card
-// later: the lightmap just stretched and the objects below it may still be waiting, and the picture on the card is then
-// not finished. sendWaiting makes Fusion send all of it (seen in Fusion: without this, what glowed
-// changed with whether the lightmap was drawn anew in that frame). bloomTarget() notes the frame before.
+// Bloom, right after the lightmap, over everything below Lumen.
 // LIMITATION: objects in front of Lumen are drawn later and do not glow.
-static void showBloom(Extension& e, LumenState& S, Surface& D) {
+static void showBloom(LumenState& S, int camX, int camY) {
 	LumenGfx& G = *S.gfx;
 	std::string err;
 	if (S.bloom.strength <= 0) {
-		if (G.bloomOn && G.gpu) G.gpu->bloom(lumen::GpuBloom(), err);   // switched off: frees its textures
-		G.flusher.reset(); G.bloomOn = false; G.bloomFails = 0; G.bloomNote = "off";
+		if (G.bloomOn) G.gpu->bloom(lumen::GpuBloom(), err);                         // switched off: frees its textures
+		G.bloomOn = false; G.bloomFails = 0; G.bloomNote = "off";
 		return;
 	}
-	if (!G.gpu || !D.surf || G.bloomFails >= 60) return;                             // (about a second of failures: given up until set again)
+	if (G.bloomFails >= 60) return;                                                  // (about a second of failures: given up until set again)
 	lumen::GpuBloom b = S.bloom;
-	b.camX = (float)e.rhPtr->get_WindowX(); b.camY = (float)e.rhPtr->get_WindowY(); b.winW = (float)S.winW; b.winH = (float)S.winH;
+	b.camX = (float)camX; b.camY = (float)camY; b.winW = (float)S.winW; b.winH = (float)S.winH;
 	b.ditherSteps = S.engine.ditherSteps(); b.pattern = S.engine.ditherPattern();
 	G.bloomOn = true;
-	if (!G.flusher) G.flusher = newTarget(D.surf, 16, 16, err);
-	if (G.flusher) G.gpu->bloomTarget();
-	if (sendWaiting(G, D.surf, err) && G.gpu->bloom(b, err)) { G.bloomFails = 0; G.bloomNote = "drawn"; return; }
+	if (G.gpu->bloom(b, err)) { G.bloomFails = 0; G.bloomNote = "drawn"; return; }
 	G.bloomNote = "not drawn: " + err;
 	if (++G.bloomFails == 60) { S.lastError = "Bloom is not drawn: " + err; crumb("bloom: " + G.bloomNote); }
+}
+
+// Puts the last lightmap over the window (camera read now, at draw time: no lag of a frame), then bloom. Lumen draws both
+// on Fusion's frame itself: Fusion's own ways to draw a picture have one opacity for red, green and blue together, with
+// which colours cannot mix naturally. What the objects below drew may still be waiting then (sendWaiting), so the frame is
+// noted, all of it is sent, and only then is the light laid over it (seen in Fusion with bloom: without this, what
+// glowed changed from frame to frame).
+static void showLightmap(Extension& e, LumenState& S, Surface& D) {
+	LumenGfx& G = *S.gfx;
+	if (!G.gpu || !D.surf) return;
+	const auto t0 = std::chrono::steady_clock::now();
+	const int camX = e.rhPtr->get_WindowX(), camY = e.rhPtr->get_WindowY();
+	std::string err;
+	bool noted = G.gpu->noteFrame();
+	bool ok = sendWaiting(G, D.surf, err);
+	if (ok && !noted) noted = G.gpu->noteFrame();       // (nothing bound before: what sending bound)
+	S.gpuFusionMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+	if (ok) {
+		lumen::GpuPlace p;
+		p.x = (float)(G.texOriginX - camX); p.y = (float)(G.texOriginY - camY);
+		p.w = (float)(G.mw * G.pixel); p.h = (float)(G.mh * G.pixel);
+		p.frameW = (float)(D.surf->GetWidth() > 0 ? D.surf->GetWidth() : S.winW); p.frameH = (float)(D.surf->GetHeight() > 0 ? D.surf->GetHeight() : S.winH);
+		p.dots = G.dots;
+		ok = G.gpu->showLight(p, err);
+	}
+	if (ok) { G.showFails = 0; showBloom(S, camX, camY); }
+	else if (++G.showFails == 60) { S.lastError = "Lumen's light is not drawn: " + err; crumb("gpu: light not drawn: " + err); }
+	G.showNote = ok ? "drawn on the frame" : "not drawn on the frame: " + err;
+	G.gpu->doneWithFrame();
 }
 
 // ------------------------------------------------------------------ light amounts from the graphics card

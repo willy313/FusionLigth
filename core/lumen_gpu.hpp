@@ -382,14 +382,14 @@ struct GpuFrame {
 	float cell = 2, soft = 1;            // obstacle grid cell size; the shadow edge's fade length (cell / 2)
 	float ambient = 0;                   // 0..1
 	std::uint32_t ambientColor = 0;      // 0xRRGGBB, the colour of the darkness
-	bool tint = true;                    // coloured lights tint
-	bool premultiplied = false;          // the output's colour is multiplied by its alpha (see GpuRenderer::blendMode)
+	bool tint = true;                    // false: every light, its haze and its flares are white
 	// Global illumination: light that hits walls lights the open space around them, up to giReach pixels, never through a
 	// wall. Worked out on a coarse grid of giCell pixels over the output plus a margin of giReach (see gpuReferenceGi).
 	float giStrength = 0;                // 0 = off, 1 = bounced light as bright as the light hitting the wall
 	float giReach = 0, giCell = 8;       // pixels
 	int giX = 0, giY = 0, giW = 0, giH = 0;   // the grid: first cell (in giCell units from the frame's corner) and size
 	int giSteps = 0;                     // spreading steps, one cell each
+	float frameW = 0, frameH = 0;        // Fusion's frame in pixels: light that spreads does not leave it (0 = no such limit)
 	float giDecay = 1;                   // brightness kept per step (diagonal steps: giDecay ^ sqrt 2)
 	// Area lights: the open space each reaches within its radius by walking (round corners, through openings, never
 	// through walls), on a grid like global illumination's over the output plus the largest area light radius.
@@ -397,6 +397,7 @@ struct GpuFrame {
 	float arCell = 8;                    // pixels per cell
 	int arSteps = 0;                     // spreading steps
 	float arFade = 32;                   // the fill fades out over its last arFade pixels of walking distance
+	bool arOutside = false;              // light spill may walk outside the frame (a light with spill is there)
 	float arDepth = 0;                   // how deep the fill reaches into walls (the area lights' largest depth into walls)
 	float arDepthFade = 0;               // over the last arDepthFade pixels of that depth it fades out (0 = a sharp end)
 	// Area lights: per grid cell rgb = the fill (colour x strength, faded), a = 0 a wall (left out when sampling), else
@@ -478,19 +479,26 @@ inline int gpuBloomWeights(float size, float w[kGpuBloomLevels]) {
 // How much of a pixel whose brightest channel is m glows.
 inline float gpuBloomKeep(float m, float from) { return (std::min)(1.0f, (std::max)(0.0f, (m - from) / (std::max)(1 - from, 0.01f))); }
 
+// Where the lightmap lies on the frame (GpuRenderer::showLight), in window pixels.
+struct GpuPlace {
+	float x = 0, y = 0, w = 0, h = 0;   // the lightmap: its top-left corner and size
+	float frameW = 1, frameH = 1;       // the size of Fusion's frame in the same pixels
+	bool dots = false;                  // every lightmap pixel a sharp square (dithering), else smoothed
+};
+
 class GpuRenderer {
 public:
 	virtual ~GpuRenderer() = default;
-	// Draws the frame into the render target currently bound on the device context (Fusion's BeginRendering).
+	// Works out the lightmap and keeps it (GpuShade per pixel).
 	virtual bool render(const GpuFrame& f, std::string& error) = 0;
 	virtual std::string describe() const = 0;
-	// How the last thing drawn on Fusion's frame was mixed with it: 1 = its colour added as it is (colours must come
-	// multiplied by their alpha: Fusion's "premultiplied alpha"), 0 = its colour weighted by its alpha, -1 = neither.
-	virtual int blendMode() { return -1; }
-	// Bloom, in two calls. bloomTarget() remembers the render target bound now and its viewport: Fusion's frame. bloom()
-	// draws over the picture on it, once everything meant for it has been sent to the card (see showBloom). Strength 0:
-	// draws nothing and frees what bloom held.
-	virtual void bloomTarget() {}
+	// Drawing on Fusion's frame. noteFrame() remembers the render target bound now and its viewport (false: there is none);
+	// showLight() and bloom() draw on it, whatever is bound since, once everything meant for it has been sent to the card
+	// (see showLightmap); doneWithFrame() lets it go. showLight: the last lightmap, the picture multiplied by its light.
+	// bloom: strength 0 draws nothing and frees what bloom held.
+	virtual bool noteFrame() { return false; }
+	virtual void doneWithFrame() {}
+	virtual bool showLight(const GpuPlace&, std::string& error) { error = "not available"; return false; }
 	virtual bool bloom(const GpuBloom&, std::string& error) { error = "not available"; return false; }
 	// How long the graphics card took for Lumen's pass, in ms, averaged over recent frames (measured with timestamp queries,
 	// read a few frames later so nothing waits for the card). Negative until a measurement arrived.
@@ -863,12 +871,16 @@ inline float gpuLightValue(const GpuFrame& f, const GpuLight& L, float wx, float
 // ---- global illumination (the shader's GISeedPS / GIStepPS and the sampling in PSMain mirror these)
 // A grid cell is a wall when any of 4 x 4 points across it is in a wall of any layer (so thin walls stop bounced light).
 inline bool gpuGridSolid(const GpuFrame& f, int gx, int gy, float cell) {
-	for (int sy = 0; sy < 4; ++sy)
-		for (int sx = 0; sx < 4; ++sx) {
-			const float wx = (gx + (sx + 0.5f) / 4) * cell, wy = (gy + (sy + 0.5f) / 4) * cell;
-			if (f.maskAt((int)std::floor(wx / f.cell) - f.maskX, (int)std::floor(wy / f.cell) - f.maskY) != 0) return true;
-		}
+	const int x0 = (int)std::floor(gx * cell / f.cell), x1 = (int)std::ceil((gx + 1) * cell / f.cell);
+	const int y0 = (int)std::floor(gy * cell / f.cell), y1 = (int)std::ceil((gy + 1) * cell / f.cell);
+	for (int y = y0; y < y1; ++y)
+		for (int x = x0; x < x1; ++x) if (f.maskAt(x - f.maskX, y - f.maskY) != 0) return true;
 	return false;
+}
+// The whole cell lies outside Fusion's frame: there are no walls to know of there, and light that walked through it came
+// back in behind a wall that ends at the frame's edge.
+inline bool gpuGridOutside(const GpuFrame& f, int gx, int gy, float cell) {
+	return f.frameW > 0 && ((gx + 1) * cell <= 0 || (gy + 1) * cell <= 0 || gx * cell >= f.frameW || gy * cell >= f.frameH);
 }
 inline bool gpuGiSolid(const GpuFrame& f, int gx, int gy) { return gpuGridSolid(f, gx, gy, f.giCell); }
 // Seed of grid cell (x, y): a wall cell is marked a < 0; an open cell next to a wall takes the direct light there (that
@@ -876,7 +888,7 @@ inline bool gpuGiSolid(const GpuFrame& f, int gx, int gy) { return gpuGridSolid(
 inline void gpuGiSeed(const GpuFrame& f, int x, int y, float o[4]) {
 	const int gx = f.giX + x, gy = f.giY + y;
 	o[0] = o[1] = o[2] = o[3] = 0;
-	if (gpuGiSolid(f, gx, gy)) { o[3] = -1; return; }
+	if (gpuGridOutside(f, gx, gy, f.giCell) || gpuGiSolid(f, gx, gy)) { o[3] = -1; return; }
 	if (!gpuGiSolid(f, gx - 1, gy) && !gpuGiSolid(f, gx + 1, gy) && !gpuGiSolid(f, gx, gy - 1) && !gpuGiSolid(f, gx, gy + 1)) return;
 	const float wx = (gx + 0.5f) * f.giCell, wy = (gy + 0.5f) * f.giCell;
 	float sum = 0, r = 0, g = 0, b = 0;
@@ -1103,21 +1115,49 @@ inline void gpuGiWeights(float t, float w[4]) {
 	const float t2 = t * t, t3 = t2 * t;
 	w[0] = (1 - t) * (1 - t) * (1 - t) / 6; w[1] = (3 * t3 - 6 * t2 + 4) / 6; w[2] = (-3 * t3 + 3 * t2 + 3 * t + 1) / 6; w[3] = t3 / 6;
 }
+// The 4 x 4 cells of a grid a sample at frame pixel (wx, wy) blends (bit j * 4 + i: cell x0 - 1 + i, y0 - 1 + j), of which
+// `open` are no walls: those on the same side of a thin wall as the point, so that its light does not show through.
+inline unsigned gpuPatchFlood(unsigned m, unsigned open) {
+	for (int k = 0; k < 10; ++k) m |= (((m & 0x7777u) << 1) | ((m >> 1) & 0x7777u) | (m << 4) | (m >> 4)) & open;
+	return m;
+}
+inline unsigned gpuPatchSide(const GpuFrame& f, unsigned open, int x0, int y0, int gx0, int gy0, float cell, float wx, float wy) {
+	if (!open || gpuPatchFlood(open & (0u - open), open) == open) return open;      // all of them hang together: no wall between
+	const int cx = (std::min)(2, (std::max)(1, (int)std::floor(wx / cell) - gx0 - x0 + 1)), cy = (std::min)(2, (std::max)(1, (int)std::floor(wy / cell) - gy0 - y0 + 1));   // the point's own cell
+	unsigned from = open & (1u << (cy * 4 + cx));
+	if (!from)      // a cell with a wall in it: from the cells next to it that the point sees
+		for (int j = cy - 1; j <= cy + 1; ++j)
+			for (int i = cx - 1; i <= cx + 1; ++i) {
+				const unsigned bit = 1u << (j * 4 + i);
+				if (!(open & bit)) continue;
+				const float dx = (gx0 + x0 - 1 + i + 0.5f) * cell - wx, dy = (gy0 + y0 - 1 + j + 0.5f) * cell - wy;
+				const int n = (int)std::ceil((std::max)(std::fabs(dx), std::fabs(dy)) / f.cell);   // (one step per wall cell: no wall is stepped over)
+				bool clear = true;
+				for (int s = 1; s < n && clear; ++s) clear = f.maskAt((int)std::floor((wx + dx * s / n) / f.cell) - f.maskX, (int)std::floor((wy + dy * s / n) / f.cell) - f.maskY) == 0;
+				if (clear) from |= bit;
+			}
+	return from ? gpuPatchFlood(from, open) : open;
+}
 // Cubic B-spline sample of a grid (W x H cells of `cell` pixels, first cell at gx0, gy0) at frame pixel (wx, wy); wall
 // cells (a < 0) left out and the open ones' weights scaled up.
-inline void gpuGridSample(const std::vector<float>& g, int W, int H, int gx0, int gy0, float cell, float wx, float wy, float o[4]) {
+inline void gpuGridSample(const GpuFrame& f, const std::vector<float>& g, int W, int H, int gx0, int gy0, float cell, float wx, float wy, float o[4]) {
 	const float u = wx / cell - gx0 - 0.5f, v = wy / cell - gy0 - 0.5f;
 	const int x0 = (int)std::floor(u), y0 = (int)std::floor(v);
 	float wxs[4], wys[4];
 	gpuGiWeights(u - x0, wxs); gpuGiWeights(v - y0, wys);
 	o[0] = o[1] = o[2] = o[3] = 0;
 	float tw = 0;
+	unsigned use = 0;                                 // the cells that count: no walls, and on the point's side of them
 	for (int j = 0; j < 4; ++j)
 		for (int i = 0; i < 4; ++i) {
 			const int x = x0 - 1 + i, y = y0 - 1 + j;
-			if (x < 0 || y < 0 || x >= W || y >= H) continue;
-			const float* c = &g[((size_t)y * W + x) * 4];
-			if (c[3] < 0) continue;                   // a wall cell
+			if (x >= 0 && y >= 0 && x < W && y < H && g[((size_t)y * W + x) * 4 + 3] >= 0) use |= 1u << (j * 4 + i);
+		}
+	use = gpuPatchSide(f, use, x0, y0, gx0, gy0, cell, wx, wy);
+	for (int j = 0; j < 4; ++j)
+		for (int i = 0; i < 4; ++i) {
+			if (!(use >> (j * 4 + i) & 1)) continue;
+			const float* c = &g[((size_t)(y0 - 1 + j) * W + (x0 - 1 + i)) * 4];
 			const float w = wxs[i] * wys[j];
 			tw += w;
 			for (int m = 0; m < 4; ++m) o[m] += w * c[m];
@@ -1126,7 +1166,7 @@ inline void gpuGridSample(const std::vector<float>& g, int W, int H, int gx0, in
 	for (int m = 0; m < 4; ++m) o[m] /= tw;
 }
 inline void gpuGiSample(const GpuFrame& f, const std::vector<float>& gi, float wx, float wy, float o[4]) {
-	gpuGridSample(gi, f.giW, f.giH, f.giX, f.giY, f.giCell, wx, wy, o);
+	gpuGridSample(f, gi, f.giW, f.giH, f.giX, f.giY, f.giCell, wx, wy, o);
 	if (o[3] <= kGiFloor) { o[0] = o[1] = o[2] = o[3] = 0; return; }
 	const float k = (o[3] - kGiFloor) / (1 - kGiFloor) / o[3];
 	for (int m = 0; m < 4; ++m) o[m] *= k;
@@ -1156,7 +1196,7 @@ inline float gpuDitherStep(float t, int steps, int x, int y) { return std::floor
 inline void gpuAreaSeed(const GpuFrame& f, int x, int y, float o[4]) {
 	const int gx = f.arX + x, gy = f.arY + y;
 	o[0] = o[1] = o[2] = o[3] = 0;
-	if (gpuGridSolid(f, gx, gy, f.arCell)) { o[3] = -1; return; }
+	if ((!f.arOutside && gpuGridOutside(f, gx, gy, f.arCell)) || gpuGridSolid(f, gx, gy, f.arCell)) { o[3] = -1; return; }
 	const std::uint32_t n = (std::uint32_t)(std::min)((size_t)kGpuMaxLights, f.lights.size());
 	for (std::uint32_t q = 0; q < n; ++q) {
 		const GpuLight& L = f.lights[q];
@@ -1233,6 +1273,17 @@ inline void gpuRegionCell(const GpuFrame& f, int x, int y, float c[4]) {
 	c[3] = std::max(1.0f, P[i + 3] + (R[i + 3] - P[i + 3]) * k);
 }
 // Area lights: the fill at frame pixel (wx, wy) from arRegion, cubic over the open cells (walls left out).
+// The 4 x 4 cells of the area fill a sample blends, and which of them count (gpuPatchSide).
+inline unsigned gpuRegionPatch(const GpuFrame& f, int x0, int y0, float wx, float wy, float cells[16][4]) {
+	unsigned use = 0;
+	for (int k = 0; k < 16; ++k) {
+		const int x = x0 - 1 + k % 4, y = y0 - 1 + k / 4;
+		if (x < 0 || y < 0 || x >= f.arW || y >= f.arH) continue;
+		gpuRegionCell(f, x, y, cells[k]);
+		if (cells[k][3] >= 0.5f) use |= 1u << k;      // (else a wall cell)
+	}
+	return gpuPatchSide(f, use, x0, y0, f.arX, f.arY, f.arCell, wx, wy);
+}
 inline float gpuRegionValue(const GpuFrame& f, float wx, float wy, float rgb[3]) {
 	rgb[0] = rgb[1] = rgb[2] = 1;
 	if (!f.arRegion || f.arRegion->empty()) return 0;
@@ -1241,13 +1292,12 @@ inline float gpuRegionValue(const GpuFrame& f, float wx, float wy, float rgb[3])
 	const int x0 = (int)std::floor(u), y0 = (int)std::floor(v);
 	float wxs[4], wys[4];
 	gpuGiWeights(u - x0, wxs); gpuGiWeights(v - y0, wys);
-	float o[3] = { 0, 0, 0 }, tw = 0;
+	float o[3] = { 0, 0, 0 }, tw = 0, cells[16][4];
+	const unsigned use = gpuRegionPatch(f, x0, y0, wx, wy, cells);
 	for (int j = 0; j < 4; ++j)
 		for (int i = 0; i < 4; ++i) {
-			const int x = x0 - 1 + i, y = y0 - 1 + j;
-			if (x < 0 || y < 0 || x >= f.arW || y >= f.arH) continue;
-			float c[4]; gpuRegionCell(f, x, y, c);
-			if (c[3] < 0.5f) continue;                // a wall cell
+			if (!(use >> (j * 4 + i) & 1)) continue;
+			const float* c = cells[j * 4 + i];
 			const float w = wxs[i] * wys[j];
 			tw += w; o[0] += w * c[0]; o[1] += w * c[1]; o[2] += w * c[2];
 		}
@@ -1266,14 +1316,12 @@ inline float gpuRegionCover(const GpuFrame& f, float wx, float wy) {
 	const int x0 = (int)std::floor(u), y0 = (int)std::floor(v);
 	float wxs[4], wys[4];
 	gpuGiWeights(u - x0, wxs); gpuGiWeights(v - y0, wys);
-	float o = 0, tw = 0;
+	float o = 0, tw = 0, cells[16][4];
+	const unsigned use = gpuRegionPatch(f, x0, y0, wx, wy, cells);
 	for (int j = 0; j < 4; ++j)
 		for (int i = 0; i < 4; ++i) {
-			const int x = x0 - 1 + i, y = y0 - 1 + j;
-			if (x < 0 || y < 0 || x >= f.arW || y >= f.arH) continue;
-			float c[4]; gpuRegionCell(f, x, y, c);
-			const float a = c[3];
-			if (a < 0.5f) continue;
+			if (!(use >> (j * 4 + i) & 1)) continue;
+			const float a = cells[j * 4 + i][3];
 			const float w = wxs[i] * wys[j];
 			tw += w; o += w * (a - 1) / 254.0f;
 		}
@@ -1281,7 +1329,7 @@ inline float gpuRegionCover(const GpuFrame& f, float wx, float wy) {
 }
 // The fill at frame pixel (wx, wy): brightness (0..1) and colour; it fades out over the last arFade pixels of walking.
 inline float gpuAreaValue(const GpuFrame& f, const std::vector<float>& g, float wx, float wy, float rgb[3]) {
-	float s[4]; gpuGridSample(g, f.arW, f.arH, f.arX, f.arY, f.arCell, wx, wy, s);
+	float s[4]; gpuGridSample(f, g, f.arW, f.arH, f.arX, f.arY, f.arCell, wx, wy, s);
 	rgb[0] = rgb[1] = rgb[2] = 1;
 	const float m = (std::max)(s[0], (std::max)(s[1], s[2]));
 	if (s[3] <= 0 || m <= 0) return 0;
@@ -1289,15 +1337,10 @@ inline float gpuAreaValue(const GpuFrame& f, const std::vector<float>& g, float 
 	return m * (std::min)(1.0f, s[3] / f.arFade);
 }
 
-// Tint: a coloured light adds its colour, weighted by how far from white it is. A colour within kGpuTintMin of white
-// counts as white: global illumination and the area fill keep their colour at low precision, and white light read back
-// as 0.998 must not turn the tint on (it wrote white at almost no coverage, seen as white specks).
-constexpr float kGpuTintMin = 1.0f / 16;
-inline void gpuAddTint(float v, float r, float g, float b, float& tw, float& tr, float& tg, float& tb) {
-	const float w = 1 - (std::min)(r, (std::min)(g, b));
-	if (w < kGpuTintMin) return;
-	const float vw = v * w;
-	tw += vw; tr += vw * r; tg += vw * g; tb += vw * b;
+// Light in the air (haze, dust, lens flares): h (0..1) of a colour lets 1 - h x colour of what is behind it through and adds
+// h x colour ("screen"), per colour channel. through[] is what is left: many of them brighten smoothly, in any order.
+inline void gpuAddAir(float h, const float rgb[3], float through[3]) {
+	for (int c = 0; c < 3; ++c) through[c] *= 1 - (std::min)(1.0f, h * rgb[c]);
 }
 
 // Haze streaks and dust particles (per light, Direct3D 11 only). Their values are worked out once a frame on the processor
@@ -1361,8 +1404,8 @@ inline float gpuDust(const GpuLight& L, float wx, float wy, float pixel) {
 // The pixel shader, in C++: lightmap pixel (i, j) as ARGB (alpha = coverage). Mirrors Engine::computeLight and the colour
 // composition in Engine::render, in floating point.
 // With tiles (as the shader uses them) only the tile's lights are visited; without, every light.
-// Lens flares at frame pixel (wx, wy) (shaders/lumen_gpu.hlsl Flares mirrors it): added to the haze veil (weight hw,
-// colour hr hg hb), over everything, as a lens adds it. Each: a glow and a faint ring round the light, a star of thin
+// Lens flares at frame pixel (wx, wy) (shaders/lumen_gpu.hlsl Flares mirrors it): light in the air (gpuAddAir)
+// over everything, as a lens adds it. Each: a glow and a faint ring round the light, a star of thin
 // rays (constant width, fading out to the glare's size), and five ghosts along the line from the light through the
 // middle of the view, tinted and sized by fixed factors, a little brighter at their rims.
 constexpr int kFlareGhosts = 5;
@@ -1372,11 +1415,12 @@ inline void gpuFlareGhost(int k, float& t, float& size, float& amp, float tint[3
 	static const float C[kFlareGhosts][3] = { { 1, 0.8f, 0.55f }, { 0.55f, 1, 0.7f }, { 0.6f, 0.7f, 1 }, { 1, 0.55f, 0.8f }, { 0.75f, 0.8f, 1 } };
 	t = T[k]; size = Z[k]; amp = A[k]; tint[0] = C[k][0]; tint[1] = C[k][1]; tint[2] = C[k][2];
 }
-inline void gpuFlare(const GpuFrame& f, float wx, float wy, float& hw, float& hr, float& hg, float& hb) {
+inline void gpuFlare(const GpuFrame& f, float wx, float wy, float through[3]) {
 	const float kPi = 3.14159265358979f;
 	for (const GpuFlare& q : f.flares) {
 		const float S = q.size, A = q.strength;
-		const float cr = ((q.color >> 16) & 0xFF) / 255.0f, cg = ((q.color >> 8) & 0xFF) / 255.0f, cb = (q.color & 0xFF) / 255.0f;
+		const std::uint32_t col = f.tint ? q.color : 0xFFFFFF;
+		const float rgb[3] = { ((col >> 16) & 0xFF) / 255.0f, ((col >> 8) & 0xFF) / 255.0f, (col & 0xFF) / 255.0f };
 		const float dx = wx - q.x, dy = wy - q.y, r = std::sqrt(dx * dx + dy * dy);
 		float v = 0;
 		if (r < 1.5f * S) {
@@ -1389,7 +1433,7 @@ inline void gpuFlare(const GpuFrame& f, float wx, float wy, float& hw, float& hr
 				v += 0.7f * std::exp(-e * e) * fade * fade;
 			}
 		}
-		if (v > 0) { const float h = A * v; hw += h; hr += h * cr; hg += h * cg; hb += h * cb; }
+		if (v > 0) gpuAddAir(A * v, rgb, through);
 		const float lx = f.viewCX - q.x, ly = f.viewCY - q.y;
 		for (int k = 0; k < kFlareGhosts; ++k) {
 			float t, z, amp, tint[3];
@@ -1398,15 +1442,25 @@ inline void gpuFlare(const GpuFrame& f, float wx, float wy, float& hw, float& hr
 			if (d >= 1) continue;
 			const float edge = (std::min)(1.0f, (1 - d) / 0.15f);      // soft rim
 			const float h = A * amp * edge * edge * (3 - 2 * edge) * (0.55f + 0.45f * d * d);
-			hw += h; hr += h * cr * tint[0]; hg += h * cg * tint[1]; hb += h * cb * tint[2];
+			const float c[3] = { rgb[0] * tint[0], rgb[1] * tint[1], rgb[2] * tint[2] };
+			gpuAddAir(h, f.tint ? c : rgb, through);
 		}
 	}
 }
 
-inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const GpuTiles* tiles = nullptr, const std::vector<float>* gi = nullptr,
-                                       const std::vector<float>* area = nullptr) {
+// What one lightmap pixel does to the picture below it, per colour channel: picture x mul + add. mul: the light that falls
+// there, the ambient light and every light added up in their colours (at most 1: the picture as drawn), dimmed by the
+// light in the air in front of it; add: that light in the air. dark: 0 (lit) to 1 (dark) whatever the colours are.
+struct GpuShade { float mul[3], add[3], dark; };
+inline GpuShade gpuReferenceShade(const GpuFrame& f, int i, int j, const GpuTiles* tiles = nullptr, const std::vector<float>* gi = nullptr,
+                                  const std::vector<float>* area = nullptr) {
 	const float wx = f.originX + (i + 0.5f) * f.pixel, wy = f.originY + (j + 0.5f) * f.pixel;
-	float lit = 0, tw = 0, tr = 0, tg = 0, tb = 0, hw = 0, hzr = 0, hzg = 0, hzb = 0;
+	float lit = 0, sum[3] = { 0, 0, 0 }, through[3] = { 1, 1, 1 };   // brightness, light per colour channel, see gpuAddAir
+	const float white[3] = { 1, 1, 1 };
+	auto add = [&](float v, const float rgb[3]) {      // one light's brightness and colour
+		lit += v;
+		for (int c = 0; c < 3; ++c) sum[c] += v * (f.tint ? rgb[c] : 1.0f);
+	};
 	std::uint32_t first = 0, count = (std::uint32_t)(std::min)((size_t)kGpuMaxLights, f.lights.size());
 	if (tiles) { const size_t ti = (size_t)(j / kGpuTile) * tiles->tilesX + (i / kGpuTile); first = tiles->ranges[ti * 2]; count = tiles->ranges[ti * 2 + 1]; }
 	for (std::uint32_t q = 0; q < count; ++q) {
@@ -1414,15 +1468,9 @@ inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const Gp
 		float rgb[3];
 		const float v = gpuLightValue(f, L, wx, wy, rgb);
 		if (v <= 0) continue;
-		const float r = rgb[0], g = rgb[1], b = rgb[2];
-		lit += v;
-		if (f.tint) gpuAddTint(v, r, g, b, tw, tr, tg, tb);
-		if (L.haze > 0) {   // haze: lit parts only
-			const float hv = L.haze * v * gpuStreaks(L, wx, wy); hw += hv; hzr += hv * r; hzg += hv * g; hzb += hv * b;
-		}
-		if (L.fx[1] > 0) {   // dust: lit specks, laid over like the haze
-			const float dv = L.fx[1] * v * gpuDust(L, wx, wy, f.pixel); hw += dv; hzr += dv * r; hzg += dv * g; hzb += dv * b;
-		}
+		add(v, rgb);
+		if (L.haze > 0) gpuAddAir(L.haze * v * gpuStreaks(L, wx, wy), f.tint ? rgb : white, through);              // haze: lit parts only
+		if (L.fx[1] > 0) gpuAddAir(L.fx[1] * v * gpuDust(L, wx, wy, f.pixel), f.tint ? rgb : white, through);      // dust: lit specks
 	}
 	bool giHere = false;
 	const bool inside = f.depthSteps > 0 && gpuInAnyWall(f, wx, wy);
@@ -1443,9 +1491,9 @@ inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const Gp
 			if (t4[3] * k > s4[3]) for (int c = 0; c < 4; ++c) s4[c] = t4[c] * k;
 		});
 		if (s4[3] > 0) {
-			const float v = (std::min)(1.0f, f.giStrength * s4[3]), r = s4[0] / s4[3], g = s4[1] / s4[3], b = s4[2] / s4[3];
-			lit += v; giHere = true;
-			if (f.tint) gpuAddTint(v, r, g, b, tw, tr, tg, tb);
+			const float rgb[3] = { s4[0] / s4[3], s4[1] / s4[3], s4[2] / s4[3] };
+			add((std::min)(1.0f, f.giStrength * s4[3]), rgb);
+			giHere = true;
 		}
 	}
 	auto fillAt = [&](float px, float py, float c[3]) {   // light spill and area light, the brighter one's colour
@@ -1464,50 +1512,47 @@ inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const Gp
 			if (t > v) { v = t; rgb[0] = c[0]; rgb[1] = c[1]; rgb[2] = c[2]; }
 			if (f.arHide) cover = (std::max)(cover, gpuRegionCover(f, px, py));
 		});
-		if (v > 0) {
-			lit += v;
-			if (f.tint) gpuAddTint(v, rgb[0], rgb[1], rgb[2], tw, tr, tg, tb);
-		}
+		if (v > 0) add(v, rgb);
 	}
 	if (f.arHide) {   // an area light hides the light outside its fill: everything lit is scaled by how far it is inside
 		const float k = (std::max)(cover, gpuRegionCover(f, wx, wy));
-		lit *= k; tw *= k; tr *= k; tg *= k; tb *= k; hw *= k; hzr *= k; hzg *= k; hzb *= k;
+		lit *= k;
+		for (int c = 0; c < 3; ++c) { sum[c] *= k; through[c] = 1 - (1 - through[c]) * k; }
 	}
-	if (!f.flares.empty()) gpuFlare(f, wx, wy, hw, hzr, hzg, hzb);   // lens flares: over everything (hidden lights have none)
+	if (!f.flares.empty()) gpuFlare(f, wx, wy, through);   // lens flares: over everything (hidden lights have none)
 	if (f.ditherSteps > 0) {   // the light between the darkness and fully lit in steps, colours as they are; the same for haze and flares
 		const int px = (int)std::floor(wx / f.pixel), py = (int)std::floor(wy / f.pixel);
 		const float room = 1 - f.ambient;
 		if (room > 0 && lit > 0) {
 			const float t = (std::min)(1.0f, lit / room), k = gpuDitherStep(t, f.ditherSteps, px, py) / t;
-			lit *= k; tw *= k; tr *= k; tg *= k; tb *= k;
+			lit *= k;
+			for (int c = 0; c < 3; ++c) sum[c] *= k;
 		}
-		if (hw > 0) {
-			const float t = (std::min)(1.0f, hw), k = gpuDitherStep(t, f.ditherSteps, px, py) / t;
-			hw *= k; hzr *= k; hzg *= k; hzb *= k;
+		const float t = 1 - (std::min)((std::min)(through[0], through[1]), through[2]);
+		if (t > 0) {
+			const float k = gpuDitherStep(t, f.ditherSteps, px, py) / t;
+			for (int c = 0; c < 3; ++c) through[c] = 1 - (1 - through[c]) * k;
 		}
 	}
-	const float a = 1 - (std::min)(1.0f, f.ambient + lit);
-	float cr = ((f.ambientColor >> 16) & 0xFF) / 255.0f, cg = ((f.ambientColor >> 8) & 0xFF) / 255.0f, cb = (f.ambientColor & 0xFF) / 255.0f;
-	float cov = a;
-	if (tw > 0) {
-		const float s = (std::min)(1 - a, tw * 0.5f);
-		cov = a + s;
-		if (cov > 0) { cr = (a * cr + s * tr / tw) / cov; cg = (a * cg + s * tg / tw) / cov; cb = (a * cb + s * tb / tw) / cov; }
-	}
-	if (hw > 0) {
-		// Haze: a veil of the lights' colour laid over the result (the overlay then covers h more of the scene with it).
-		const float h = (std::min)(1.0f, hw), c2 = cov + h - cov * h;
-		if (c2 > 0) {
-			cr = (cr * cov * (1 - h) + hzr / hw * h) / c2; cg = (cg * cov * (1 - h) + hzg / hw * h) / c2; cb = (cb * cov * (1 - h) + hzb / hw * h) / c2;
-		}
-		cov = c2;
-	}
+	GpuShade o;
+	o.dark = 1 - (std::min)(1.0f, f.ambient + lit);
 	// Dither against banding in the soft bounced light, only where something is drawn (none where the scene shows as it is).
-	if (giHere && f.ditherSteps <= 0 && cov > 2 / 255.0f) cov = (std::min)(1.0f, cov + gpuDither(i, j) / 255.0f);
-	if (cov < 0.5f / 255) cr = cg = cb = 0;   // nothing drawn: no colour either, whatever way it is composed
-	if (f.premultiplied) { cr *= cov; cg *= cov; cb *= cov; }
+	const float grain = giHere && f.ditherSteps <= 0 && o.dark > 2 / 255.0f ? gpuDither(i, j) / 255.0f : 0.0f;
+	for (int c = 0; c < 3; ++c) {
+		const float ambient = f.ambient + (1 - f.ambient) * ((f.ambientColor >> (16 - 8 * c)) & 0xFF) / 255.0f;   // the darkness lets this much of the picture show
+		o.mul[c] = (std::max)(0.0f, (std::min)(1.0f, ambient + sum[c]) - grain) * through[c];
+		o.add[c] = 1 - through[c];
+	}
+	return o;
+}
+// The same as one number, for tests and Engine::darknessAtWorld: 0xAARRGGBB, RGB = how white graphics come out, AA = how
+// dark it is (0 = lit, 255 = dark), haze and flares counted as covering what is behind them.
+inline std::uint32_t gpuReferencePixel(const GpuFrame& f, int i, int j, const GpuTiles* tiles = nullptr, const std::vector<float>* gi = nullptr,
+                                       const std::vector<float>* area = nullptr) {
+	const GpuShade s = gpuReferenceShade(f, i, j, tiles, gi, area);
 	auto q = [](float x) { return (std::uint32_t)(std::min)(255.0f, (std::max)(0.0f, x * 255.0f + 0.5f)); };
-	return (q(cov) << 24) | (q(cr) << 16) | (q(cg) << 8) | q(cb);
+	const float air = (std::max)((std::max)(s.add[0], s.add[1]), s.add[2]);
+	return (q(s.dark + air - s.dark * air) << 24) | (q(s.mul[0] + s.add[0]) << 16) | (q(s.mul[1] + s.add[1]) << 8) | q(s.mul[2] + s.add[2]);
 }
 
 } // namespace lumen

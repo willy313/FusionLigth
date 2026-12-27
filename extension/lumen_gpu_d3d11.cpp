@@ -1,5 +1,5 @@
 // Lumen: the Direct3D 11 renderer behind the GPU drawing method. It uses Fusion's own device and context (from
-// cSurface::GetDriverInfo) and draws into the render target Fusion binds with BeginRendering. Every piece of pipeline
+// cSurface::GetDriverInfo): the lightmap into textures of its own, then that over Fusion's frame. Every piece of pipeline
 // state it touches is saved first and restored afterwards, so Fusion's own drawing is not disturbed.
 // Kept apart from LumenExt.cpp so <d3d11.h> never meets the Fusion headers.
 #ifdef _WIN32
@@ -25,6 +25,7 @@
 #include "lumen_gpu_depthcol_ps.h" // g_LumenDepthColumnPS: the walls' depth map, down the columns
 #include "lumen_gpu_depthrow_ps.h" // g_LumenDepthRowPS: ... and across the rows
 #include "lumen_gpu_depthsm_ps.h"  // g_LumenDepthSmoothPS: ... and its smoothing
+#include "lumen_show_ps.h"          // g_LumenShowPS: the lightmap onto the frame (shaders/lumen_show.hlsl)
 #include "lumen_bloom_down_ps.h"    // g_LumenBloomDownPS: bloom (shaders/lumen_bloom.hlsl), smaller
 #include "lumen_bloom_up_ps.h"      // g_LumenBloomUpPS: ... added up again
 #include "lumen_bloom_ps.h"         // g_LumenBloomPS: ... over the picture
@@ -41,12 +42,12 @@ template<class T> void release(T*& p) { if (p) { p->Release(); p = nullptr; } }
 struct FrameCB {
 	float originX, originY, pixel, cell;
 	float ambient, soft; UINT lightCount, tint;
-	float ambR, ambG, ambB, pad0;
+	float ambR, ambG, ambB, frameW;
 	INT maskX, maskY, maskW, maskH;
 	float backdropHeight; UINT heights; float fxOn, shortMax;   // fxOn: 1 = cbFx_ holds the haze streaks and dust (b5); shortMax: the tallest short caster
 	UINT flareCount;                 // lens flares in cbFlare_ (b6; 0: not bound)
 	INT depthX, depthY, depthSteps;  // the walls' depth map (0 steps: not made)
-	INT depthScale; float depthSmooth; INT dither, premultiplied;
+	INT depthScale; float depthSmooth; INT dither; float frameH;
 };
 static_assert(sizeof(FrameCB) == 112, "matches cbuffer Frame");
 struct LightCB {
@@ -71,7 +72,7 @@ static_assert(sizeof(GiCB) == 48, "matches cbuffer GI");
 struct ArCB {
 	INT arX, arY, arW, arH;
 	float cell, fade, depth, on;
-	float now, depthFade, pad0, pad1;
+	float now, depthFade, outside, pad;   // outside: 1 = light spill may walk outside the frame
 };
 static_assert(sizeof(ArCB) == 48, "matches cbuffer Area");
 
@@ -104,13 +105,14 @@ struct SavedState {
 	}
 };
 
+#include "lumen_show_d3d11.inl"
 #include "lumen_bloom_d3d11.inl"
 
 class D3D11Renderer final : public GpuRenderer {
 public:
 	D3D11Renderer(ID3D11Device* d, ID3D11DeviceContext* c) : dev_(d), ctx_(c) { dev_->AddRef(); ctx_->AddRef(); }
 	~D3D11Renderer() override {
-		release(bloomRtv_);
+		release(frameRtv_);
 		release(vs_); release(ps_); release(rayVs_); release(rayPs_); release(cbFrame_); release(cbLights_); release(cbFx_); release(cbFlare_); release(cbRays_); release(rs_); release(dss_);
 		release(hitsRtv_); release(giSeedPs_); release(giStepPs_); release(giBlurPs_); release(cbGi_);
 		release(depthColPs_); release(depthRowPs_); release(depthSmPs_);
@@ -129,41 +131,26 @@ public:
 		release(ctx_); release(dev_);
 	}
 
-	int blendMode() override {
-		ID3D11BlendState* bs = nullptr; FLOAT factor[4]; UINT mask;
-		ctx_->OMGetBlendState(&bs, factor, &mask);
-		if (!bs) return -1;
-		D3D11_BLEND_DESC d; bs->GetDesc(&d); release(bs);
-		const D3D11_RENDER_TARGET_BLEND_DESC& t = d.RenderTarget[0];
-		if (!t.BlendEnable || t.BlendOp != D3D11_BLEND_OP_ADD || t.DestBlend != D3D11_BLEND_INV_SRC_ALPHA) return -1;
-		return t.SrcBlend == D3D11_BLEND_ONE ? 1 : t.SrcBlend == D3D11_BLEND_SRC_ALPHA ? 0 : -1;
+	bool noteFrame() override {
+		release(frameRtv_);
+		ctx_->OMGetRenderTargets(1, &frameRtv_, nullptr);
+		UINT n = 1; frameVp_ = {};
+		ctx_->RSGetViewports(&n, &frameVp_);
+		if (!n || frameVp_.Width < 1 || frameVp_.Height < 1) release(frameRtv_);
+		return frameRtv_ != nullptr;
 	}
-	void bloomTarget() override {
-		release(bloomRtv_);
-		ctx_->OMGetRenderTargets(1, &bloomRtv_, nullptr);
-		UINT n = 1; bloomVp_ = {};
-		ctx_->RSGetViewports(&n, &bloomVp_);
-		if (!n) release(bloomRtv_);
+	void doneWithFrame() override { release(frameRtv_); }     // (not kept: Fusion remakes its frame when the window's size changes)
+	bool showLight(const GpuPlace& p, std::string& err) override {
+		if (frameRtv_ && (p.frameW != noteW_ || p.frameH != noteH_ || frameVp_.Width != noteVp_.Width || frameVp_.Height != noteVp_.Height || frameVp_.TopLeftX != noteVp_.TopLeftX || frameVp_.TopLeftY != noteVp_.TopLeftY)) {
+			noteW_ = p.frameW; noteH_ = p.frameH; noteVp_ = frameVp_;       // (DebugInformation: how Fusion's window coordinates lie on it)
+			frameNote_ = std::to_string((int)p.frameW) + "x" + std::to_string((int)p.frameH) + " shown at " + std::to_string((int)frameVp_.TopLeftX) + "," + std::to_string((int)frameVp_.TopLeftY) + " " +
+				std::to_string((int)frameVp_.Width) + "x" + std::to_string((int)frameVp_.Height);
+		}
+		return onFrame([&] { return show_.draw(ctx_, vs_, frameRtv_, frameVp_, p, err); }, err);
 	}
 	bool bloom(const GpuBloom& b, std::string& err) override {
 		if (b.strength <= 0) { bloom_.freeTextures(); return true; }
-		SavedState st;
-		st.save(ctx_);
-		bool ok = false;
-		if (!bloomRtv_) err = "no picture bound to draw on";
-		else {
-			ctx_->IASetInputLayout(nullptr);
-			ctx_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-			ctx_->GSSetShader(nullptr, nullptr, 0);
-			ctx_->RSSetState(rs_);
-			ctx_->OMSetDepthStencilState(dss_, 0);
-			ok = bloom_.draw(ctx_, vs_, bloomRtv_, bloomVp_, b, err);
-			ID3D11ShaderResourceView* none[2] = { nullptr, nullptr };
-			ctx_->PSSetShaderResources(0, 2, none);
-		}
-		release(bloomRtv_);                                    // (not kept: Fusion remakes its frame when the window's size changes)
-		st.restore(ctx_);
-		return ok;
+		return onFrame([&] { return bloom_.draw(ctx_, vs_, frameRtv_, frameVp_, b, err); }, err);
 	}
 
 	bool init(std::string& err) {
@@ -236,7 +223,7 @@ public:
 	std::uint64_t memoryBytes() const override {
 		return (std::uint64_t)kGpuRayRow * hitsRows_ * 4 + (std::uint64_t)maskW_ * maskH_ * 2 + (std::uint64_t)tilesW_ * tilesH_ * 8 +
 			(std::uint64_t)indexCap_ * 2 + sizeof(FrameCB) + sizeof(LightCB) * kGpuMaxLights + (cbFx_ ? sizeof(float) * 16 * kGpuMaxLights : 0) + (cbFlare_ ? sizeof(float) * 4 * (1 + 2 * kGpuMaxFlares) : 0) + imageBytes() + (std::uint64_t)layersCap_ * 16 + (std::uint64_t)giW_ * giH_ * 8 * 2 + (std::uint64_t)arTexW_ * arTexH_ * 8 * 2 +
-			bloom_.memoryBytes() + (std::uint64_t)dpTexW_ * dpTexH_ * 8 * 2 +               // (the walls' depth map)
+			show_.memoryBytes() + bloom_.memoryBytes() + (std::uint64_t)dpTexW_ * dpTexH_ * 8 * 2 +               // (the walls' depth map)
 			(std::uint64_t)kGpuRayRow * shRows_ * kShortFloats * 4;   // (the short shadows' texture)
 	}
 	std::string stats() const override {
@@ -245,6 +232,7 @@ public:
 			", obstacle map sent whole " + std::to_string(maskFullUploads_) + " times, in pieces " + std::to_string(maskPartial_) +
 			", area lights " + (!arOk_ ? std::string("not available") : arSteps_ ? std::to_string(arW_) + "x" + std::to_string(arH_) + " grid, " + std::to_string(arSteps_) + " steps" : std::string("none")) + (regUploads_ ? ", enclosed space fill sent " + std::to_string(regUploads_) + " times (" + std::to_string(regPartial_) + " in pieces, " + std::to_string(fadeFrames_) + " frames fading)" : std::string()) +
 			", global illumination " + (!giOk_ ? std::string("not available") : giSteps_ ? std::to_string(giW_) + "x" + std::to_string(giH_) + " grid, " + std::to_string(giSteps_) + " steps" : std::string("off")) +
+			(frameNote_.empty() ? std::string() : ", frame " + frameNote_) +
 			(gridCopies_ ? ", grids read back for light amounts " + std::to_string(gridCopies_) + " times" : std::string());
 	}
 
@@ -261,6 +249,22 @@ public:
 	}
 
 private:
+	// Draws on the frame noteFrame() found, and puts Fusion's pipeline state back.
+	template <class Draw> bool onFrame(const Draw& draw, std::string& err) {
+		if (!frameRtv_) { err = "no picture bound to draw on"; return false; }
+		SavedState st;
+		st.save(ctx_);
+		ctx_->IASetInputLayout(nullptr);
+		ctx_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		ctx_->GSSetShader(nullptr, nullptr, 0);
+		ctx_->RSSetState(rs_);
+		ctx_->OMSetDepthStencilState(dss_, 0);
+		const bool ok = draw();
+		ID3D11ShaderResourceView* none[2] = { nullptr, nullptr };
+		ctx_->PSSetShaderResources(0, 2, none);
+		st.restore(ctx_);
+		return ok;
+	}
 	bool renderPass(const GpuFrame& f, std::string& err) {
 		if (f.width <= 0 || f.height <= 0) { err = "empty frame"; return false; }
 		const int n = (int)(std::min)((size_t)kGpuMaxLights, f.lights.size());
@@ -347,7 +351,7 @@ private:
 		fc.heights = heights ? 1u : 0u; fc.backdropHeight = heights ? f.backdropHeight : 0.0f; fc.shortMax = heights ? f.shortMax : 0.0f;
 		const bool depthMap = f.depthSteps > 0 && f.fillMask && depthOk_ && ensureDepth(f.depthW, f.depthH);
 		fc.depthX = f.depthX; fc.depthY = f.depthY; fc.depthSteps = depthMap ? f.depthSteps : 0;
-		fc.dither = f.ditherSteps; fc.premultiplied = f.premultiplied; fc.depthScale = f.depthScale; fc.depthSmooth = depthMap ? f.depthSmooth : 0.0f;
+		fc.dither = f.ditherSteps; fc.frameW = f.frameW; fc.frameH = f.frameH; fc.depthScale = f.depthScale; fc.depthSmooth = depthMap ? f.depthSmooth : 0.0f;
 		fxOn_ = false;   // haze streaks or dust on any light: their values go to cbFx_ (made the first time they are used)
 		for (int i = 0; i < n && !fxOn_; ++i) fxOn_ = f.lights[i].fx[0] > 0 || f.lights[i].fx[1] > 0;
 		if (fxOn_ && !cbFx_) {
@@ -460,9 +464,14 @@ private:
 			passBytes_ += tiles_.indices.size() * sizeof(std::uint16_t);
 		}
 
+		// what it draws into; the second one only while something makes light in the air (haze, dust, lens flares)
+		bool air = flares_ > 0;
+		for (int i = 0; i < n && !air; ++i) air = f.lights[i].haze > 0 || f.lights[i].fx[1] > 0;
+		ID3D11RenderTargetView* out[2] = { nullptr, nullptr };
+		if (!show_.targets(f.width, f.height, air, out, err)) return false;
+
 		SavedState st;
 		st.save(ctx_);
-		if (!st.rtv) { st.restore(ctx_); err = "no render target bound (BeginRendering)"; return false; }
 		ctx_->IASetInputLayout(nullptr);
 		ctx_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 		ctx_->GSSetShader(nullptr, nullptr, 0);
@@ -600,7 +609,7 @@ private:
 		if (f.arW > 0 && f.arH > 0 && arOk_ && (f.arSteps > 0 || regResult) && (f.arSteps == 0 || ensureArea(f.arW, f.arH))) {
 			ac.arX = f.arX; ac.arY = f.arY; ac.arW = f.arW; ac.arH = f.arH; ac.cell = f.arCell; ac.fade = f.arFade; ac.depth = f.arDepth; ac.depthFade = f.arDepthFade;
 			ac.on = (float)((f.arSteps > 0 ? 1 : 0) | (regResult ? 2 : 0) | (regResult && f.arHide ? 4 : 0) | (fading ? 8 : 0));
-			ac.now = f.arNow;
+			ac.now = f.arNow; ac.outside = f.arOutside ? 1.0f : 0.0f;
 			ctx_->UpdateSubresource(cbAr_, 0, nullptr, &ac, 0, 0);
 			passBytes_ += sizeof ac;
 		}
@@ -683,8 +692,7 @@ private:
 		const FLOAT bf[4] = { 0, 0, 0, 0 };
 		ctx_->OMSetBlendState(nullptr, bf, 0xFFFFFFFF);         // write the result as it is (no blending into the target)
 		ctx_->OMSetDepthStencilState(dss_, 0);
-		ID3D11RenderTargetView* rtv = st.rtv;
-		ctx_->OMSetRenderTargets(1, &rtv, nullptr);
+		ctx_->OMSetRenderTargets(air ? 2 : 1, out, nullptr);
 		ctx_->Draw(3, 0);
 		if (tm) { ctx_->End(tm->end); ctx_->End(tm->disjoint); tm->pending = true; }
 		ID3D11ShaderResourceView* none[19] = {};
@@ -920,8 +928,10 @@ private:
 	}
 
 	ID3D11Device* dev_; ID3D11DeviceContext* ctx_;
+	ShowD3D11 show_{ dev_ };
 	BloomD3D11 bloom_{ dev_ };
-	ID3D11RenderTargetView* bloomRtv_ = nullptr; D3D11_VIEWPORT bloomVp_ = {};   // from bloomTarget() to bloom()
+	ID3D11RenderTargetView* frameRtv_ = nullptr; D3D11_VIEWPORT frameVp_ = {};   // from noteFrame() to doneWithFrame()
+	float noteW_ = 0, noteH_ = 0; D3D11_VIEWPORT noteVp_ = {}; std::string frameNote_;                        // (stats)
 	D3D_FEATURE_LEVEL level_ = D3D_FEATURE_LEVEL_10_0;
 	ID3D11VertexShader* vs_ = nullptr; ID3D11PixelShader* ps_ = nullptr;
 	ID3D11Buffer* cbFrame_ = nullptr; ID3D11Buffer* cbLights_ = nullptr;

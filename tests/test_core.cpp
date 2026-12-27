@@ -711,18 +711,18 @@ static void test_colour() {
 	CHECK(e.setColor(1, 0xFF0000));                         // a red light tints what it lights
 	CHECK(e.render(V));
 	const uint32_t c = at(201, 201);
-	CHECK((c >> 24) > before + 80 && (c >> 24) <= 140);     // about half covered at the centre
-	CHECK(((c >> 16) & 0xFF) > 200 && ((c >> 8) & 0xFF) < 30 && (c & 0xFF) < 40);   // ... in red
+	CHECK((c >> 24) < 20);                                  // as lit as before
+	CHECK(((c >> 16) & 0xFF) > 240 && ((c >> 8) & 0xFF) <= 0x21 && (c & 0xFF) <= 0x41);   // ... in red, over the dark blue of the night
 	CHECK((at(380, 200) & 0xFFFFFF) == 0x102040 && (at(380, 200) >> 24) == 255);   // outside the light: darkness colour
 	CHECK(e.stats().lightsRecomputed == 0);                 // a colour change recomposes, it does not recompute the light
 	e.setTintEnabled(false); CHECK(e.render(V));
 	CHECK((at(200, 200) >> 24) == before && (at(380, 200) & 0xFFFFFF) == 0x102040);   // colours off: no tint, ambient colour stays
 	e.setTintEnabled(true); e.render(V);
-	CHECK((at(201, 201) >> 24) > before + 80);
+	CHECK(((at(201, 201) >> 16) & 0xFF) > 240 && ((at(201, 201) >> 8) & 0xFF) <= 0x21);
 	e.setColor(1, 0xFFFFFF); e.render(V);
 	CHECK((at(200, 200) >> 24) == before);                  // back to white: no tint
-	e.setColor(1, 0xFFFFC0); e.render(V);                    // a pale colour tints only a little
-	CHECK((at(201, 201) >> 24) > before && (at(201, 201) >> 24) < before + 40);   // (red tints by about 128)
+	e.setAmbientColor(0); e.setColor(1, 0xFFFFC0); e.render(V);                    // a pale colour tints only a little
+	CHECK((at(201, 201) & 0xFF) > 180 && (at(201, 201) & 0xFF) < 205 && ((at(201, 201) >> 16) & 0xFF) > 240);
 }
 
 static void test_divisors() {
@@ -744,12 +744,12 @@ static void test_set_divisor() {
 	e.setLight(mk(1, 200, 200, 150));
 	e.render(V);
 	const int w2 = e.mapWidth();
-	e.setDivisor(4);
+	e.setPixelSize(4);
 	CHECK(e.render(V));
 	CHECK(e.mapWidth() < w2 && e.settings().divisor == 4);
 	CHECK(e.stats().lightsRecomputed == 1);
 	CHECK(e.darknessAtWorld(300, 200) == 255 && e.darknessAtWorld(200, 200) <= 30);
-	e.setDivisor(4);                                         // same value: no-op
+	e.setPixelSize(4);                                         // same value: no-op
 	CHECK(!e.render(V));
 }
 
@@ -1927,7 +1927,7 @@ static void test_global_illumination() {
 	{
 		on.setGlobalIllumination(0.8f, 1024); on.render(V);
 		GpuFrame f; on.gpuFrame(f);
-		CHECK(f.giSteps <= 48 && f.giCell >= 1024.0f / 48 - 0.01f && std::fabs(std::pow(f.giDecay, (float)f.giSteps) - kGiFloor) < 1e-3f);
+		CHECK(f.giSteps <= 48 && f.giCell == 24 && std::fabs(std::pow(f.giDecay, f.giReach / f.giCell) - kGiFloor) < 1e-3f);
 		on.setGlobalIllumination(5, 99999); CHECK(on.giStrength() == 1 && on.giReach() == 2048);
 		on.setGlobalIllumination(0.8f, 200); on.render(V);
 	}
@@ -1938,12 +1938,12 @@ static void test_global_illumination() {
 		g = { 0.1f, 0.1f, 0.1f, 0.1f }; gpuGiSample(f, g, 4, 4, o); CHECK(o[3] > 0.04f && o[3] < 0.06f && std::fabs(o[0] - o[3]) < 1e-6f);
 		g = { 1, 1, 1, 1 }; gpuGiSample(f, g, 4, 4, o); CHECK(std::fabs(o[3] - 1) < 1e-6f);
 	}
-	{   // white bounced light read back as almost white (low precision) does not tint: no colour at no coverage (white specks)
+	{   // bounced light at low precision (almost white, almost 1) leaves a fully lit picture as it is
 		GpuFrame f; f.width = f.height = 4; f.pixel = 2; f.giW = f.giH = 4; f.giCell = 8; f.giStrength = 1;
 		std::vector<float> g;
 		for (int k = 0; k < 16; ++k) { g.push_back(0.996f); g.push_back(1); g.push_back(0.998f); g.push_back(1); }
 		const std::uint32_t p = gpuReferencePixel(f, 1, 1, nullptr, &g);
-		CHECK(p == 0);   // fully lit: nothing drawn, and no colour
+		CHECK((p >> 24) == 0 && ((p >> 16) & 0xFF) >= 253 && ((p >> 8) & 0xFF) >= 254 && (p & 0xFF) >= 254);
 		f.ambient = 0.5f; g.assign(64, 0);
 		for (int k = 0; k < 16; ++k) { g[k * 4] = 0.2f; g[k * 4 + 1] = 0.25f; g[k * 4 + 2] = 0.25f; g[k * 4 + 3] = 0.25f; }   // a real tint still tints
 		const std::uint32_t q = gpuReferencePixel(f, 1, 1, nullptr, &g);
@@ -2554,27 +2554,107 @@ static void test_dithering() {
 	b.setDithering(9, 1); CHECK(b.settings().divisor == 1);
 	b.setDithering(0, 7); CHECK(b.settings().divisor == 2 && b.ditherSteps() == 0 && b.render(V) && !b.render(V));
 	b.setDithering(-5, 0); CHECK(b.ditherSteps() == 0 && b.settings().divisor == 2);
+	b.setDithering(4, 5); b.setPixelSize(3); CHECK(b.settings().divisor == 5 && b.ditherPattern() == 5);   // the dots keep their size ...
+	b.setDithering(6, 4); CHECK(b.settings().divisor == 4);
+	b.setDithering(0, 4); CHECK(b.settings().divisor == 3);                                                  // ... the new pixel size counts once it is off
 	b.setDithering(999, 999); CHECK(b.ditherSteps() == kMaxDitherSteps && b.settings().divisor == 16);
 }
 
-// Colours multiplied by alpha (Fusion's premultiplied alpha): mixed with the frame that way, the picture is the same as the
-// other way; a coloured darkness fades out under a white light without an edge.
-static void test_premultiplied() {
-	auto mix = [](std::uint32_t p, float scene, int shift, bool pm) { const float a = (p >> 24) / 255.0f, c = (float)((p >> shift) & 0xFF); return scene * (1 - a) + (pm ? c : c * a); };
-	Engine e(400, 400, S(2)); e.setAmbient(0.7f); e.setAmbientColor(0x0000FF);
-	Light W = mk(1, 200, 200, 170); W.brightness = 1.5f; e.setLight(W);
-	Light R = mk(2, 330, 120, 90); R.color = 0xFF4000; e.setLight(R); e.setHaze(2, 0.6f);
-	e.render(V); GpuFrame f; e.gpuFrame(f); CHECK(!f.premultiplied);
-	GpuFrame g = f; g.premultiplied = true;
-	float worst = 0, jump = 0; bool same = true;
-	for (int j = 20; j < 200; ++j) { float before = -1; for (int i = 20; i < 200; ++i) {
-		const std::uint32_t a = gpuReferencePixel(f, i, j), b = gpuReferencePixel(g, i, j);
-		same &= (a >> 24) == (b >> 24);
-		for (float scene : { 0.0f, 120.0f, 255.0f }) for (int s : { 0, 8, 16 }) worst = std::max(worst, std::fabs(mix(a, scene, s, false) - mix(b, scene, s, true)));
-		const float blue = mix(b, 10, 0, true); if (before >= 0) jump = std::max(jump, std::fabs(blue - before)); before = blue;
-	} }
-	CHECK(same && worst <= 1.1f && jump < 8);
-	CHECK(mix(gpuReferencePixel(g, 24, 180), 10, 0, true) < 90);      // a dark object under a 30 percent blue veil: not full blue
+// Colours mix as light does: the picture is multiplied by all the light that falls on it, per colour channel, and light in
+// the air (haze, flares) comes on top. art: a grey of the picture below.
+static void test_color_mixing() {
+	struct Rgb { float v[3]; };
+	auto shown = [](Engine& e, float x, float y, float art) {
+		for (int k = 0; k < 2; ++k) e.render(V);
+		GpuFrame f; e.gpuFrame(f);
+		const GpuShade s = gpuReferenceShade(f, (int)((x - f.originX) / f.pixel), (int)((y - f.originY) / f.pixel));
+		Rgb o; for (int c = 0; c < 3; ++c) o.v[c] = art * s.mul[c] + 255 * s.add[c];
+		return o;
+	};
+	auto light = [](Engine& e, int id, std::uint32_t color, float b = 1.0f) { Light L = mk(id, 200, 200, 170); L.color = color; L.brightness = b; e.setLight(L); };
+	auto grey = [](const Rgb& p, float v, float tol = 3) { return std::fabs(p.v[0] - v) <= tol && std::fabs(p.v[1] - v) <= tol && std::fabs(p.v[2] - v) <= tol; };
+	{   // red, green and blue light together are white light; the picture keeps its contrast, black stays black
+		Engine e(400, 400, S(2));
+		light(e, 1, 0xFF0000); light(e, 2, 0x00FF00); light(e, 3, 0x0000FF);
+		CHECK(grey(shown(e, 201, 201, 200), 200, 5) && grey(shown(e, 201, 201, 40), 40) && grey(shown(e, 201, 201, 0), 0));
+		e.removeLight(3); const Rgb y = shown(e, 201, 201, 200); CHECK(y.v[0] > 195 && y.v[1] > 195 && y.v[2] < 2);   // yellow
+	}
+	{   // a coloured light over white light or daylight changes nothing: it is fully lit; a second one of a colour adds to it
+		Engine e(400, 400, S(2)); light(e, 1, 0xFFFFFF); light(e, 2, 0xFF2000);
+		CHECK(grey(shown(e, 201, 201, 200), 200, 5));
+		Engine d(400, 400, S(2)); d.setAmbient(1); light(d, 2, 0xFF2000); CHECK(grey(shown(d, 201, 201, 200), 200));
+		Engine r(400, 400, S(2)); light(r, 1, 0xFF0000, 0.3f); const float one = shown(r, 201, 201, 200).v[0];
+		light(r, 2, 0xFF0000, 0.3f); CHECK(std::fabs(shown(r, 201, 201, 200).v[0] - 2 * one) < 3 && shown(r, 201, 201, 200).v[1] < 1);
+	}
+	{   // a grey light is a dimmer white one, a black one is none
+		Engine e(400, 400, S(2)); light(e, 1, 0x808080); CHECK(grey(shown(e, 201, 201, 200), 100, 4));
+		light(e, 1, 0x000000); CHECK(grey(shown(e, 201, 201, 200), 0, 1));
+	}
+	{   // the ambient colour is light too: it lets black be black, and fades into a white light without an edge
+		Engine e(400, 400, S(2)); e.setAmbient(0.2f); e.setAmbientColor(0x0000FF);
+		const Rgb dark = shown(e, 390, 390, 200); CHECK(std::fabs(dark.v[0] - 40) < 2 && std::fabs(dark.v[2] - 200) < 2 && grey(shown(e, 390, 390, 0), 0));
+		light(e, 1, 0xFFFFFF, 1.5f); float before = -1, jump = 0;
+		for (int x = 21; x < 380; x += 2) { const float v = shown(e, (float)x, 201, 200).v[0]; if (before >= 0) jump = std::max(jump, std::fabs(v - before)); before = v; }
+		CHECK(jump < 10 && grey(shown(e, 201, 201, 200), 200));
+	}
+	{   // light in the air: one white haze covers its share, more of them brighten on, never at once to solid white
+		Engine e(400, 400, S(2)); float last = 0;
+		for (int n = 1; n <= 3; ++n) { light(e, n, 0xFFFFFF); e.setHaze(n, 0.5f); const float v = shown(e, 201, 201, 0).v[0]; CHECK(std::fabs(v - 255 * (1 - std::pow(0.5f, (float)n))) < 6 && v > last); last = v; }
+	}
+	{   // "Colored lights" off: lights, haze, dust and flares are all white; the ambient colour stays
+		Engine e(400, 400, S(2)); light(e, 1, 0xFF2000, 0.5f); e.setHaze(1, 0.4f); e.setLensFlare(1, 0.5f, 60, 6);
+		Rgb p = shown(e, 215, 201, 200); CHECK(p.v[0] > p.v[1] + 20);
+		e.setTintEnabled(false);
+		for (float x : { 201.0f, 215.0f, 240.0f }) { p = shown(e, x, 201, 200); CHECK(p.v[0] > 20 && std::fabs(p.v[0] - p.v[1]) < 1 && std::fabs(p.v[0] - p.v[2]) < 1); }
+	}
+}
+
+// Bounced light: never through a closed wall however long its reach and thin the wall, nor round one that ends at the
+// frame's edge; a longer reach is never darker by more than a little.
+static void test_gi_leaks() {
+	auto value = [](Engine& e, float x, float y) {
+		e.render({ 0, 0, 400, 240 }); GpuFrame f; e.gpuFrame(f); std::vector<float> gi; gpuReferenceGi(f, gi);
+		return (int)(gpuReferencePixel(f, (int)((x - f.originX) / f.pixel), (int)((y - f.originY) / f.pixel), nullptr, &gi) & 0xFF);
+	};
+	int leaks = 0;                                     // (right beside a thin wall too)
+	for (float reach : { 160.0f, 512.0f, 1000.0f, 2048.0f }) for (int thick : { 2, 6 }) for (int at : { 0, 3, 7 }) {
+		Engine e(400, 240, S(2)); const int l = 120 + at, t = 60 + at, r = 260 + at, b = 180 + at;
+		e.addObstacle(0, { l, t, r, t + thick }); e.addObstacle(0, { l, b - thick, r, b }); e.addObstacle(0, { l, t, l + thick, b }); e.addObstacle(0, { r - thick, t, r, b });
+		Light L = mk(1, 190, 120, 150); e.setLight(L); e.setGlobalIllumination(0.8f, reach);
+		for (float x : { 20.0f, 60.0f, 330.0f, 380.0f }) leaks += value(e, x, 120) > 2;
+		for (float y : { 10.0f, 225.0f, t - 5.0f, b + 5.0f }) leaks += value(e, 190, y) > 2;
+		for (float x : { l - 5.0f, l - 9.0f, r + 5.0f, r + 20.0f }) leaks += value(e, x, 120) > 2;
+		Engine w(400, 240, S(2)); w.addObstacle(0, { 198 + at, 0, 198 + at + thick, 240 }); w.setLight(mk(1, 120, 60, 150)); w.setGlobalIllumination(0.8f, reach);
+		leaks += value(w, 300, 20) > 2;
+	}
+	CHECK(leaks == 0);
+	double before = 0; bool steady = true;
+	for (float reach = 300; reach <= 1200; reach += 25) {
+		Engine e(400, 240, S(2)); e.addObstacle(0, { 0, 200, 150, 240 }); e.addObstacle(0, { 150, 170, 190, 240 }); e.setLight(mk(1, 230, 120, 150)); e.setGlobalIllumination(0.8f, reach);
+		e.render({ 0, 0, 400, 240 }); GpuFrame f; e.gpuFrame(f); std::vector<float> gi; gpuReferenceGi(f, gi);
+		double sum = 0; for (int j = 0; j < f.height; j += 4) for (int i = 0; i < f.width; i += 4) sum += gpuReferencePixel(f, i, j, nullptr, &gi) & 0xFF;
+		if (sum < before * 0.97) { steady = false; std::printf("reach %.0f: %.0f after %.0f\n", reach, sum, before); }
+		before = sum;
+	}
+	CHECK(steady);
+}
+
+// A door that opens while the area light is off, off screen or gone: the light fills both rooms once it is back.
+static void test_area_door_while_off() {
+	for (int how = 0; how < 4; ++how) {
+		Engine e(400, 240, S(2)); const IRect door{ 190, 0, 206, 240 }; e.addObstacle(0, door);
+		auto make = [&] { e.setLight(mk(1, 100, 120, 40)); e.setArea(1, 0.8f); e.setAreaFill(1, 0, false); };
+		auto run = [&] { for (int k = 0; k < 3; ++k) { e.advanceTime(0.2); e.render({ 0, 0, 400, 240 }); GpuFrame f; e.gpuFrame(f); } };
+		auto lit = [&](float x) { GpuFrame f; e.gpuFrame(f); return (gpuReferencePixel(f, (int)((x - f.originX) / f.pixel), (int)((60 - f.originY) / f.pixel)) >> 24) < 100; };
+		make(); run(); CHECK(lit(100) && !lit(300));
+		if (how == 0) e.setEnabled(1, false); else if (how == 1) e.setArea(1, 0); else if (how == 2) e.removeLight(1);
+		run(); e.removeObstacle(0, door); run();
+		if (how == 0) e.setEnabled(1, true); else make();
+		run(); CHECK(lit(100) && lit(198) && lit(300));
+		e.setEnabled(1, false); run();                                     // ... and closes again, with many other changes
+		for (int k = 0; k < 300; ++k) { const IRect r{ 300, 100, 304 + k % 7, 104 }; e.addObstacle(0, r); e.render({ 0, 0, 400, 240 }); e.removeObstacle(0, r); }
+		e.addObstacle(0, door); run(); e.setEnabled(1, true); run(); CHECK(lit(100) && !lit(300));
+	}
 }
 
 static void test_bloom() {
@@ -2596,7 +2676,7 @@ static void test_bloom() {
 }
 
 int main() {
-	test_dithering(); test_bloom(); test_premultiplied();
+	test_dithering(); test_bloom(); test_color_mixing(); test_gi_leaks(); test_area_door_while_off();
 	test_grid_counting(); test_grid_count_saturates(); test_open_light(); test_ambient(); test_shadow(); test_layers();
 	test_light_inside_caster();
 	test_light_against_wall(); test_bad_values(); test_threads_and_heights(); test_heights(); test_two_short_shadows(); test_short_shadow_gaps(); test_short_shadow_on_top(); test_lens_flare(); test_emissive(); test_covered_light(); test_culling_and_cache(); test_selective_invalidation();

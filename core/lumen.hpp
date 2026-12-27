@@ -1,7 +1,7 @@
 // Lumen core: portable 2D lighting math. No Fusion / DarkEdif dependencies.
 // The engine keeps the lights, the walls (an obstacle grid per Lumen layer) and each light's shadow rays; every frame it
 // describes the lightmap (a small, world-aligned picture over the window) for the graphics card to shade (gpuFrame and
-// lumen_gpu.hpp), which the extension then stretches over the window as one overlay with per-pixel alpha.
+// lumen_gpu.hpp), which is then laid over the window: the picture times the light, per colour.
 #pragma once
 #include "lumen_gpu.hpp"
 #include <cstdint>
@@ -54,7 +54,7 @@ struct Light {
 	int layer = 0;            // collision layer: only obstacles/casters on this layer block the light
 	bool enabled = true;
 	float edge = 2;              // edge lighting: how many pixels deep the light reaches into what blocks it (0 = none)
-	uint32_t color = 0xFFFFFF;   // 0xRRGGBB; white = plain light, anything else tints what it lights (see Engine::render)
+	uint32_t color = 0xFFFFFF;   // 0xRRGGBB; white = plain light; colours mix as light does (GpuShade in lumen_gpu.hpp)
 	int shape = SHAPE_CIRCLE;    // LightShape; radius above is the reach (see Engine::setShape)
 	float sx = 0, sy = 0;        // ellipse / rectangle: X and Y radius; cone: sx = width in degrees
 	float rotation = 0;          // degrees, counter-clockwise from the right (Fusion's angles)
@@ -284,7 +284,7 @@ public:
 	// as closed for the fill, so it never leaks round a room through walls not read yet; areaTileRead says a part has
 	// been read (the fill then grows into it).
 	void setAreaUnread(std::function<bool(int px, int py)> unread) { areaUnread_ = std::move(unread); }
-	void areaTileRead(const IRect& r) { if (!regions_.empty()) { ++wallsVersion_; areaDirty_.push_back(r); dirty_ = true; } }
+	void areaTileRead(const IRect& r) { if (!regions_.empty() || !solidCache_.empty()) { ++wallsVersion_; areaDirty_.push_back(r); if (!regions_.empty()) dirty_ = true; else dropLongAreaChanges(); } }
 	// light images in slot 0 or 1 (null removes it; slot -1 with null: both)
 	bool setMask(int id, int slot, std::shared_ptr<const LightImage> image);
 	bool setProjection(int id, int slot, std::shared_ptr<const LightImage> image);
@@ -332,7 +332,7 @@ public:
 	void setDithering(int steps, int pattern);
 	int ditherSteps() const { return ditherSteps_; }
 	int ditherPattern() const { return ditherPattern_; }
-	void setDivisor(int d);                    // runtime quality change; drops all cached light buffers
+	void setPixelSize(int d);                  // Settings::divisor while running; with dithering on it is used once that is off
 	void setMaxRays(int n);                    // see Settings::maxRays; lights recast their rays
 	float ambient() const { return ambient_; }
 
@@ -465,6 +465,7 @@ private:
 	uint32_t ambientColor_ = 0;
 	bool colorUsed_ = false;
 	bool tintEnabled_ = true;
+	void setDivisor(int d);                    // drops all cached light buffers
 	int ditherSteps_ = 0, ditherPattern_ = 2, plainDivisor_ = 0;   // (plainDivisor_: the divisor without dithering)
 	float giStrength_ = 0, giReach_ = 160, giDepth_ = -1;
 	int backdropTarget_ = -1;
@@ -515,6 +516,8 @@ private:
 	std::vector<IRect> areaChanged_;                 // wall changes (not first reads) not yet looked at by the area lights (doors)
 	std::vector<IRect> areaDirty_;                   // wall changes (frame pixels) not yet in the wall grids
 	std::function<bool(int, int)> areaUnread_;
+	// (no area light on screen: the wall grids are kept up to date, or dropped when that is more work than making them again)
+	void dropLongAreaChanges() { if (areaDirty_.size() > 256) { solidCache_.clear(); areaDirty_.clear(); } }
 	std::unordered_map<int, std::vector<std::uint8_t>> solidCache_;   // key: Lumen layer, or -2 for walls of any layer
 	std::shared_ptr<const std::vector<float>> regionCache_;
 	// fades, per cell, done by the graphics card: what each cell fades from (rgba, as regionCache_) and when (start
