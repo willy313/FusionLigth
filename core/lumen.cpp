@@ -889,13 +889,32 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 		std::vector<std::uint8_t> ownFree;
 		const std::vector<std::uint8_t>& solid = withoutOwnObject(solidFor(layer), L, layer, ownFree);
 		{   // a light close to a wall can sit in a cell that counts as wall (any wall pixel in it): start from the nearest
-			// open cell up to 2 cells away instead (else there would be no fill at all)
+			// open cell up to 2 cells away instead (else there would be no fill at all), on the light's side of the walls
 			auto openAt = [&](int x, int y) { return x >= 0 && y >= 0 && x < W && y < H && !solid[(size_t)y * W + x]; };
+			const auto src = sources(layer);
+			auto wallAt = [&](float x, float y) {
+				const int px = (int)std::floor(x / C), py = (int)std::floor(y / C);
+				if (px < 0 || py < 0 || px >= cw || py >= ch) return true;
+				for (const ObstacleGrid::Count* d : src) if (d[(size_t)py * cw + px]) return true;
+				return false;
+			};
+			// no wall between the light and the middle of cell (x, y) (one the light itself is in does not count)
+			auto sees = [&](int x, int y) {
+				const float dx = (f.arX + x + 0.5f) * cell - g.x, dy = (f.arY + y + 0.5f) * cell - g.y;
+				const int n = (int)std::ceil(std::max(std::fabs(dx), std::fabs(dy)) * 2 / C);
+				bool out = false;
+				for (int i = 0; i <= n; ++i) {
+					const bool w = wallAt(g.x + dx * i / std::max(1, n), g.y + dy * i / std::max(1, n));
+					if (w && out) return false;
+					if (!w) out = true;
+				}
+				return true;
+			};
 			if (!openAt(sx, sy)) {
 				int best = 1 << 30, bx = sx, by = sy;
 				for (int dy = -2; dy <= 2; ++dy)
 					for (int dx = -2; dx <= 2; ++dx)
-						if (openAt(sx + dx, sy + dy) && dx * dx + dy * dy < best) { best = dx * dx + dy * dy; bx = sx + dx; by = sy + dy; }
+						if (openAt(sx + dx, sy + dy) && dx * dx + dy * dy < best && sees(sx + dx, sy + dy)) { best = dx * dx + dy * dy; bx = sx + dx; by = sy + dy; }
 				sx = bx; sy = by;
 			}
 		}
@@ -937,8 +956,14 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 			};
 			for (auto& p : R.parts) refind(p);
 			std::vector<std::uint8_t> fill = flood(sx, sy);
-			// (no fill now (the light inside a wall): it keeps the area it was in, so coming out is no new area)
+			// (no fill now (the light inside a wall, or just past the frame's edge): it keeps the area it was in, so coming out
+			// is no new area; not once it is further away, as when it was moved elsewhere)
 			const bool none = std::find(fill.begin(), fill.end(), (std::uint8_t)1) == fill.end();
+			if (none && !R.cur.empty()) {
+				bool close = false;
+				for (int y = -3; y <= 3 && !close; ++y) for (int x = -3; x <= 3 && !close; ++x) close = R.isIn(f.arX + sx + x, f.arY + sy + y);
+				if (!close) { R = AreaRegion(); full = changed = true; }
+			}
 			if (!none && (fill != R.cur || !sameGrid)) {
 				bool overlap = false;                   // the same area as before (they share space)
 				long grown = 0, lost = 0; int lostX = -1, lostY = -1;   // (space a wall change added or cut off, away from it)

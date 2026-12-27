@@ -8,12 +8,18 @@
 #endif
 #include <windows.h>
 #include <d3d11.h>
+#include <d3d11sdklayers.h>
+#include <psapi.h>
 #include "lumen.hpp"
 #include "bloom_reference.hpp"
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include <memory>
+#include <random>
+#include <set>
 #include <string>
 #include <vector>
 using namespace lumen;
@@ -196,7 +202,10 @@ static void bloomScene(const std::string& name, GpuBloom b, int x, int y, int tw
 	CHECK(r->bloom(GpuBloom(), err) && r->memoryBytes() < held);                                       // off: its textures are freed
 }
 
+#include "gpu_card_stress.inl"
+
 int main(int argc, char** argv) {
+	std::setvbuf(stdout, nullptr, _IONBF, 0);                                                          // (all said so far, also after a crash)
 	if (argc > 1) g_out = argv[1];
 	const D3D_FEATURE_LEVEL want[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0 };
 	D3D_FEATURE_LEVEL got = D3D_FEATURE_LEVEL_10_0;
@@ -241,6 +250,14 @@ int main(int argc, char** argv) {
 	g_ctx->OMSetRenderTargets(0, nullptr, nullptr);
 	CHECK(!r->noteFrame());
 	CHECK(r && !r->bloom(b, err) && !err.empty());                                                     // nothing bound: said, not a crash
+	r.reset();
+
+	auto all = [](Engine& e) { everything(e); };
+	onOlderCard([&] { scene("older_card_everything", all, 0.02, 1.0); bloomScene("older_card_bloom", b, 0, 0, W, H); placeScene(); });
+	stressOddFrames(); stressBadValues(); stressMakeAndDrop();
+	for (unsigned seed = 1; seed <= 4; ++seed) stressLongRun(seed, 700);
+	stressTimes();
+	stressDebugLayer([&] { scene("debug_layer_everything", all, 0.02, 1.0); bloomScene("debug_layer_bloom", b, 0, 0, W, H); stressLongRun(9, 200); });
 	std::printf("%d checks, %d failed\n", g_checks, g_fail);
 	return g_fail ? 1 : 0;
 }

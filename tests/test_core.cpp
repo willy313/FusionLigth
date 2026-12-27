@@ -2666,6 +2666,25 @@ static void test_area_door_while_off() {
 	}
 }
 
+// An area light with no open cell of its own (cells of 24 pixels here) fills the space on its side of a wall, never the
+// other side; and moved far away into a wall or off the frame it leaves nothing lit where it was.
+static void test_area_seed() {
+	auto lit = [](Engine& e, float x, float y) { GpuFrame f; e.gpuFrame(f); return (gpuReferencePixel(f, (int)((x - f.originX) / f.pixel), (int)((y - f.originY) / f.pixel)) >> 24) < 100; };
+	auto run = [](Engine& e) { for (int k = 0; k < 3; ++k) { e.advanceTime(0.5); e.render({ 0, 0, 400, 240 }); GpuFrame f; e.gpuFrame(f); } };
+	{
+		Engine e(400, 240, S(6));       // a box so small that every cell in it touches a wall
+		e.addObstacle(0, { 180, 100, 216, 106 }); e.addObstacle(0, { 180, 130, 216, 136 }); e.addObstacle(0, { 180, 100, 186, 136 }); e.addObstacle(0, { 210, 100, 216, 136 });
+		e.setLight(mk(1, 198, 118, 10)); e.setArea(1, 1); e.setAreaFill(1, 0, false); run(e);
+		CHECK(!lit(e, 60, 60) && !lit(e, 340, 200) && !lit(e, 240, 118));
+	}
+	for (int off = 0; off < 2; ++off) {
+		Engine e(400, 240, S(2)); e.addObstacle(0, { 250, 0, 400, 240 });
+		e.setLight(mk(1, 60, 120, 10)); e.setArea(1, 1); e.setAreaFill(1, 0, false); run(e); CHECK(lit(e, 120, 60));
+		e.setPosition(1, off ? -120.0f : 340.0f, 120); run(e); CHECK(!lit(e, 120, 60));
+		e.setPosition(1, 60, 120); run(e); CHECK(lit(e, 120, 60));
+	}
+}
+
 static void test_bloom() {
 	float w[kGpuBloomLevels];
 	for (float size : { 0.0f, 8.0f, 20.0f, 64.0f, 100.0f, 256.0f, 9999.0f }) {
@@ -2685,7 +2704,7 @@ static void test_bloom() {
 }
 
 int main() {
-	test_dithering(); test_bloom(); test_color_mixing(); test_gi_leaks(); test_area_door_while_off();
+	test_dithering(); test_bloom(); test_color_mixing(); test_gi_leaks(); test_area_door_while_off(); test_area_seed();
 	test_grid_counting(); test_grid_count_saturates(); test_open_light(); test_ambient(); test_shadow(); test_layers();
 	test_light_inside_caster();
 	test_light_against_wall(); test_bad_values(); test_threads_and_heights(); test_heights(); test_two_short_shadows(); test_short_shadow_gaps(); test_short_shadow_on_top(); test_lens_flare(); test_emissive(); test_covered_light(); test_culling_and_cache(); test_selective_invalidation();
