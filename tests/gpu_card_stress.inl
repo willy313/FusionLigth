@@ -8,6 +8,13 @@ static double privateMb() {
 	GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&m, sizeof m);
 	return m.PrivateUsage / 1048576.0;
 }
+// The part of it that is program code: a software card compiles the shaders to code of its own, for every way they are used.
+static double codeMb() {
+	MEMORY_BASIC_INFORMATION m; double sum = 0;
+	for (const char* p = nullptr; VirtualQuery(p, &m, sizeof m) == sizeof m; p = (const char*)m.BaseAddress + m.RegionSize)
+		if (m.State == MEM_COMMIT && m.Type == MEM_PRIVATE && (m.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))) sum += (double)m.RegionSize;
+	return sum / 1048576.0;
+}
 static void settle() { g_ctx->ClearState(); g_ctx->Flush(); }
 // The end of a frame as in a game: what was sent is drawn before the next frame (there: the window shows it). Without it
 // Direct3D keeps old textures and sent data until it gets round to them, and the process grows whatever is drawn.
@@ -116,12 +123,44 @@ static void stressLongRun(unsigned seed, int frames, const How& how = How()) {
 			compare("long_run_" + std::to_string(seed) + "_" + std::to_string(++pics), got, ref, f.width, f.height, 8, 0.04, 2.0);
 		}
 		if (k == frames / 3) { g_ctx->Flush(); early = privateMb(); }
-		if (k % (frames / 6) == frames / 6 - 1) course += " " + std::to_string((int)privateMb()) + "/" + std::to_string(deviceRefs() - refs);
+		if (k % (frames / 6) == frames / 6 - 1) course += " " + std::to_string((int)privateMb()) + "/" + std::to_string((int)codeMb()) + "/" + std::to_string(deviceRefs() - refs);
 	}
 	endFrame(); const double grew = privateMb() - early; const std::uint64_t held = r->memoryBytes();
 	t.reset(); r.reset(); settle(); endFrame();
-	std::printf("%s %u, %d frames: process memory grew %.1f MB in the last two thirds (MB / things on the card:%s; %d when dropped), the most held on the card %.1f MB, at the end %.1f MB\n", how.name, seed, frames, grew, course.c_str(), (int)privateMb(), most / 1048576.0, held / 1048576.0);
+	std::printf("%s %u, %d frames: process memory grew %.1f MB in the last two thirds (MB / of it code / things on the card:%s; %d when dropped), the most held on the card %.1f MB, at the end %.1f MB\n", how.name, seed, frames, grew, course.c_str(), (int)privateMb(), most / 1048576.0, held / 1048576.0);
 	if (how.ended) CHECK(grew < 48);
+}
+
+// Which use makes the process grow: one thing changes from frame to frame, everything else stays.
+static void stressMemoryByUse() {
+	struct Use { const char* name; std::function<void(Engine&, GpuBloom&, int)> step; };
+	const Use uses[] = {
+		{ "the same picture", [](Engine& e, GpuBloom&, int) { e.setLight(light(1, 420, 200, 380, 0.8f, 0xFFD080)); } },
+		{ "a light moves", [](Engine& e, GpuBloom&, int k) { e.setPosition(1, 300 + (float)(k % 97), 200 + (float)(k % 31)); } },
+		{ "the view scrolls", [](Engine&, GpuBloom&, int) {} },
+		{ "more and fewer lights", [](Engine& e, GpuBloom&, int k) { if (k / 12 % 2) e.removeLight(20 + k % 12); else e.setLight(light(20 + k % 12, 80.0f * (k % 12), 200, 100)); } },
+		{ "walls come and go", [](Engine& e, GpuBloom&, int k) { const IRect o{ 300, 60, 340, 90 }; if (k % 2) e.removeObstacle(0, o); else e.addObstacle(0, o); } },
+		{ "haze and flares on and off", [](Engine& e, GpuBloom&, int k) { e.setHaze(1, k % 2 ? 0.5f : 0.0f); e.setLensFlare(1, k % 4 < 2 ? 0.6f : 0.0f, 64, 6); } },
+		{ "light spill on and off", [](Engine& e, GpuBloom&, int k) { e.setSpill(1, k % 2 ? 0.5f : 0.0f); } },
+		{ "area light on and off", [](Engine& e, GpuBloom&, int k) { e.setArea(1, k % 2 ? 0.5f : 0.0f); e.setAreaFill(1, 0, false); } },
+		{ "bounced light on and off", [](Engine& e, GpuBloom&, int k) { e.setGlobalIllumination(k % 2 ? 0.7f : 0.0f, 300); } },
+		{ "bounced light, reach changes", [](Engine& e, GpuBloom&, int k) { e.setGlobalIllumination(0.7f, 100 + (float)(k % 40) * 20); } },
+		{ "bloom, size changes", [](Engine&, GpuBloom& b, int k) { b.strength = 1; b.size = 8 + (float)(k % 60) * 4; } },
+		{ "bloom on and off", [](Engine&, GpuBloom& b, int k) { b.strength = k % 2 ? 1.0f : 0.0f; } },
+		{ "rays on the card on and off", [](Engine& e, GpuBloom&, int k) { e.setGpuRays(k % 2 != 0); e.setPosition(1, 300 + (float)(k % 97), 200); } } };
+	for (const Use& u : uses) {
+		std::string err; auto r = createD3D11Renderer(g_dev, g_ctx, err); CHECK(r != nullptr); if (!r) return;
+		Engine::Settings s; s.divisor = 4; s.cell = 4; Engine e(W * 2, H * 2, s); walls(e); e.setLight(light(1, 420, 200, 380, 0.8f, 0xFFD080)); e.setLight(light(2, 700, 120, 260));
+		GpuFrame f; GpuBloom b; b.from = 0.5f; b.winW = W / 2.0f; b.winH = H / 2.0f; Target t(W / 2, H / 2); std::string course;
+		const bool scroll = std::strstr(u.name, "scrolls") != nullptr;
+		for (int k = 0; k < 160; ++k) {
+			u.step(e, b, k); e.advanceTime(1 / 60.0); e.render({ scroll ? k % 50 : 0, 0, scroll ? W * 2 - 50 : W * 2, H * 2 }); e.gpuFrame(f);
+			t.bind(0, 0, W / 2, H / 2); GpuPlace p; p.w = p.frameW = W / 2.0f; p.h = p.frameH = H / 2.0f;
+			CHECK(r->noteFrame() && r->render(f, err) && r->showLight(p, err) && r->bloom(b, err)); r->doneWithFrame(); endFrame();
+			if (k % 40 == 39) course += " " + std::to_string((int)privateMb()) + "/" + std::to_string((int)codeMb());
+		}
+		std::printf("memory by use: %-30s MB of the process / of it code, after 40, 80, 120, 160 frames:%s\n", u.name, course.c_str());
+	}
 }
 
 // Frames of other kinds than Fusion's usual one: the light is drawn right, or refused with a reason.

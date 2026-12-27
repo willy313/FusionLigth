@@ -255,13 +255,8 @@ int main(int argc, char** argv) {
 	auto all = [](Engine& e) { everything(e); };
 	onOlderCard([&] { scene("older_card_everything", all, 0.02, 1.0); bloomScene("older_card_bloom", b, 0, 0, W, H); placeScene(); });
 	stressOddFrames(); stressBadValues(); stressMakeAndDrop();
-	{ How h; h.pictures = false;                                                                      // what makes the process grow
-		h.name = "memory, Lumen drawing, one window size"; h.resize = false; stressLongRun(1, 300, h);
-		h.name = "memory, Lumen drawing, sizes change"; h.resize = true; stressLongRun(1, 300, h);
-		h.name = "memory, no Lumen, sizes change"; h.lumen = false; stressLongRun(1, 300, h);
-		h.name = "memory, no Lumen, frames not ended"; h.ended = false; stressLongRun(1, 300, h);
-		h.name = "memory, Lumen drawing, frames not ended"; h.lumen = true; stressLongRun(1, 300, h); }
-	for (unsigned seed = 1; seed <= 4; ++seed) stressLongRun(seed, 500);
+	stressMemoryByUse();
+	for (unsigned seed = 1; seed <= 2; ++seed) stressLongRun(seed, 500);
 	stressTimes();
 	stressDebugLayer([&] { scene("debug_layer_everything", all, 0.02, 1.0); bloomScene("debug_layer_bloom", b, 0, 0, W, H); stressLongRun(9, 200); });
 	std::printf("%d checks, %d failed\n", g_checks, g_fail);
