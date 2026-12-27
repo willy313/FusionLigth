@@ -274,11 +274,11 @@ In the order of the action menu.
 
 ### Ambient light
 - **Set ambient brightness**: Set ambient brightness to <Ambient brightness in percent>
-  - Float: Ambient brightness in percent (0 = pitch black, 100 = fully lit)
+  - Float: Ambient brightness in percent (0 = pitch black, 100 = full light in the ambient color)
 - **Set ambient color**: Set ambient color to R=<Red>, G=<Green>, B=<Blue>
-  - Integer: Red (0 to 255) of the darkness
-  - Integer: Green (0 to 255) of the darkness
-  - Integer: Blue (0 to 255) of the darkness
+  - Integer: Red (0 to 255) of the ambient light (255, 255, 255 = white, black = no light)
+  - Integer: Green (0 to 255) of the ambient light
+  - Integer: Blue (0 to 255) of the ambient light
 
 ### Performance
 - **Set lightmap pixel size**: Set lightmap pixel size to <Lightmap pixel size>
@@ -385,8 +385,8 @@ In the order of the action menu.
 ## Editor properties
 
 - **Ambient light** (heading): Light everywhere in the frame, before any light is added
-  - **Ambient brightness (percent)** (slider 0 to 100): Brightness without any light (0 = pitch black, 100 = fully lit) (default: 10)
-  - **Ambient color** (color): The color of the darkness (default: 0)
+  - **Ambient brightness (percent)** (slider 0 to 100): Brightness without any light (0 = pitch black, 100 = full light in the ambient color) (default: 10)
+  - **Ambient color** (color): Tints the ambient light. White = no tint, black = no ambient light (default: 16777215)
 - **Shadows** (heading): What casts shadows
   - **Backdrops cast shadows** (checkbox): Backdrop obstacles and platforms cast shadows (default: True)
   - **Use exact object shapes for shadows** (checkbox): Shadows follow each object's image. Off: its rectangle (slightly faster) (default: True)

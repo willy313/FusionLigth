@@ -186,9 +186,9 @@ ACTIONS = [
  Act("SetObjectLumenLayer", "Set object Lumen layer", "Set Lumen layer of %0 to %1",
      [(O, "Object (one without a shadow yet: kept for when it gets one)"), (I, "Lumen layer")], "Shadows"),
  Act("SetAmbientBrightness", "Set ambient brightness", "Set ambient brightness to %0",
-     [(F, "Ambient brightness in percent (0 = pitch black, 100 = fully lit)")], "Ambient light"),
+     [(F, "Ambient brightness in percent (0 = pitch black, 100 = full light in the ambient color)")], "Ambient light"),
  Act("SetAmbientColor", "Set ambient color", "Set ambient color to R=%0, G=%1, B=%2",
-     [(I, "Red (0 to 255) of the darkness"), (I, "Green (0 to 255) of the darkness"), (I, "Blue (0 to 255) of the darkness")], "Ambient light"),
+     [(I, "Red (0 to 255) of the ambient light (255, 255, 255 = white, black = no light)"), (I, "Green (0 to 255) of the ambient light"), (I, "Blue (0 to 255) of the ambient light")], "Ambient light"),
  Act("SetLightmapPixelSize", "Set lightmap pixel size", "Set lightmap pixel size to %0",
      [(I, "Lightmap pixel size (1 = sharpest, 2 = balanced, up to 16 = fastest)")], "Performance"),
  Act("SetShadowRaysPerLight", "Set shadow rays per light", "Set shadow rays per light to %0",
@@ -413,8 +413,8 @@ MAX_PARAM_TEXT = 150   # parameter texts longer than this show an empty expressi
 # hash, so objects placed with an older build may have to be inserted again: change these rarely, and all at once.
 PROPERTIES = [
  ("heading", "Ambient light", "Light everywhere in the frame, before any light is added", None, None),
- ("slider", "Ambient brightness (percent)", "Brightness without any light (0 = pitch black, 100 = fully lit)", 10, (0, 100)),
- ("color", "Ambient color", "The color of the darkness", 0, None),
+ ("slider", "Ambient brightness (percent)", "Brightness without any light (0 = pitch black, 100 = full light in the ambient color)", 10, (0, 100)),
+ ("color", "Ambient color", "Tints the ambient light. White = no tint, black = no ambient light", 0xFFFFFF, None),
  ("heading", "Shadows", "What casts shadows", None, None),
  ("checkbox", "Backdrops cast shadows", "Backdrop obstacles and platforms cast shadows", True, None),
  ("checkbox", "Use exact object shapes for shadows", "Shadows follow each object's image. Off: its rectangle (slightly faster)", True, None),

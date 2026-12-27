@@ -703,9 +703,9 @@ static void test_colour() {
 	e.render(V);
 	auto at = [&](float x, float y) { return pixelAt(e, x, y); };
 	CHECK(!e.colorInUse() && (at(10, 10) & 0xFFFFFF) == 0);   // white light, black darkness: alpha only
-	e.setAmbientColor(0x102040);                            // dark blue night
+	e.setAmbient(0.25f); e.setAmbientColor(0x4080FF);       // dark blue night: a quarter of the blue
 	CHECK(e.render(V) && e.colorInUse());
-	CHECK((at(10, 10) & 0xFFFFFF) == 0x102040 && (at(10, 10) >> 24) == 255);
+	CHECK((at(10, 10) & 0xFFFFFF) == 0x102040 && (at(10, 10) >> 24) == 191);
 	CHECK((at(200, 200) >> 24) < 20);                       // lit centre: hardly covered
 	const uint32_t before = at(200, 200) >> 24;
 	CHECK(e.setColor(1, 0xFF0000));                         // a red light tints what it lights
@@ -713,7 +713,7 @@ static void test_colour() {
 	const uint32_t c = at(201, 201);
 	CHECK((c >> 24) < 20);                                  // as lit as before
 	CHECK(((c >> 16) & 0xFF) > 240 && ((c >> 8) & 0xFF) <= 0x21 && (c & 0xFF) <= 0x41);   // ... in red, over the dark blue of the night
-	CHECK((at(380, 200) & 0xFFFFFF) == 0x102040 && (at(380, 200) >> 24) == 255);   // outside the light: darkness colour
+	CHECK((at(380, 200) & 0xFFFFFF) == 0x102040 && (at(380, 200) >> 24) == 191);   // outside the light: the ambient light
 	CHECK(e.stats().lightsRecomputed == 0);                 // a colour change recomposes, it does not recompute the light
 	e.setTintEnabled(false); CHECK(e.render(V));
 	CHECK((at(200, 200) >> 24) == before && (at(380, 200) & 0xFFFFFF) == 0x102040);   // colours off: no tint, ambient colour stays
@@ -721,7 +721,11 @@ static void test_colour() {
 	CHECK(((at(201, 201) >> 16) & 0xFF) > 240 && ((at(201, 201) >> 8) & 0xFF) <= 0x21);
 	e.setColor(1, 0xFFFFFF); e.render(V);
 	CHECK((at(200, 200) >> 24) == before);                  // back to white: no tint
-	e.setAmbientColor(0); e.setColor(1, 0xFFFFC0); e.render(V);                    // a pale colour tints only a little
+	e.setAmbient(0); e.render(V); CHECK((at(10, 10) & 0xFFFFFF) == 0 && !e.colorInUse());   // no brightness: black, whatever the colour
+	e.setAmbient(1); e.render(V); CHECK((at(10, 10) & 0xFFFFFF) == 0x4080FF);   // all of it: the colour itself
+	e.setAmbientColor(0); e.render(V); CHECK((at(10, 10) & 0xFFFFFF) == 0);     // a black light is none
+	e.setAmbientColor(0xFFFFFF); e.render(V); CHECK((at(10, 10) & 0xFFFFFF) == 0xFFFFFF && !e.colorInUse());
+	e.setAmbient(0); e.setColor(1, 0xFFFFC0); e.render(V);                    // a pale colour tints only a little
 	CHECK((at(201, 201) & 0xFF) > 180 && (at(201, 201) & 0xFF) < 205 && ((at(201, 201) >> 16) & 0xFF) > 240);
 }
 
@@ -2590,7 +2594,7 @@ static void test_color_mixing() {
 		light(e, 1, 0x000000); CHECK(grey(shown(e, 201, 201, 200), 0, 1));
 	}
 	{   // the ambient colour is light too: it lets black be black, and fades into a white light without an edge
-		Engine e(400, 400, S(2)); e.setAmbient(0.2f); e.setAmbientColor(0x0000FF);
+		Engine e(400, 400, S(2)); e.setAmbient(1); e.setAmbientColor(0x3333FF);
 		const Rgb dark = shown(e, 390, 390, 200); CHECK(std::fabs(dark.v[0] - 40) < 2 && std::fabs(dark.v[2] - 200) < 2 && grey(shown(e, 390, 390, 0), 0));
 		light(e, 1, 0xFFFFFF, 1.5f); float before = -1, jump = 0;
 		for (int x = 21; x < 380; x += 2) { const float v = shown(e, (float)x, 201, 200).v[0]; if (before >= 0) jump = std::max(jump, std::fabs(v - before)); before = v; }
@@ -2604,7 +2608,7 @@ static void test_color_mixing() {
 		Engine e(400, 400, S(2)); auto lum = [](const Rgb& p) { return 0.3f * p.v[0] + 0.6f * p.v[1] + 0.1f * p.v[2]; };
 		e.setAmbient(1); light(e, 1, 0xFFFFFF, 2); CHECK(grey(shown(e, 201, 201, 120), 120));
 		light(e, 1, 0xFF0000, 1.5f); Rgb p = shown(e, 201, 201, 120); CHECK(p.v[0] > p.v[1] * 1.9f && std::fabs(p.v[1] - p.v[2]) < 1 && std::fabs(lum(p) - 120) < 1);
-		e.setAmbient(0.45f); e.setAmbientColor(0x2040A0); light(e, 1, 0xFFA030, 1.5f);
+		e.setAmbient(0.8f); e.setAmbientColor(0xA7BDFF); light(e, 1, 0xFFA030, 1.5f);
 		p = shown(e, 201, 201, 120); CHECK(p.v[0] > p.v[1] + 10 && p.v[1] > p.v[2] + 10 && lum(p) > 118);
 		float before = 0; bool steady = true;           // brighter all the way to its middle
 		for (int x = 103; x <= 201; x += 2) { const float v = lum(shown(e, (float)x, 201, 120)); steady = steady && v >= before - 0.5f; before = v; }

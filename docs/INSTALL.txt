@@ -21,7 +21,7 @@ How it works in one minute
 * Put ONE Lumen object in the frame, on a layer ABOVE what you want darkened. It sizes itself to the
   window and follows the camera; its editor size does not matter. Objects on layers above it stay bright (HUD).
 * The Properties pane sets the starting values; the actions change them while the game runs:
-    Ambient light:         Ambient brightness (percent) 0-100, Ambient color (the color of the darkness)
+    Ambient light:         Ambient brightness (percent) 0-100, Ambient color (white = no tint)
     Shadows:               Backdrops cast shadows, Use exact object shapes for shadows
     Performance:           Lightmap pixel size, Shadow rays per light, Shadow precision, Colored lights,
                            Light calculation frame skipping, Light image memory limit
@@ -43,7 +43,8 @@ How it works in one minute
   shows little (there is no red in it to light up), and a black object stays black. A dark light color is a dim light;
   black gives none. White light shows the scene as drawn, never brighter; in bright surroundings a colored light keeps
   its color. Only haze, dust, lens flares and bloom add brightness of their own over the scene.
-  "Set ambient color" is the light of the darkness: blue makes a moonlit night. The "Colored lights" property or "Set
+  The ambient light works the same way: its brightness says how much of it there is (0 = pitch black, whatever its
+  color), its color tints it. A brightness of 30 with a blue color makes a moonlit night. The "Colored lights" property or "Set
   colored lights" switches the lights' colors off (every light, its haze and its flares are white; the ambient color
   stays).
 * Lumen layers: a light is only blocked by shadow casters on the same Lumen layer. Everything starts on layer 0; use

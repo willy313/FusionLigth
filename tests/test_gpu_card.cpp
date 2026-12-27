@@ -220,10 +220,10 @@ int main(int argc, char** argv) {
 	scene("area_depth_64_fade_64", fill(64, 64, true));
 	scene("area_depth_32_fade_16", fill(32, 16, false));
 	scene("area_depth_200_fade_200", fill(200, 200, true));
-	scene("blue_ambient", [](Engine& e) { walls(e); e.setAmbient(0.7f); e.setAmbientColor(0x0000FF); e.setLight(light(1, 420, 200, 380, 1.5f)); });
+	scene("blue_ambient", [](Engine& e) { walls(e); e.setAmbient(1); e.setAmbientColor(0xB3B3FF); e.setLight(light(1, 420, 200, 380, 1.5f)); });
 	scene("colors_overlap", [](Engine& e) { walls(e); e.setLight(light(1, 400, 160, 260, 1, 0xFF0000)); e.setLight(light(2, 540, 160, 260, 1, 0x00FF00)); e.setLight(light(3, 470, 290, 260, 1, 0x0000FF)); });
 	scene("colors_in_daylight", [](Engine& e) { walls(e); e.setAmbient(1); e.setLight(light(1, 300, 160, 200, 1, 0xFF0000)); e.setLight(light(2, 480, 160, 200, 1, 0x3080FF)); e.setLight(light(3, 660, 180, 200, 1, 0xFFA030)); e.setHaze(3, 0.4f); });
-	scene("orange_lamp_blue_dusk", [](Engine& e) { walls(e); e.setAmbient(0.45f); e.setAmbientColor(0x2040A0); e.setLight(light(1, 420, 200, 300, 1.3f, 0xFFA030)); });
+	scene("orange_lamp_blue_dusk", [](Engine& e) { walls(e); e.setAmbient(0.8f); e.setAmbientColor(0xA7BDFF); e.setLight(light(1, 420, 200, 300, 1.3f, 0xFFA030)); });
 	scene("colors_overlap_haze", [](Engine& e) { walls(e); int id = 0; for (std::uint32_t c : { 0xFF0000, 0x00FF00, 0x0000FF }) { e.setLight(light(++id, 340.0f + 90 * id, 200, 260, 0.8f, c)); e.setHaze(id, 0.6f); } });
 	scene("colored_lights_off", [](Engine& e) { walls(e); e.setLight(light(1, 420, 200, 380, 0.8f, 0xFF4020)); e.setHaze(1, 0.5f); e.setLensFlare(1, 0.6f, 64, 6); e.setDust(1, 1, 1, 2, 5, 9, -1, 0.5f); e.setTintEnabled(false); });
 	auto box = [](float reach) { return [=](Engine& e) { for (int k = 0; k < 2; ++k) { const int x = 200 + 380 * k, t = 4 + 8 * k; e.addObstacle(0, { x, 120, x + 260, 120 + t }); e.addObstacle(0, { x, 400 - t, x + 260, 400 }); e.addObstacle(0, { x, 120, x + t, 400 }); e.addObstacle(0, { x + 260 - t, 120, x + 260, 400 }); }

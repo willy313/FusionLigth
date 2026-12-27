@@ -381,7 +381,7 @@ struct GpuFrame {
 	float pixel = 2;                     // frame pixels per lightmap pixel (the divisor)
 	float cell = 2, soft = 1;            // obstacle grid cell size; the shadow edge's fade length (cell / 2)
 	float ambient = 0;                   // 0..1
-	std::uint32_t ambientColor = 0;      // 0xRRGGBB, the colour of the darkness
+	std::uint32_t ambientColor = 0xFFFFFF;   // 0xRRGGBB: ambient x its colour is the light everywhere, as with any light
 	bool tint = true;                    // false: every light, its haze and its flares are white
 	// Global illumination: light that hits walls lights the open space around them, up to giReach pixels, never through a
 	// wall. Worked out on a coarse grid of giCell pixels over the output plus a margin of giReach (see gpuReferenceGi).
@@ -1548,7 +1548,7 @@ inline GpuShade gpuReferenceShade(const GpuFrame& f, int i, int j, const GpuTile
 	o.dark = 1 - (std::min)(1.0f, f.ambient + lit);
 	// Dither against banding in the soft bounced light, only where something is drawn (none where the scene shows as it is).
 	const float grain = giHere && f.ditherSteps <= 0 && o.dark > 2 / 255.0f ? gpuDither(i, j) / 255.0f : 0.0f;
-	for (int c = 0; c < 3; ++c) sum[c] += f.ambient + (1 - f.ambient) * ((f.ambientColor >> (16 - 8 * c)) & 0xFF) / 255.0f;   // the darkness lets this much of the picture show
+	for (int c = 0; c < 3; ++c) sum[c] += f.ambient * ((f.ambientColor >> (16 - 8 * c)) & 0xFF) / 255.0f;   // the ambient light
 	gpuExpose(sum);
 	for (int c = 0; c < 3; ++c) {
 		o.mul[c] = (std::max)(0.0f, sum[c] - grain) * through[c];

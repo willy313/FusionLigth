@@ -316,7 +316,7 @@ public:
 
 	// --- ambient ---
 	void setAmbient(float level01);
-	void setAmbientColor(uint32_t rgb);         // 0xRRGGBB: the colour of the darkness (black by default)
+	void setAmbientColor(uint32_t rgb);         // 0xRRGGBB: the ambient light's colour (white by default); how bright it is: setAmbient
 	uint32_t ambientColor() const { return ambientColor_; }
 	void setTintEnabled(bool on);               // false: light colours are ignored (every light white); ambient colour stays
 	bool tintEnabled() const { return tintEnabled_; }
@@ -462,7 +462,7 @@ private:
 	std::map<long, Caster> casters_;
 	std::vector<std::pair<int, IRect>> rects_;   // obstacle rectangles added by the user (layer, rect)
 	float ambient_ = 0;
-	uint32_t ambientColor_ = 0;
+	uint32_t ambientColor_ = 0xFFFFFF;
 	bool colorUsed_ = false;
 	bool tintEnabled_ = true;
 	void setDivisor(int d);                    // drops all cached light buffers

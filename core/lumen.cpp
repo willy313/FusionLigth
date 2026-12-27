@@ -1838,7 +1838,8 @@ bool Engine::render(const View& v) {
 	// the shader draws the colour; noted here for DebugInformation ("color on")
 	bool tint = false;
 	if (tintEnabled_) for (const Light* L : visible) if ((L->color & 0xFFFFFF) != 0xFFFFFF || L->hasProjection()) { tint = true; break; }
-	colorUsed_ = tint || ambientColor_ != 0;
+	const auto grey = [](uint32_t c) { return ((c >> 16) & 0xFF) == (c & 0xFF) && ((c >> 8) & 0xFF) == (c & 0xFF); };
+	colorUsed_ = tint || (ambient_ > 0 && !grey(ambientColor_));
 	dirty_ = false;
 	++stats_.composes;
 	return true;

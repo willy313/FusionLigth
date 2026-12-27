@@ -11,7 +11,7 @@ cbuffer Frame : register(b0)
 	float gSoft;           // shadow edge fade length
 	uint gLightCount;
 	uint gTint;            // 0 = every light, its haze and its flares are white
-	float3 gAmbientColor;  // colour of the darkness, 0..1
+	float3 gAmbientColor;  // the ambient light's colour, 0..1
 	float gFrameW;         // Fusion's frame in pixels: light that spreads does not leave it (and gFrameH)
 	int4 gMask;            // obstacle mask: x, y (first cell), width, height (cells)
 	float gBackdropHeight; // heights: backdrop walls' height in pixels (0 = full height)
@@ -892,7 +892,7 @@ Shade PSMain(float4 pos : SV_Position)
 	const float dark = 1 - min(1.0, gAmbient + lit);
 	// dither against banding in the soft bounced light, only where something is drawn
 	const float grain = giHere && gDither <= 0 && dark > 2 / 255.0 ? Dither(floor(pos.xy)) / 255.0 : 0;
-	sum += gAmbient + (1 - gAmbient) * gAmbientColor;   // the darkness lets this much of the picture show
+	sum += gAmbient * gAmbientColor;   // the ambient light
 	o.light = float4(max(0.0, Expose(sum) - grain) * through, dark);
 	o.air = float4(1 - through, 1 - min(through.r, min(through.g, through.b)));
 	return o;

@@ -19,7 +19,7 @@ int g_renderBegins = 0, g_renderEnds = 0; bool g_waiting = true;
 std::map<int, MockBankImage> g_bank; int g_bankLocks = 0, g_bankOpen = 0, g_alphaOpen = 0, g_bufferOpen = 0, g_maskCalls = 0, g_copies = 0, g_colourRows = 0, g_pixelReads = 0;
 int g_maskLayout = 2; bool g_maskInverted = false;
 static const std::map<std::string, std::wstring> kDefaultProps = {
-	{ "Ambient brightness (percent)", L"0" }, { "Ambient color", L"0" }, { "Backdrops cast shadows", L"1" },
+	{ "Ambient brightness (percent)", L"0" }, { "Ambient color", L"16777215" }, { "Backdrops cast shadows", L"1" },
 	{ "Use exact object shapes for shadows", L"1" }, { "Lightmap pixel size", L"2" },
 	{ "Colored lights", L"1" }, { "Light calculation frame skipping", L"0" }, { "Global illumination", L"0" }, { "Light image memory limit (MB)", L"32" },
 	{ "Shadow rays per light", L"1024" }, { "Shadow precision (px)", L"2" } };
@@ -1184,8 +1184,8 @@ int main() {
 		{ Extension x6(&r, &so, &edq); CHECK(x6.lx->engine.settings().divisor == 2); }   // out of range: the default
 		g_props = kDefaultProps;
 
-		// colour: the lightmap carries the darkness colour and the light's tint
-		x.SetAmbientBrightness(0); x.SetAmbientColor(0, 0, 80);
+		// colour: the lightmap carries the ambient colour and the light's tint
+		x.SetAmbientBrightness(100.0f * 80 / 255); x.SetAmbientColor(0, 0, 255);
 		x.CreateLightAtPosition(1, 300, 200, 120, 100);
 		x.SetLightColor(1, 255, 0, 0);
 		CHECK(x.LightColor(1) == 0x0000FF);                              // Fusion colour value of red
@@ -1194,14 +1194,15 @@ int main() {
 		CHECK(x.lx->engine.colorInUse() && std::wcsstr(x.DebugInformation(), L"color on") != nullptr);
 		{
 			const std::uint32_t far = g_gpu->at(5, 5), mid = g_gpu->at(301, 200);
-			CHECK((far & 0xFFFFFF) == 0x000050 && (far >> 24) == 255);       // darkness in the ambient colour
+			CHECK((far & 0xFFFFFF) == 0x000050 && (far >> 24) == 175);       // the ambient light in its colour
 			CHECK(((mid >> 16) & 0xFF) > 230 && ((mid >> 8) & 0xFF) < 5 && (mid & 0xFF) <= 0x51 && (mid >> 24) < 25);   // red light, and the night's blue
 		}
 		x.SetColoredLights(0); x.LumenHandle(); x.LumenDisplay();
 		CHECK(std::wcsstr(x.DebugInformation(), L"color on (ambient only, colored lights off)") != nullptr && (g_gpu->at(5, 5) & 0xFFFFFF) == 0x000050);
 		{ const std::uint32_t p = g_gpu->at(301, 200); CHECK(((p >> 16) & 0xFF) > 230 && ((p >> 16) & 0xFF) == ((p >> 8) & 0xFF)); }   // the light is white now
 		x.SetColoredLights(1);
-		x.SetLightColor(1, 255, 255, 255); x.SetAmbientColor(0, 0, 0); x.LumenHandle(); x.LumenDisplay();
+		x.SetLightColor(1, 255, 255, 255); x.SetAmbientColor(0, 0, 0); CHECK(std::wcsstr(x.DebugInformation(), L"no ambient light: its color is black") != nullptr);
+		x.SetAmbientColor(255, 255, 255); x.LumenHandle(); x.LumenDisplay();
 		CHECK(!x.lx->engine.colorInUse() && std::wcsstr(x.DebugInformation(), L"color off") != nullptr);
 
 		// shadow rectangles: removed by exact values; all at once; all object shadows at once

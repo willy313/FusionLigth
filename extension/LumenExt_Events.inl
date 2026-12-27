@@ -715,6 +715,7 @@ static std::string debugText(LumenState& S) {
 		st.raysCast, st.raysGpu, st.composes, S.engine.mapWidth(), S.engine.mapHeight(), S.engine.settings().divisor, S.winW, S.winH);
 	t += fmt("color %s, ", S.engine.colorInUse() ? (S.engine.tintEnabled() ? "on" : "on (ambient only, colored lights off)")
 	                                             : (S.engine.tintEnabled() ? "off" : "off (colored lights off)"));
+	if (S.engine.ambient() > 0 && S.engine.ambientColor() == 0) t += "no ambient light: its color is black, ";
 	// drawing: the graphics card pass and its times
 	t += "gpu: " + (G ? G->note : std::string("not started"));
 	if (G && G->gpu) {
