@@ -1864,7 +1864,8 @@ long BackdropScanner::step(Engine& e, const HitTest& test, long budget) {
 	return used;
 }
 
-BackdropScanner::Recheck BackdropScanner::recheck(Engine& e, const HitTest& test, const std::vector<IRect>& regions, double budgetMs, double dtSec, double sweepSec) {
+BackdropScanner::Recheck BackdropScanner::recheck(Engine& e, const HitTest& test, const std::vector<IRect>& regions, double budgetMs, double dtSec, double sweepSec,
+                                                  const std::vector<IRect>& first, double followMs) {
 	Recheck r;
 	if (state_.empty() || regions.empty()) return r;
 	if (cursor_ == 0 && sweepStarted_) { sweepTiles_ = sweepCount_; sweepCount_ = 0; sweepStarted_ = false; }   // ended last call
@@ -1872,27 +1873,24 @@ BackdropScanner::Recheck BackdropScanner::recheck(Engine& e, const HitTest& test
 	if (paced) {
 		const double per = sweepSec > 0 ? std::min(1.0, std::min(dtSec, 0.25) / sweepSec) : 1.0;
 		quota_ = std::min((double)std::max(1, sweepTiles_), quota_ + std::max(1, sweepTiles_) * per);
-		if (quota_ < 1) return r;
+		if (quota_ < 1 && first.empty()) return r;
 	}
 	const auto t0 = std::chrono::steady_clock::now();
+	auto msSince = [](std::chrono::steady_clock::time_point t) { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(); };
 	const int cpt = tile_ / cell_, total = tw_ * th_;
 	const ObstacleGrid& g = e.grid();
 	std::vector<std::pair<int, int>> fresh, old;
-	// At most one sweep over all tiles per call (most are skipped quickly: not scanned, or no light reaches them).
-	for (int n = 0; n < total; ++n) {
-		const int t = cursor_;
-		if (t == 0) {                                // a sweep starts; the one that just finished paces the next
-			if (sweepStarted_) sweepTiles_ = sweepCount_;
-			sweepCount_ = 0; sweepStarted_ = true;
-		}
-		cursor_ = (cursor_ + 1) % total;
-		if (state_[(size_t)t] != 2) continue;
+	std::vector<int> follow, seen;                   // (seen: tiles checked out of turn in this call)
+	auto rectOf = [&](int t) { const int tx = t % tw_, ty = t / tw_; return IRect{ tx * tile_, ty * tile_, std::min(fw_, (tx + 1) * tile_), std::min(fh_, (ty + 1) * tile_) }; };
+	auto inReach = [&](int t) {                      // read before, and completely inside a region
+		if (state_[(size_t)t] != 2) return false;
+		const IRect px = rectOf(t);
+		for (const IRect& q : regions) if (px.l >= q.l && px.t >= q.t && px.r <= q.r && px.b <= q.b) return true;
+		return false;
+	};
+	auto check = [&](int t) {                        // true: something was added or removed there
 		const int tx = t % tw_, ty = t / tw_;
-		const IRect px{ tx * tile_, ty * tile_, std::min(fw_, (tx + 1) * tile_), std::min(fh_, (ty + 1) * tile_) };
-		bool inside = false;
-		for (const IRect& q : regions) if (px.l >= q.l && px.t >= q.t && px.r <= q.r && px.b <= q.b) { inside = true; break; }
-		if (!inside) continue;
-		++sweepCount_;
+		const IRect px = rectOf(t);
 		fresh.clear(); old.clear();
 		long used = 0;
 		scan(tx * cpt, ty * cpt, (tx + 1) * cpt, (ty + 1) * cpt, test, fresh, used);
@@ -1902,16 +1900,50 @@ BackdropScanner::Recheck BackdropScanner::recheck(Engine& e, const HitTest& test
 				if (g.solid(kBackdropLayer, cx, cy)) old.push_back({ cx, cy });
 		std::sort(fresh.begin(), fresh.end()); std::sort(old.begin(), old.end());
 		++r.tilesChecked;
-		if (fresh != old) {                          // something was added or removed here: replace this tile's cells
-			e.removeBackdropCells(old, px);
-			e.addBackdropCells(fresh, px);
-			cells_ += (long)fresh.size() - (long)old.size();
-			++r.tilesChanged;
+		if (fresh == old) return false;
+		e.removeBackdropCells(old, px);              // replace this tile's cells
+		e.addBackdropCells(fresh, px);
+		cells_ += (long)fresh.size() - (long)old.size();
+		++r.tilesChanged;
+		return true;
+	};
+	auto look = [&](int start) {                     // a tile, and the ones around it as long as they changed too
+		follow.assign(1, start);
+		for (size_t q = 0; q < follow.size(); ++q) {
+			const int t = follow[q];
+			if (q > 0 && (msSince(t0) >= followMs || std::find(seen.begin(), seen.end(), t) != seen.end() || !inReach(t))) continue;
+			if (q > 0) seen.push_back(t);
+			if (!check(t)) continue;
+			if (q == 0) seen.push_back(t);
+			const int tx = t % tw_, ty = t / tw_;
+			for (int y = std::max(0, ty - 1); y <= std::min(th_ - 1, ty + 1); ++y)
+				for (int x = std::max(0, tx - 1); x <= std::min(tw_ - 1, tx + 1); ++x) follow.push_back(y * tw_ + x);
 		}
+	};
+	for (const IRect& q : first)
+		for (int y = std::max(0, floorDiv(q.t, tile_)); y < std::min(th_, ceilDiv(q.b, tile_)); ++y)
+			for (int x = std::max(0, floorDiv(q.l, tile_)); x < std::min(tw_, ceilDiv(q.r, tile_)); ++x) {
+				const int t = y * tw_ + x;
+				if (msSince(t0) >= budgetMs || !inReach(t) || std::find(seen.begin(), seen.end(), t) != seen.end()) continue;
+				look(t);
+				if (std::find(seen.begin(), seen.end(), t) == seen.end()) seen.push_back(t);
+			}
+	const auto t1 = std::chrono::steady_clock::now();
+	// At most one sweep over all tiles per call (most are skipped quickly: not scanned, or no light reaches them).
+	for (int n = 0; n < total && !(paced && quota_ < 1); ++n) {
+		const int t = cursor_;
+		if (t == 0) {                                // a sweep starts; the one that just finished paces the next
+			if (sweepStarted_) sweepTiles_ = sweepCount_;
+			sweepCount_ = 0; sweepStarted_ = true;
+		}
+		cursor_ = (cursor_ + 1) % total;
+		if (!inReach(t)) continue;
+		++sweepCount_;
+		if (std::find(seen.begin(), seen.end(), t) == seen.end()) look(t);
 		if (paced && (quota_ -= 1) < 1) break;
-		if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() >= budgetMs) break;
+		if (msSince(t1) >= budgetMs) break;
 	}
-	r.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+	r.ms = msSince(t0);
 	tests_ += r.tests; rechecked_ += r.tilesChecked; changed_ += r.tilesChanged;
 	return r;
 }

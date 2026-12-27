@@ -172,7 +172,7 @@ REFLAG Extension::LumenHandle() {
 	S.engine.updateAttachments([this](long o, float& x, float& y) { return objPos(*this, o, x, y); });
 	updateLightImages(*this, S);
 	if (!S.emitters.empty()) updateEmitters(*this, S);
-	updateExtCasters(*this, S);
+	updateExtCasters(*this, S, v);
 	S.engine.updateCasters([this, &S](long o, lumen::CasterInfo& ci) { return objCaster(*this, S, o, ci); });
 	scanBackdrops(*this, S, v);
 	// area lights: backdrop space not read yet counts as closed (the fill grows in as it is read; a new fill needs no wait)

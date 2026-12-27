@@ -99,13 +99,11 @@ static void scanBackdrops(Extension& e, LumenState& S, const lumen::View& v) {
 		// (a light not drawn yet waits for these walls: read them first, see below)
 		if (!box.empty()) { S.scanner.request(box, !S.engine.lightShown(L.id)); reach.push_back(box); }
 	});
+	std::vector<lumen::IRect> areaAt;
 	{   // area lights fill the whole enclosed space round the window: its walls are read wherever Fusion has them
-		bool anyArea = false;
-		S.engine.forEachEnabledLight([&](const lumen::Light& L) { if (L.area > 0) anyArea = true; });
-		if (anyArea) {
-			const int M = (int)lumen::kAreaRegionMargin;
+		lumen::IRect a;
+		if (areaLightWalls(S, win, a, areaAt, tile / 2)) {
 			// (the fill's grid reaches a little further, snapped to blocks: what is not read there counts as closed)
-			const lumen::IRect a{ win.l - M, win.t - M, win.r + M, win.b + M };
 			const lumen::IRect box{ (std::max)(base.l, (int)std::floor((float)a.l / tile) * tile), (std::max)(base.t, (int)std::floor((float)a.t / tile) * tile),
 			                        (std::min)(base.r, (int)std::ceil((float)a.r / tile) * tile), (std::min)(base.b, (int)std::ceil((float)a.b / tile) * tile) };
 			if (!box.empty()) { S.scanner.request(box); reach.push_back(box); }
@@ -126,7 +124,7 @@ static void scanBackdrops(Extension& e, LumenState& S, const lumen::View& v) {
 			const auto now = std::chrono::steady_clock::now();
 			const double dt = S.bdLastRecheck.time_since_epoch().count() ? std::chrono::duration<double>(now - S.bdLastRecheck).count() : 0;
 			S.bdLastRecheck = now;
-			const auto rc = S.scanner.recheck(S.engine, hit, reach, S.backdropRecheckMs, dt, S.recheckSweepSec);
+			const auto rc = S.scanner.recheck(S.engine, hit, reach, S.backdropRecheckMs, dt, S.recheckSweepSec, areaAt, kFollowMs);
 			S.bdRecheckMs = rc.ms;
 			if (rc.tests > 0) S.bdTestUs = S.bdTestUs > 0 ? S.bdTestUs * 0.8 + rc.ms * 1000.0 / rc.tests * 0.2 : rc.ms * 1000.0 / rc.tests;
 		} else S.bdRecheckMs = 0;

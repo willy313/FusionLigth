@@ -573,8 +573,11 @@ public:
 	// Paced: with dtSec > 0 (seconds since the last call) it checks only as many tiles as it takes to go over the tiles in
 	// reach once every sweepSec seconds (fractions carried over), so a calm scene costs a few tiles per frame instead of
 	// the whole budget every frame. dtSec <= 0: no pacing, only the time budget.
+	// A tile that changed has its neighbours checked in the same call, and so on, for at most followMs: a floor taken away
+	// goes at once and whole. The tiles that touch one of `first` are checked in every call, before the others.
 	struct Recheck { long tests = 0; int tilesChecked = 0, tilesChanged = 0; double ms = 0; };
-	Recheck recheck(Engine& e, const HitTest& test, const std::vector<IRect>& regions, double budgetMs, double dtSec = 0, double sweepSec = 0.5);
+	Recheck recheck(Engine& e, const HitTest& test, const std::vector<IRect>& regions, double budgetMs, double dtSec = 0, double sweepSec = 0.5,
+	                const std::vector<IRect>& first = {}, double followMs = 4);
 	int sweepTiles() const { return sweepTiles_; }   // tiles in reach in the last full sweep (-1: no sweep finished yet)
 	long tilesRechecked() const { return rechecked_; }
 	long tilesChanged() const { return changed_; }

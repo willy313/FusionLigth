@@ -837,6 +837,51 @@ int main() {
 		CHECK(x.lx->engine.grid().solid(Bd, 810 / CELL, 320 / CELL));      // within the window + 256: read
 		g_backdrops = savedBd; g_maskL = sl; g_maskT = st; g_maskR = sr; g_maskB = sb; g_colMaskFree = sf;
 	}
+	// ---- area light: a floor taken away over a hidden room, as walls of another extension (0) or backdrops (1). The room
+	// is lit wherever the light is, all of the hole at once; and falling through it at the same moment closes nothing.
+	for (int kind = 0; kind < 2; ++kind) for (int fall = 0; fall < 2; ++fall) {
+		Frame fr; fr.hdr.Flags = LEF_TOTALCOLMASK; RunHeader r; r.rhFrame = &fr; r.rh4.rh4ColMaskTestRect = &mockColMask; EDITDATA ed; RunObject so;
+		const auto savedBd = g_backdrops; const int sl = g_maskL, st = g_maskT, sr = g_maskR, sb = g_maskB; const bool sf = g_colMaskFree;
+		g_maskL = 0; g_maskT = 0; g_maskR = 2000; g_maskB = 1500; g_colMaskFree = true; g_backdrops.clear();   // (as Fusion answers)
+		Extension x(&r, &so, &ed);
+		x.lx->maskLayout = lumen::MASK_LSB; x.lx->maskInvert = false; x.lx->maskCalibrated = true;
+		const int MW = 640, MH = 480, WB = MW / 8;
+		RunObject map = makeObj(0x30009, 0, 0, MW, MH, 0, 0); map.ho.hoType = 40;
+		auto ground = [&](bool floorThere) {              // from y 200 down; a room at 100..400 x 280..400, its ceiling open at 120..240
+			const std::vector<std::array<int, 4>> parts = { { 0, 200, 120, 280 }, { 240, 200, 640, 280 }, { 0, 280, 100, 480 }, { 400, 280, 640, 480 }, { 100, 400, 400, 480 }, { 120, 200, 240, 280 } };
+			map.extMask.assign((sizeof(sMask) + (size_t)WB * MH) / 4 + 2, 0); g_backdrops.clear();
+			sMask* m = reinterpret_cast<sMask*>(map.extMask.data()); m->mkWidth = MW; m->mkHeight = MH; m->mkWidthBytes = WB;
+			std::uint8_t* bits = reinterpret_cast<std::uint8_t*>(m) + sizeof(sMask);
+			for (size_t k = 0; k < parts.size() - (floorThere ? 0 : 1); ++k) {
+				const auto& q = parts[k];
+				if (kind) g_backdrops.push_back({ q[0], q[1], q[2], q[3], 0, 0 });
+				else for (int y = q[1]; y < q[3]; ++y) for (int xx = q[0]; xx < q[2]; ++xx) bits[(size_t)y * WB + (xx >> 3)] |= (std::uint8_t)(1u << (xx & 7));
+			}
+		};
+		ground(true);
+		if (!kind) { x.Runtime.objects[map.fixed] = &map; x.AddShadowAtObject(&map); }
+		x.CreateLightAtPosition(1, fall ? 180 : 560, 180, 0, 100); x.SetLightArea(1, 100, 0, 1);
+		for (int i = 0; i < 60 || (i < 2000 && !x.lx->scanner.idle()); ++i) x.LumenHandle();   // (all read)
+		const int layer = kind ? lumen::kBackdropLayer : 0; const auto& g = x.lx->engine.grid();
+		auto left = [&] { int n = 0; for (int cy = 200 / CELL; cy < 280 / CELL; ++cy) for (int cx = 120 / CELL; cx < 240 / CELL; ++cx) n += g.solid(layer, cx, cy); return n; };
+		const int all = left();
+		CHECK(all == (120 / CELL) * (80 / CELL) && x.lx->engine.darknessAtWorld(320, 340) == 255 && x.lx->engine.darknessAtWorld(500, 100) < 128);
+		const long fades = x.lx->engine.areaFades().entered;
+		ground(false);
+		if (fall) {                                       // there already in the frame after: the way it came is open
+			x.SetLightPosition(1, 180, 260); x.LumenHandle();
+			CHECK(left() == 0 && x.lx->engine.darknessAtWorld(500, 100) < 128);
+			x.SetLightPosition(1, 200, 340); x.LumenHandle();
+			CHECK(x.lx->engine.darknessAtWorld(500, 100) < 128 && x.lx->engine.darknessAtWorld(320, 340) < 128);
+			CHECK(x.lx->engine.areaFades().entered == fades);
+		} else {                                          // 320 pixels away from it, and staying there
+			x.lx->recheckSweepSec = 0;                     // (frames here are microseconds apart: no pacing)
+			int seen = all; for (int i = 0; i < 2000 && seen == all; ++i) { x.LumenHandle(); seen = left(); }
+			CHECK(seen == 0);                              // whole, in one frame
+			CHECK(x.lx->engine.darknessAtWorld(320, 340) < 128 && x.lx->engine.darknessAtWorld(110, 300) < 128);
+		}
+		g_backdrops = savedBd; g_maskL = sl; g_maskT = st; g_maskR = sr; g_maskB = sb; g_colMaskFree = sf;
+	}
 	// ---- files: Lumen writes nothing unless asked (Create log file, Create crash report)
 	{
 		const std::string dirN = makeDir("lumen_nofiles"); setenv("TMPDIR", dirN.c_str(), 1);
