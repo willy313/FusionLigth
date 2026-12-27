@@ -256,7 +256,7 @@ int main(int argc, char** argv) {
 	onOlderCard([&] { scene("older_card_everything", all, 0.02, 1.0); bloomScene("older_card_bloom", b, 0, 0, W, H); placeScene(); });
 	stressOddFrames(); stressBadValues(); stressMakeAndDrop();
 	stressMemoryByUse();
-	for (unsigned seed = 1; seed <= 2; ++seed) stressLongRun(seed, 500);
+	for (unsigned seed = 1; seed <= 2; ++seed) stressLongRun(seed, 400);
 	stressTimes();
 	stressDebugLayer([&] { scene("debug_layer_everything", all, 0.02, 1.0); bloomScene("debug_layer_bloom", b, 0, 0, W, H); stressLongRun(9, 200); });
 	std::printf("%d checks, %d failed\n", g_checks, g_fail);

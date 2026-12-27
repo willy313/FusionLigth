@@ -62,17 +62,20 @@ static void stressMakeAndDrop() {
 }
 
 // One renderer for thousands of frames; now and then the picture is compared with the reference, so that anything kept
-// from earlier frames that no longer fits shows.
-// How it runs: with Lumen drawing (else only the frames: what Direct3D itself takes), with the window's size changing, and
-// with each frame ended as in a game.
-struct How { const char* name = "long run"; bool lumen = true, resize = true, ended = true, pictures = true; };
-static void stressLongRun(unsigned seed, int frames, const How& how = How()) {
-	Dice d(seed); const int LW = 1600, LH = 900;
+// from earlier frames that no longer fits shows. The same run three times: the software card compiles the shaders anew for
+// every new way they are used and keeps that as long as the renderer lives, so the process grows in the first; memory lost
+// by the renderer would make it grow as much every time.
+static void stressLongRun(unsigned seed, int frames) {
+	const int LW = 1600, LH = 900;
+	std::string err; auto r = createD3D11Renderer(g_dev, g_ctx, err); CHECK(r != nullptr); if (!r) return;
+	const ULONG refs = deviceRefs(); std::string course; std::uint64_t most = 0; double grew[3] = {};
+	for (int pass = 0; pass < 3; ++pass) {
+	const double before = privateMb();
+	Dice d(seed);
 	Engine::Settings s; s.divisor = 2 + d.n(3); s.cell = 1 + d.n(5);
-	Engine e(LW, LH, s); std::string err; auto r = createD3D11Renderer(g_dev, g_ctx, err); CHECK(r != nullptr); if (!r) return;
+	Engine e(LW, LH, s);
 	std::vector<IRect> ws; std::unique_ptr<Target> t; GpuFrame f; int w = 640, h = 360, pics = 0; float cx = 0, cy = 0;
-	double early = 0; std::uint64_t most = 0; GpuBloom b; bool rays = false; e.setGpuRays(rays);
-	const ULONG refs = deviceRefs(); std::string course;
+	GpuBloom b; bool rays = false; e.setGpuRays(rays);
 	for (int k = 0; k < frames; ++k) {
 		for (int q = 0; q < 3; ++q) switch (d.n(20)) {
 			case 0: case 1: { Light l = light(d.n(12), d.f(-50, LW), d.f(-50, LH), d.f(20, 400), d.f(0, 1.5f), d.g() & 0xFFFFFF); l.shadowSoftness = d.n(3) ? 0 : d.f(0, 30); e.setLight(l); break; }
@@ -92,12 +95,12 @@ static void stressLongRun(unsigned seed, int frames, const How& how = How()) {
 			case 18: if (d.n(30) == 0) e.setPixelSize(1 + d.n(6)); break;
 			default: b.strength = d.n(3) ? 0 : d.f(0, 2); b.size = d.f(8, 256); b.from = d.f(0.3f, 0.9f); break;
 		}
-		if (how.resize && k % 40 == 39) { w = 160 + d.n(700); h = 120 + d.n(400); }       // the window is resized
+		if (k % 40 == 39) { w = 160 + d.n(700); h = 120 + d.n(400); }       // the window is resized
 		cx = (std::max)(0.0f, (std::min)((float)(LW - w), cx + d.f(-9, 11))); cy = (std::max)(0.0f, (std::min)((float)(LH - h), cy + d.f(-6, 7)));
 		if (d.n(200) == 0) { cx = d.f(0, (float)(LW - w)); cy = d.f(0, (float)(LH - h)); }
 		e.advanceTime(1 / 60.0); e.render({ (int)cx, (int)cy, w, h }); e.gpuFrame(f);
 		if (!t || t->w != f.width || t->h != f.height) t.reset(new Target(f.width, f.height));
-		const bool look = how.pictures && k % 100 == 99;
+		const bool look = k % 100 == 99;
 		if (look) {
 			std::vector<std::uint32_t> px((size_t)f.width * f.height);
 			for (int j = 0; j < f.height; ++j) for (int i = 0; i < f.width; ++i) px[(size_t)j * f.width + i] = picture(i, j);
@@ -105,13 +108,13 @@ static void stressLongRun(unsigned seed, int frames, const How& how = How()) {
 		}
 		t->bind(0, 0, f.width, f.height);
 		GpuPlace p; p.w = p.frameW = (float)f.width; p.h = p.frameH = (float)f.height; p.dots = f.ditherSteps > 0;
-		bool ok = !how.lumen || (r->noteFrame() && r->render(f, err) && r->showLight(p, err));
-		b.winW = (float)f.width; b.winH = (float)f.height; if (!look && how.lumen) ok = ok && r->bloom(b, err);
+		bool ok = r->noteFrame() && r->render(f, err) && r->showLight(p, err);
+		b.winW = (float)f.width; b.winH = (float)f.height; if (!look) ok = ok && r->bloom(b, err);
 		r->doneWithFrame();
-		if (how.ended) endFrame();
+		endFrame();
 		CHECK(ok); if (!ok) { std::printf("long run %u, frame %d: %s\n", seed, k, err.c_str()); return; }
 		most = (std::max)(most, r->memoryBytes());
-		if (look) {
+		if (look && pass == 0) {
 			e.setGpuRays(false); e.render({ (int)cx, (int)cy, w, h }); GpuFrame c; e.gpuFrame(c); e.setGpuRays(rays);   // the same frame, with the processor's rays
 			CHECK(c.width == f.width && c.height == f.height);
 			std::vector<float> gi, ar; if (c.giStrength > 0) gpuReferenceGi(c, gi); if (c.arSteps > 0) gpuReferenceArea(c, ar);
@@ -122,13 +125,13 @@ static void stressLongRun(unsigned seed, int frames, const How& how = How()) {
 			}
 			compare("long_run_" + std::to_string(seed) + "_" + std::to_string(++pics), got, ref, f.width, f.height, 8, 0.04, 2.0);
 		}
-		if (k == frames / 3) { g_ctx->Flush(); early = privateMb(); }
-		if (k % (frames / 6) == frames / 6 - 1) course += " " + std::to_string((int)privateMb()) + "/" + std::to_string((int)codeMb()) + "/" + std::to_string(deviceRefs() - refs);
 	}
-	endFrame(); const double grew = privateMb() - early; const std::uint64_t held = r->memoryBytes();
-	t.reset(); r.reset(); settle(); endFrame();
-	std::printf("%s %u, %d frames: process memory grew %.1f MB in the last two thirds (MB / of it code / things on the card:%s; %d when dropped), the most held on the card %.1f MB, at the end %.1f MB\n", how.name, seed, frames, grew, course.c_str(), (int)privateMb(), most / 1048576.0, held / 1048576.0);
-	if (how.ended) CHECK(grew < 48);
+	endFrame(); grew[pass] = privateMb() - before;
+	course += " " + std::to_string((int)privateMb()) + "/" + std::to_string((int)codeMb()) + "/" + std::to_string(deviceRefs() - refs);
+	}
+	const std::uint64_t held = r->memoryBytes(); r.reset(); settle(); endFrame();
+	std::printf("long run %u, 3 x %d frames: process memory grew %.1f, then %.1f, then %.1f MB (MB / of it code / things on the card:%s; %d when dropped), the most held on the card %.1f MB, at the end %.1f MB\n", seed, frames, grew[0], grew[1], grew[2], course.c_str(), (int)privateMb(), most / 1048576.0, held / 1048576.0);
+	CHECK(grew[2] < 24);
 }
 
 // Which use makes the process grow: one thing changes from frame to frame, everything else stays.
