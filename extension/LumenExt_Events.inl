@@ -669,7 +669,7 @@ struct MemoryParts { lumen::Engine::Memory m; std::size_t images = 0, ext = 0, g
 static MemoryParts memoryParts(LumenState& S) {
 	MemoryParts r; r.m = S.engine.memory();
 	r.images = S.imageCacheBytes;
-	for (const auto& kv : S.extCasters) r.ext += kv.second.tiles.capacity() * sizeof(kv.second.tiles[0]);
+	for (const auto& kv : S.extCasters) r.ext += kv.second.tiles.capacity() * sizeof(kv.second.tiles[0]) + kv.second.seen.capacity() + kv.second.changed.capacity();
 	if (S.gfx && S.gfx->gpu) r.gpu += (std::size_t)S.gfx->gpu->memoryBytes();
 	r.cpu = r.m.wallGrids + r.m.lightCaches + r.images + r.ext;
 	return r;

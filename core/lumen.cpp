@@ -810,13 +810,31 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 		solidKey_ = key;
 	}
 	// walls changed since the wall grids were made: only the cells round the changes are looked at again
+	std::unordered_map<int, std::vector<IRect>> openedCells;   // per wall grid: cells that were wall and are open now (frame pixels)
 	if (solidWalls_ != wallsVersion_) {
 		for (auto& kv : solidCache_) {
 			const auto src = sources(kv.first);
+			std::vector<IRect>& opened = openedCells[kv.first];
 			for (const IRect& r : areaDirty_) {
 				const int x0 = std::max(0, (int)std::floor(r.l / cell) - f.arX - 1), x1 = std::min(W, (int)std::ceil(r.r / cell) - f.arX + 1);
 				const int y0 = std::max(0, (int)std::floor(r.t / cell) - f.arY - 1), y1 = std::min(H, (int)std::ceil(r.b / cell) - f.arY + 1);
-				for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) kv.second[(size_t)y * W + x] = cellSolid(src, kv.first == -2 || backdropAffects(kv.first), x, y);
+				for (int y = y0; y < y1; ++y) {
+					int from = -1;                         // (a run of opened cells)
+					for (int x = x0; x <= x1; ++x) {
+						bool open = false;
+						if (x < x1) {
+							std::uint8_t& s = kv.second[(size_t)y * W + x];
+							const bool was = s != 0;
+							s = cellSolid(src, kv.first == -2 || backdropAffects(kv.first), x, y);
+							open = was && !s;
+						}
+						if (open && from < 0) from = x;
+						if (!open && from >= 0) {
+							opened.push_back({ (int)((f.arX + from) * cell), (int)((f.arY + y) * cell), (int)((f.arX + x) * cell), (int)((f.arY + y + 1) * cell) });
+							from = -1;
+						}
+					}
+				}
 				if (kv.first == -2) grow(x0, y0, x1, y1);
 			}
 		}
@@ -953,6 +971,51 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 				std::vector<std::uint8_t> pf = flood(p.sx - f.arX, p.sy - f.arY, &p.closed);
 				if (std::find(pf.begin(), pf.end(), (std::uint8_t)1) == pf.end()) return;   // (off the grid: kept as it was)
 				p.fill = std::move(pf); p.gx0 = f.arX; p.gy0 = f.arY; p.w0 = W; p.h0 = H;
+				// The walls that went had lit edges: the fade starts from those (from dark, a black block stood where they
+				// were until it faded in). As a wall is lit: by its distance to the open space.
+				p.edges.clear();
+				if (p.closed.empty() || f.arDepth <= 0) return;
+				const int reach = (int)std::ceil(f.arDepth / cell) + 1;
+				std::vector<int> rim;                         // the area's own cells next to one that is not (the nearest is one of them)
+				int rx0 = W, ry0 = H, rx1 = 0, ry1 = 0;
+				for (const IRect& r : p.closed) {
+					rx0 = std::min(rx0, (int)std::floor(r.l / cell) - f.arX - reach); ry0 = std::min(ry0, (int)std::floor(r.t / cell) - f.arY - reach);
+					rx1 = std::max(rx1, (int)std::ceil(r.r / cell) - f.arX + reach); ry1 = std::max(ry1, (int)std::ceil(r.b / cell) - f.arY + reach);
+				}
+				rx0 = std::max(rx0, 0); ry0 = std::max(ry0, 0); rx1 = std::min(rx1, W); ry1 = std::min(ry1, H);
+				auto in = [&](int x, int y) { return x < 0 || y < 0 || x >= W || y >= H || p.fill[(size_t)y * W + x]; };
+				for (int y = ry0; y < ry1; ++y)
+					for (int x = rx0; x < rx1; ++x)
+						if (p.fill[(size_t)y * W + x] && !(in(x - 1, y) && in(x + 1, y) && in(x, y - 1) && in(x, y + 1))) rim.push_back(y * W + x);
+				if (rim.empty()) return;
+				std::vector<float> far2((size_t)W * H, -1.0f);   // squared distance (cells) of the cells that were wall; -1: others
+				for (const IRect& r : p.closed) {
+					const int x0 = std::max(0, (int)std::floor(r.l / cell) - f.arX), x1 = std::min(W, (int)std::ceil(r.r / cell) - f.arX);
+					const int y0 = std::max(0, (int)std::floor(r.t / cell) - f.arY), y1 = std::min(H, (int)std::ceil(r.b / cell) - f.arY);
+					for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) if (!p.fill[(size_t)y * W + x]) far2[(size_t)y * W + x] = 1e18f;
+				}
+				for (int i : rim) {
+					const int cx = i % W, cy = i / W;
+					for (int y = std::max(0, cy - reach); y <= std::min(H - 1, cy + reach); ++y)
+						for (int x = std::max(0, cx - reach); x <= std::min(W - 1, cx + reach); ++x) {
+							float& d = far2[(size_t)y * W + x];
+							if (d < 0) continue;                // (from the middle of the cell to the edge of the open one)
+							const float dx = std::max(0.0f, std::abs(cx - x) - 0.5f), dy = std::max(0.0f, std::abs(cy - y) - 0.5f);
+							d = std::min(d, dx * dx + dy * dy);
+						}
+				}
+				p.edges.assign((size_t)W * H, 0.0f);
+				for (size_t i = 0; i < far2.size(); ++i) if (far2[i] >= 0) p.edges[i] = gpuDepthFade(std::sqrt(far2[i]) * cell, f.arDepth, f.arDepthFade);
+			};
+			// the walls of the light's layer that a change it counts as a door took away: the cells they were in (where that is
+			// not known, the places that changed, open space in them included)
+			auto wallsThatWent = [&]() {
+				const auto it = openedCells.find(layer);
+				if (it == openedCells.end()) return changes;
+				std::vector<IRect> v;
+				for (const IRect& o : it->second)
+					for (const IRect& r : changes) if (o.l < r.r && r.l < o.r && o.t < r.b && r.t < o.b) { v.push_back(o); break; }
+				return v;
 			};
 			for (auto& p : R.parts) refind(p);
 			std::vector<std::uint8_t> fill = flood(sx, sy);
@@ -999,7 +1062,7 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 						p.fill = std::move(R.cur); p.gx0 = R.gx0; p.gy0 = R.gy0; p.w0 = R.w; p.h0 = R.h;
 						refind(p); parts.push_back(std::move(p));
 					} else if (opened) {                  // its area as it was before the door opened (the door as a wall): as lit as now
-						AreaRegion::Part p; p.sx = R.cseedX; p.sy = R.cseedY; p.w = shown; p.closed = changes;
+						AreaRegion::Part p; p.sx = R.cseedX; p.sy = R.cseedY; p.w = shown; p.closed = wallsThatWent();
 						p.fill = R.cur; p.gx0 = R.gx0; p.gy0 = R.gy0; p.w0 = R.w; p.h0 = R.h;
 						refind(p); parts.push_back(std::move(p));
 					} else if (shut) {                    // the space cut off: as lit as now, fading out; the rest stays as it is
@@ -1088,13 +1151,17 @@ void Engine::fillAreaRegions(GpuFrame& f) {
 			for (const Lit& l : lit) {
 				const bool inN = l.R->isIn(ax, ay), fading = l.R->fadeStart >= 0;
 				float wFrom = inN ? 1.0f : 0.0f;            // how lit it was when the fade started
+				float inFrom = wFrom;                        // and how far inside the fill (a wall's lit edge: all of it)
 				if (fading) {
-					wFrom = inN ? l.R->curFrom : 0.0f;
-					for (const auto& pt : l.R->parts) if (pt.isIn(ax, ay)) wFrom += pt.w;
-					wFrom = std::min(1.0f, wFrom);
+					wFrom = inFrom = inN ? l.R->curFrom : 0.0f;
+					for (const auto& pt : l.R->parts) {
+						const float in = pt.isIn(ax, ay) ? 1.0f : pt.edgeAt(ax, ay);
+						wFrom += pt.w * in; if (in > 0) inFrom += pt.w;
+					}
+					wFrom = std::min(1.0f, wFrom); inFrom = std::min(1.0f, inFrom);
 				}
 				if (inN) { o[0] += l.r; o[1] += l.g; o[2] += l.b; if (l.hide && !wall) to3 = 255; }
-				if (wFrom > 0) { p[0] += l.r * wFrom; p[1] += l.g * wFrom; p[2] += l.b * wFrom; if (l.hide && !wall) from3 = std::max(from3, 1 + 254 * wFrom); }
+				if (wFrom > 0) { p[0] += l.r * wFrom; p[1] += l.g * wFrom; p[2] += l.b * wFrom; if (l.hide && !wall) from3 = std::max(from3, 1 + 254 * inFrom); }
 				if (fading && std::fabs(wFrom - (inN ? 1.0f : 0.0f)) > 0.001f && (float)l.R->fadeStart >= w[0]) { w[0] = (float)l.R->fadeStart; w[1] = 1.0f / l.R->fadeDur; }
 			}
 			for (int m = 0; m < 3; ++m) { o[m] = std::min(1.0f, o[m]); p[m] = std::min(1.0f, p[m]); }

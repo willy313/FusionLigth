@@ -493,6 +493,9 @@ private:
 			int sx = 0, sy = 0; float w = 0;            // a point in the area, and how lit it was when the fade started
 			std::vector<IRect> closed;                  // walls it had then and has no longer (a door opened: frame pixels)
 			std::vector<std::uint8_t> fill; int gx0 = 0, gy0 = 0, w0 = 0, h0 = 0;
+			// how lit those walls were by it (their edges: the depth into walls), 0..1 per cell of the grid; empty: none
+			std::vector<float> edges;
+			float edgeAt(int gx, int gy) const { return edges.empty() || gx < gx0 || gy < gy0 || gx >= gx0 + w0 || gy >= gy0 + h0 ? 0.0f : edges[(size_t)(gy - gy0) * w0 + (gx - gx0)]; }
 			bool isIn(int gx, int gy) const { return !fill.empty() && gx >= gx0 && gy >= gy0 && gx < gx0 + w0 && gy < gy0 + h0 && fill[(size_t)(gy - gy0) * w0 + (gx - gx0)]; }
 		};
 		std::vector<Part> parts;

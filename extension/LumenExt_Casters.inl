@@ -130,7 +130,7 @@ static std::shared_ptr<const lumen::PixelMask> maskForImage(Extension& e, LumenS
 // ------------------------------------------------------------------ other extensions' collision masks
 // An extension object made to cast shadows ("Make X cast shadows", like an Active) gives its collision mask: the one Fusion
 // asks it for in collisions (GetRunObjectCollisionMask, in Fusion's table of extension entry points). Lumen reads it in
-// tiles of 16 x 16 grid cells, so a whole map costs once, and a re-check within a time budget patches tiles that change.
+// tiles of 16 x 16 grid cells, so a whole map costs once, and only tiles that change are read again.
 constexpr int kExtTile = 16;
 constexpr double kFollowMs = 4;          // a re-check that finds a change follows it to the tiles around it for at most this long
 constexpr int kKpxBase = 32;                       // extension objects have hoType >= KPX_BASE
@@ -293,7 +293,7 @@ static void extClear(LumenState& S, LumenState::ExtCaster& X) {
 			S.engine.removeLayerCells(X.gridLayer, cells, extTileRect(S, X, tx, ty));
 			bits = {};
 		}
-	X.tiles.clear(); X.tilesX = X.tilesY = 0; X.read = false; X.solidCells = 0;
+	X.tiles.clear(); X.seen.clear(); X.changed.clear(); X.toRead.clear(); X.tilesX = X.tilesY = 0; X.read = false; X.solidCells = 0;
 }
 
 // The obstacle grid was cleared (another size or precision): every mask is read again.
@@ -301,7 +301,7 @@ static void extReadAgain(LumenState& S) {
 	for (auto& kv : S.extCasters) { auto& X = kv.second; X.tiles.clear(); X.tilesX = X.tilesY = 0; X.read = false; X.solidCells = 0; }
 }
 
-// Once per frame: read new or changed masks, and re-check read ones a little at a time.
+// Once per frame: reads new masks, and what changed in those read before.
 static void updateExtCasters(Extension& e, LumenState& S, const lumen::View& v) {
 	if (S.extCasters.empty()) return;
 	// The masks are in Fusion's own bit layout: measure it first (until now only reading an Active's shape did, so a
@@ -313,11 +313,9 @@ static void updateExtCasters(Extension& e, LumenState& S, const lumen::View& v) 
 	}
 #endif
 	const auto t0 = std::chrono::steady_clock::now();
-	const double dt = S.extLastRecheck.time_since_epoch().count() ? (std::min)(0.25, std::chrono::duration<double>(t0 - S.extLastRecheck).count()) : 0;
-	S.extLastRecheck = t0;
 	const int C = S.engine.grid().cell();
 	std::vector<std::pair<int, int>> oldCells, newCells;
-	// Light reach (frame pixels), for the re-check: walls no light reaches cast no shadow anyone sees.
+	// Light reach (frame pixels), where changes are looked for: walls no light reaches cast no shadow anyone sees.
 	// With global illumination on, bounced light travels its reach beyond the light: walls there matter too.
 	const float gr = S.engine.giStrength() > 0 ? S.engine.giReach() : 0.0f;
 	std::vector<lumen::IRect> reach;
@@ -325,7 +323,7 @@ static void updateExtCasters(Extension& e, LumenState& S, const lumen::View& v) 
 		const float R = L.radius + L.edge + gr;   // (its depth into walls too: a new light waits for the walls there)
 		reach.push_back(lumen::IRect{ (int)std::floor(L.x - R), (int)std::floor(L.y - R), (int)std::ceil(L.x + R), (int)std::ceil(L.y + R) });
 	});
-	lumen::IRect areaBox; std::vector<lumen::IRect> areaAt;
+	lumen::IRect areaBox; std::vector<lumen::IRect> areaAt;   // (areaAt: only the backdrops need it)
 	if (areaLightWalls(S, lumen::IRect{ v.camX, v.camY, v.camX + v.width, v.camY + v.height }, areaBox, areaAt, kExtTile * C / 2)) reach.push_back(areaBox);
 	std::vector<std::uint8_t> nearTile;               // 1: in reach, 2: and looked at in this frame
 	std::vector<int> nearList, follow;
@@ -344,7 +342,7 @@ static void updateExtCasters(Extension& e, LumenState& S, const lumen::View& v) 
 		}
 		HeaderObject* h = ro->get_rHo();
 		const int ox = h->get_X() - h->get_ImgXSpot(), oy = h->get_Y() - h->get_ImgYSpot();
-		if (!X.read || ox != X.ox || oy != X.oy || m->mkWidth != X.w || m->mkHeight != X.h) {
+		if (!X.read || ox != X.ox || oy != X.oy || m->mkWidth != X.w || m->mkHeight != X.h || stride != X.stride) {
 			// new, moved, or resized: read everything now
 			extClear(S, X);
 			X.ox = ox; X.oy = oy; X.w = m->mkWidth; X.h = m->mkHeight;
@@ -361,14 +359,15 @@ static void updateExtCasters(Extension& e, LumenState& S, const lumen::View& v) 
 					S.engine.addLayerCells(X.gridLayer, newCells, extTileRect(S, X, tx, ty));
 					X.solidCells += (long)newCells.size();
 				}
+			const std::uint8_t* rows = reinterpret_cast<const std::uint8_t*>(m) + sizeof(sMask);
+			X.stride = stride; X.seen.assign(rows, rows + (size_t)stride * X.h);
+			X.changed.assign(X.tiles.size(), 0); X.toRead.clear();
 			X.read = true; X.cursor = 0;
 			X.note = "mask " + std::to_string(X.w) + "x" + std::to_string(X.h) + " from the extension";
 		} else {
-			// re-check: the tiles within some light's reach, in turn, paced to go round them once per recheckSweepSec, within
-			// the time budget shared by all such objects
+			// Changes, in the tiles within some light's reach: the mask's bytes there are compared with those seen last. A
+			// whole window takes 0.1 to 0.2 ms, so a wall that goes or comes is found in the same frame.
 			const int total = X.tilesX * X.tilesY, span = kExtTile * C;
-			// The tiles in reach are listed (sorted), and the re-check walks that list: walking every tile of the map and
-			// skipping the far ones took the whole time budget on a big map (10240 x 6000 is 60,000 tiles), not the reading.
 			nearTile.assign((size_t)total, 0); nearList.clear();
 			auto tilesIn = [&](const lumen::IRect& q, const auto& each) {
 				const int tx0 = (std::max)(0, (int)std::floor((double)(q.l - X.gx0 * C) / span)), tx1 = (std::min)(X.tilesX, (int)std::ceil((double)(q.r - X.gx0 * C) / span));
@@ -377,12 +376,7 @@ static void updateExtCasters(Extension& e, LumenState& S, const lumen::View& v) 
 			};
 			for (const lumen::IRect& q : reach) tilesIn(q, [&](int t) { if (!nearTile[(size_t)t]) { nearTile[(size_t)t] = 1; nearList.push_back(t); } });
 			std::sort(nearList.begin(), nearList.end());
-			const int nearCount = (int)nearList.size();
-			X.nearTiles = nearCount;
-			if (nearCount > 0) {
-				const double per = S.recheckSweepSec > 0 && dt > 0 ? (std::min)(1.0, dt / S.recheckSweepSec) : 1.0;
-				X.quota = (std::min)((double)nearCount, X.quota + nearCount * per);
-			}
+			X.nearTiles = (int)nearList.size();
 			// Looks at a tile again. One that changed has its neighbours looked at in the same frame, and so on: a floor taken
 			// away or a door goes at once and whole, not bit by bit (half a hole still closes a room). Within a limit of its own.
 			auto look = [&](int first) {
@@ -405,16 +399,46 @@ static void updateExtCasters(Extension& e, LumenState& S, const lumen::View& v) 
 						for (int nx = (std::max)(0, tx - 1); nx <= (std::min)(X.tilesX - 1, tx + 1); ++nx) follow.push_back(ny * X.tilesX + nx);
 				}
 			};
-			for (const lumen::IRect& q : areaAt) { if (msSince(t0) >= S.extRecheckMs) break; tilesIn(q, look); }
-			const auto t1 = std::chrono::steady_clock::now();
-			std::size_t k = (std::size_t)(std::lower_bound(nearList.begin(), nearList.end(), X.cursor) - nearList.begin());
-			for (int n = 0; n < nearCount && X.quota >= 1; ++n, ++k) {
-				if (n > 0 && msSince(t1) >= S.extRecheckMs) break;
+			const std::uint8_t* rows = reinterpret_cast<const std::uint8_t*>(m) + sizeof(sMask);
+			// one run of tiles next to each other: the mask words that differ mark every tile they reach into
+			auto compare = [&](int ty, int tx0, int tx1) {
+				const int x0 = (std::max)(0, (X.gx0 + tx0 * kExtTile) * C - X.ox), x1 = (std::min)(X.w, (X.gx0 + tx1 * kExtTile) * C - X.ox);
+				const int y0 = (std::max)(0, (X.gy0 + ty * kExtTile) * C - X.oy), y1 = (std::min)(X.h, (X.gy0 + (ty + 1) * kExtTile) * C - X.oy);
+				if (x0 >= x1) return;
+				const int b0 = x0 / 16 * 2, b1 = (std::min)(stride, (x1 + 15) / 16 * 2);   // whole 16-bit words: right for every bit layout
+				for (int y = y0; y < y1; ++y) {
+					const std::uint8_t* now = rows + (size_t)y * stride; std::uint8_t* was = X.seen.data() + (size_t)y * stride;
+					if (std::memcmp(now + b0, was + b0, (size_t)(b1 - b0)) == 0) continue;
+					for (int b = b0; b < b1; b += 2) {
+						const int n = (std::min)(2, b1 - b);
+						if (std::memcmp(now + b, was + b, (size_t)n) == 0) continue;
+						std::memcpy(was + b, now + b, (size_t)n);
+						const int off = X.ox - X.gx0 * C, t0x = (b * 8 + off) / span, t1x = (std::min)(X.tilesX - 1, (b * 8 + 15 + off) / span);
+						for (int tx = t0x; tx <= t1x; ++tx) {
+							const int t = ty * X.tilesX + tx;
+							if (!X.changed[(size_t)t]) { X.changed[(size_t)t] = 1; X.toRead.push_back(t); }
+						}
+					}
+				}
+			};
+			std::size_t k = (std::size_t)(std::lower_bound(nearList.begin(), nearList.end(), X.cursor * X.tilesX) - nearList.begin());
+			X.cursor = 0;
+			for (std::size_t n = 0; n < nearList.size();) {
 				if (k >= nearList.size()) k = 0;
-				const int t = nearList[k]; X.cursor = (t + 1) % total;
-				X.quota -= 1;
-				look(t);
+				const int t = nearList[k], ty = t / X.tilesX;
+				if (n > 0 && msSince(t0) >= S.extRecheckMs) { X.cursor = ty; break; }   // (the rest in the next frame)
+				std::size_t e1 = k + 1;
+				while (e1 < nearList.size() && nearList[e1] == nearList[e1 - 1] + 1 && nearList[e1] / X.tilesX == ty) ++e1;
+				compare(ty, t % X.tilesX, nearList[e1 - 1] % X.tilesX + 1);
+				n += e1 - k; k = e1;
 			}
+			// the tiles that changed are read again (those out of reach once a light reaches them)
+			std::size_t kept = 0;
+			for (const int t : X.toRead) {
+				if (nearTile[(size_t)t] == 1 && msSince(t0) < kFollowMs) look(t);
+				if (nearTile[(size_t)t] == 2) X.changed[(size_t)t] = 0; else X.toRead[kept++] = t;
+			}
+			X.toRead.resize(kept);
 		}
 		++it;
 	}

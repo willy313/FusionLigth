@@ -25,10 +25,10 @@ struct LumenState {
 	bool backdropPlatforms = true;   // platform backdrops cast shadows too
 	long backdropBudget = 20000;     // collision tests per tick at most
 	double backdropRecheckMs = 0.25; // time per frame for looking at read backdrops again (0 = never)
-	// Re-checks (backdrops, extension masks) go over the tiles in light reach once per recheckSweepSec, within the time
-	// caps; a calm scene then costs a few tiles a frame instead of the whole cap.
+	// Backdrops are looked at again in light reach once per recheckSweepSec, within the time cap; a calm scene then costs
+	// a few tiles a frame instead of the whole cap.
 	double recheckSweepSec = 0.5;
-	std::chrono::steady_clock::time_point bdLastRecheck{}, extLastRecheck{};
+	std::chrono::steady_clock::time_point bdLastRecheck{};
 	double bdRecheckMs = 0, bdTestUs = 0;   // last re-check's time; measured cost of one Fusion collision test
 	std::string backdropStatus = "waiting";
 	lumen::IRect bdBase{ 0, 0, 0, 0 };  // where backdrops can be read (the frame with the total mask, else the window)
@@ -129,8 +129,11 @@ struct LumenState {
 		int ox = 0, oy = 0, w = 0, h = 0;        // where the mask lies (frame pixels) and its size; a change re-reads it all
 		int gx0 = 0, gy0 = 0, tilesX = 0, tilesY = 0;
 		std::vector<std::array<std::uint64_t, 4>> tiles;   // solid cells per tile
-		int cursor = 0;                          // re-check: next tile
-		double quota = 0;                        // re-check pacing: tiles that may still be checked (carried over)
+		// the mask as last seen: comparing with it finds a change in the frame it is made
+		std::vector<std::uint8_t> seen; int stride = 0;
+		std::vector<std::uint8_t> changed;       // per tile: 1 = its part of the mask changed and it is still to be read
+		std::vector<int> toRead;                 // (those tiles)
+		int cursor = 0;                          // the tile row to go on comparing at (when the time was up)
 		int nearTiles = 0;                       // tiles within some light's reach, last frame
 		bool read = false;                       // read completely once
 		std::string note = "not read yet";

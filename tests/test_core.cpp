@@ -2685,6 +2685,34 @@ static void test_area_seed() {
 	}
 }
 
+// A piece of floor is taken away over a hidden room: nothing gets darker while the room fades in (the lit edge of the
+// floor that went, the open air over it, and the edges of the floor that stays), wherever the reported change ends.
+static void test_area_floor_opens() {
+	for (int hide = 0; hide < 2; ++hide) for (int top : { 160, 176 }) for (float depth : { 32.0f, 48.0f }) {
+		Engine e(640, 480, S(2));
+		auto cells = [&](int l, int t, int r, int b) { std::vector<std::pair<int, int>> v; const int C = e.grid().cell(); for (int y = t / C; y < b / C; ++y) for (int x = l / C; x < r / C; ++x) v.push_back({ x, y }); return v; };
+		const IRect all{ 0, 0, 640, 480 }, change{ 192, 128, 320, 256 };           // (whole tiles: more than the floor)
+		e.addLayerCells(0, cells(0, top, 192, 480), all); e.addLayerCells(0, cells(320, top, 640, 256), all); e.addLayerCells(0, cells(320, 256, 640, 480), all);
+		e.addLayerCells(0, cells(192, 400, 320, 480), all);
+		const auto floor = cells(192, top, 320, 256); e.addLayerCells(0, floor, change);
+		Light L = mk(1, 400, 100, 0); L.edge = depth; L.edgeFade = depth; e.setLight(L); e.setArea(1, 1); e.setAreaFill(1, 0.3f, hide != 0);
+		auto shot = [&](double dt) {
+			e.advanceTime(dt); e.render({ 0, 0, 640, 480 }); GpuFrame f; e.gpuFrame(f); std::vector<int> v;
+			for (int y = top - 30; y < top + 60; y += 2) for (int x = 150; x < 360; x += 6) v.push_back(255 - (int)(gpuReferencePixel(f, (int)(x / f.pixel), (int)(y / f.pixel)) >> 24));
+			return v;
+		};
+		shot(1); shot(1); auto was = shot(1); const auto before = was;
+		e.removeLayerCells(0, floor, change);
+		int drop = 0, dropLater = 0, jump = 0; bool first = true;
+		for (int k = 0; k < 24; ++k) {
+			const auto now = shot(first ? 0.0001 : 1.0 / 60);
+			for (size_t i = 0; i < now.size(); ++i) { drop = std::max(drop, before[i] - now[i]); if (first) jump = std::max(jump, now[i] - was[i]); else dropLater = std::max(dropLater, was[i] - now[i]); }
+			was = now; first = false;
+		}
+		CHECK(drop < 50 && jump < 90 && dropLater < 6 && e.areaFades().opened == 1);
+	}
+}
+
 static void test_bloom() {
 	float w[kGpuBloomLevels];
 	for (float size : { 0.0f, 8.0f, 20.0f, 64.0f, 100.0f, 256.0f, 9999.0f }) {
@@ -2704,7 +2732,7 @@ static void test_bloom() {
 }
 
 int main() {
-	test_dithering(); test_bloom(); test_color_mixing(); test_gi_leaks(); test_area_door_while_off(); test_area_seed();
+	test_dithering(); test_bloom(); test_color_mixing(); test_gi_leaks(); test_area_door_while_off(); test_area_seed(); test_area_floor_opens();
 	test_grid_counting(); test_grid_count_saturates(); test_open_light(); test_ambient(); test_shadow(); test_layers();
 	test_light_inside_caster();
 	test_light_against_wall(); test_bad_values(); test_threads_and_heights(); test_heights(); test_two_short_shadows(); test_short_shadow_gaps(); test_short_shadow_on_top(); test_lens_flare(); test_emissive(); test_covered_light(); test_culling_and_cache(); test_selective_invalidation();

@@ -876,7 +876,7 @@ int main() {
 			CHECK(x.lx->engine.areaFades().entered == fades);
 		} else {                                          // 320 pixels away from it, and staying there
 			x.lx->recheckSweepSec = 0;                     // (frames here are microseconds apart: no pacing)
-			int seen = all; for (int i = 0; i < 2000 && seen == all; ++i) { x.LumenHandle(); seen = left(); }
+			int seen = all; for (int i = 0; i < (kind ? 2000 : 1) && seen == all; ++i) { x.LumenHandle(); seen = left(); }   // (a mask: at once)
 			CHECK(seen == 0);                              // whole, in one frame
 			CHECK(x.lx->engine.darknessAtWorld(320, 340) < 128 && x.lx->engine.darknessAtWorld(110, 300) < 128);
 		}
