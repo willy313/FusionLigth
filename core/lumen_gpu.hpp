@@ -1449,9 +1449,19 @@ inline void gpuFlare(const GpuFrame& f, float wx, float wy, float through[3]) {
 }
 
 // What one lightmap pixel does to the picture below it, per colour channel: picture x mul + add. mul: the light that falls
-// there, the ambient light and every light added up in their colours (at most 1: the picture as drawn), dimmed by the
-// light in the air in front of it; add: that light in the air. dark: 0 (lit) to 1 (dark) whatever the colours are.
+// there, the ambient light and every light added up in their colours (white light at most 1: the picture as drawn; see
+// gpuExpose), dimmed by the light in the air in front of it; add: that light in the air. dark: 0 (lit) to 1 (dark)
+// whatever the colours are.
 struct GpuShade { float mul[3], add[3], dark; };
+// Light brighter than the picture as drawn: as bright as if each colour channel stopped at 1, but in the light's own
+// colour. (Stopping each channel alone turned an orange lamp white in its middle, with a pink ring, where there was some
+// ambient light, and coloured lights did not show at all in daylight.) One channel can so go over 1, at most to 2.
+inline void gpuExpose(float t[3]) {
+	static const float W[3] = { 0.3f, 0.6f, 0.1f };      // how bright each channel looks
+	float all = 0, kept = 0;
+	for (int c = 0; c < 3; ++c) { all += W[c] * t[c]; kept += W[c] * (std::min)(1.0f, t[c]); }
+	if (all > kept) for (int c = 0; c < 3; ++c) t[c] = (std::min)(2.0f, t[c] * kept / all);
+}
 inline GpuShade gpuReferenceShade(const GpuFrame& f, int i, int j, const GpuTiles* tiles = nullptr, const std::vector<float>* gi = nullptr,
                                   const std::vector<float>* area = nullptr) {
 	const float wx = f.originX + (i + 0.5f) * f.pixel, wy = f.originY + (j + 0.5f) * f.pixel;
@@ -1538,9 +1548,10 @@ inline GpuShade gpuReferenceShade(const GpuFrame& f, int i, int j, const GpuTile
 	o.dark = 1 - (std::min)(1.0f, f.ambient + lit);
 	// Dither against banding in the soft bounced light, only where something is drawn (none where the scene shows as it is).
 	const float grain = giHere && f.ditherSteps <= 0 && o.dark > 2 / 255.0f ? gpuDither(i, j) / 255.0f : 0.0f;
+	for (int c = 0; c < 3; ++c) sum[c] += f.ambient + (1 - f.ambient) * ((f.ambientColor >> (16 - 8 * c)) & 0xFF) / 255.0f;   // the darkness lets this much of the picture show
+	gpuExpose(sum);
 	for (int c = 0; c < 3; ++c) {
-		const float ambient = f.ambient + (1 - f.ambient) * ((f.ambientColor >> (16 - 8 * c)) & 0xFF) / 255.0f;   // the darkness lets this much of the picture show
-		o.mul[c] = (std::max)(0.0f, (std::min)(1.0f, ambient + sum[c]) - grain) * through[c];
+		o.mul[c] = (std::max)(0.0f, sum[c] - grain) * through[c];
 		o.add[c] = 1 - through[c];
 	}
 	return o;

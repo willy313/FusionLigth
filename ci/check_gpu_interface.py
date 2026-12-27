@@ -88,9 +88,9 @@ bloom_hlsl, bloom_d3d = rd("shaders/lumen_bloom.hlsl"), rd("extension/lumen_bloo
 need("int gDither;" in hlsl and "fc.dither = f.ditherSteps;" in d3d and "float ambR, ambG, ambB, frameW;" in d3d and "float gFrameW;" in hlsl and "INT dither; float frameH;" in d3d and "float gFrameH;" in hlsl and
      "fc.frameW = f.frameW; fc.frameH = f.frameH;" in d3d and "ac.outside = f.arOutside" in d3d and "gArQ.z <= 0 && GridOutside" in hlsl, "dithering steps and the frame's size in the frame constants; light spill outside the frame")
 show_hlsl, show_d3d = rd("shaders/lumen_show.hlsl"), rd("extension/lumen_show_d3d11.inl")
-need("static_assert(sizeof(Consts) == 32" in show_d3d and show_hlsl.index("gRect;") < show_hlsl.index("gSize;") < show_hlsl.index("gDots;") and '"ShowPS"' in asm and
-     "D3D11_BLEND_SRC1_COLOR" in show_d3d and "SV_Target1" in show_hlsl and "o.light = float4(max(0.0, min(1.0, ambient + sum) - grain) * through, dark);" in hlsl and "o.air = float4(1 - through, 0);" in hlsl,
-     "the light onto the frame: its constants, the two colours of its blend, and what the shading pass writes for it")
+need("static_assert(sizeof(Consts) == 32" in show_d3d and show_hlsl.index("gRect;") < show_hlsl.index("gSize;") < show_hlsl.index("gDots;") < show_hlsl.index("gScale;") and '"ShowPS"' in asm and
+     "t.SrcBlend = D3D11_BLEND_DEST_COLOR; t.DestBlend = D3D11_BLEND_SRC_COLOR;" in show_d3d and "o.light = float4(max(0.0, Expose(sum) - grain) * through, dark);" in hlsl and "o.air = float4(1 - through, " in hlsl and "float3(0.3, 0.6, 0.1)" in hlsl and "{ 0.3f, 0.6f, 0.1f }" in hpp,
+     "the light onto the frame: its constants, its blend, and what the shading pass writes for it")
 bayer = "<< 3 | a.y << 2 | (b.x ^ b.y) << 1 | b.y) + 0.5) / 16"
 need(bayer in hlsl and bayer in bloom_hlsl, "the dithering pattern: the same for light and bloom")
 need("static_assert(sizeof(Consts) == 64" in bloom_d3d and bloom_hlsl.index("gRect;") < bloom_hlsl.index("gTexel;") < bloom_hlsl.index("gFrom;") < bloom_hlsl.index("gStrength;") < bloom_hlsl.index("gWeights;") < bloom_hlsl.index("gSteps;") < bloom_hlsl.index("gPattern;") < bloom_hlsl.index("gView;") and

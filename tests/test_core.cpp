@@ -2579,10 +2579,9 @@ static void test_color_mixing() {
 		CHECK(grey(shown(e, 201, 201, 200), 200, 5) && grey(shown(e, 201, 201, 40), 40) && grey(shown(e, 201, 201, 0), 0));
 		e.removeLight(3); const Rgb y = shown(e, 201, 201, 200); CHECK(y.v[0] > 195 && y.v[1] > 195 && y.v[2] < 2);   // yellow
 	}
-	{   // a coloured light over white light or daylight changes nothing: it is fully lit; a second one of a colour adds to it
+	{   // a coloured light over a white one gives it a tinge; a second light of a colour adds to it
 		Engine e(400, 400, S(2)); light(e, 1, 0xFFFFFF); light(e, 2, 0xFF2000);
-		CHECK(grey(shown(e, 201, 201, 200), 200, 5));
-		Engine d(400, 400, S(2)); d.setAmbient(1); light(d, 2, 0xFF2000); CHECK(grey(shown(d, 201, 201, 200), 200));
+		const Rgb p = shown(e, 201, 201, 100); CHECK(p.v[0] > 125 && p.v[1] > 65 && p.v[1] < 100 && p.v[2] > 60);
 		Engine r(400, 400, S(2)); light(r, 1, 0xFF0000, 0.3f); const float one = shown(r, 201, 201, 200).v[0];
 		light(r, 2, 0xFF0000, 0.3f); CHECK(std::fabs(shown(r, 201, 201, 200).v[0] - 2 * one) < 3 && shown(r, 201, 201, 200).v[1] < 1);
 	}
@@ -2595,11 +2594,21 @@ static void test_color_mixing() {
 		const Rgb dark = shown(e, 390, 390, 200); CHECK(std::fabs(dark.v[0] - 40) < 2 && std::fabs(dark.v[2] - 200) < 2 && grey(shown(e, 390, 390, 0), 0));
 		light(e, 1, 0xFFFFFF, 1.5f); float before = -1, jump = 0;
 		for (int x = 21; x < 380; x += 2) { const float v = shown(e, (float)x, 201, 200).v[0]; if (before >= 0) jump = std::max(jump, std::fabs(v - before)); before = v; }
-		CHECK(jump < 10 && grey(shown(e, 201, 201, 200), 200));
+		const Rgb mid = shown(e, 201, 201, 200); CHECK(jump < 10 && mid.v[0] > 170 && mid.v[0] < 200 && mid.v[2] > 200);   // nearly white, some of the blue in it
 	}
 	{   // light in the air: one white haze covers its share, more of them brighten on, never at once to solid white
 		Engine e(400, 400, S(2)); float last = 0;
 		for (int n = 1; n <= 3; ++n) { light(e, n, 0xFFFFFF); e.setHaze(n, 0.5f); const float v = shown(e, 201, 201, 0).v[0]; CHECK(std::fabs(v - 255 * (1 - std::pow(0.5f, (float)n))) < 6 && v > last); last = v; }
+	}
+	{   // bright surroundings: a coloured light keeps its colour and does not darken; white light changes nothing in daylight
+		Engine e(400, 400, S(2)); auto lum = [](const Rgb& p) { return 0.3f * p.v[0] + 0.6f * p.v[1] + 0.1f * p.v[2]; };
+		e.setAmbient(1); light(e, 1, 0xFFFFFF, 2); CHECK(grey(shown(e, 201, 201, 120), 120));
+		light(e, 1, 0xFF0000, 1.5f); Rgb p = shown(e, 201, 201, 120); CHECK(p.v[0] > p.v[1] * 1.9f && std::fabs(p.v[1] - p.v[2]) < 1 && std::fabs(lum(p) - 120) < 1);
+		e.setAmbient(0.45f); e.setAmbientColor(0x2040A0); light(e, 1, 0xFFA030, 1.5f);
+		p = shown(e, 201, 201, 120); CHECK(p.v[0] > p.v[1] + 10 && p.v[1] > p.v[2] + 10 && lum(p) > 118);
+		float before = 0; bool steady = true;           // brighter all the way to its middle
+		for (int x = 103; x <= 201; x += 2) { const float v = lum(shown(e, (float)x, 201, 120)); steady = steady && v >= before - 0.5f; before = v; }
+		CHECK(steady);
 	}
 	{   // "Colored lights" off: lights, haze, dust and flares are all white; the ambient colour stays
 		Engine e(400, 400, S(2)); light(e, 1, 0xFF2000, 0.5f); e.setHaze(1, 0.4f); e.setLensFlare(1, 0.5f, 60, 6);

@@ -782,8 +782,15 @@ float Dust(uint row, float2 w)
 struct Shade
 {
 	float4 light : SV_Target0;   // rgb: the picture is multiplied by it; a: how dark it is, whatever the colours are
-	float4 air : SV_Target1;     // rgb: haze, dust and lens flares, added (the target is only bound while something makes any)
+	float4 air : SV_Target1;     // rgb: haze, dust and lens flares, added; a: the most of the three (bound only while something makes any)
 };
+// gpuExpose: light brighter than the picture as drawn, as bright as if each channel stopped at 1, in the light's own colour.
+float3 Expose(float3 t)
+{
+	const float3 W = float3(0.3, 0.6, 0.1);
+	const float all = dot(t, W), kept = dot(min(1.0, t), W);
+	return all > kept ? min(2.0, t * kept / all) : t;
+}
 // One light's brightness and colour.
 void AddLight(float v, float3 rgb, inout float lit, inout float3 sum) { lit += v; sum += v * (gTint == 0 ? float3(1, 1, 1) : rgb); }
 
@@ -885,9 +892,9 @@ Shade PSMain(float4 pos : SV_Position)
 	const float dark = 1 - min(1.0, gAmbient + lit);
 	// dither against banding in the soft bounced light, only where something is drawn
 	const float grain = giHere && gDither <= 0 && dark > 2 / 255.0 ? Dither(floor(pos.xy)) / 255.0 : 0;
-	const float3 ambient = gAmbient + (1 - gAmbient) * gAmbientColor;   // the darkness lets this much of the picture show
-	o.light = float4(max(0.0, min(1.0, ambient + sum) - grain) * through, dark);
-	o.air = float4(1 - through, 0);
+	sum += gAmbient + (1 - gAmbient) * gAmbientColor;   // the darkness lets this much of the picture show
+	o.light = float4(max(0.0, Expose(sum) - grain) * through, dark);
+	o.air = float4(1 - through, 1 - min(through.r, min(through.g, through.b)));
 	return o;
 }
 
