@@ -37,7 +37,7 @@ need('"AreaSeedPS"' in asm and '"AreaStepPS"' in asm and '"AreaBlurPS"' in asm a
      "area light shaders compiled; smoothing passes as in the reference")
 need("L.spill * 255.0f" in d3d and "<< 24);   // light spill" in d3d and "(L.c.y >> 24) & 0xFF" in hlsl, "light spill strength packed above the haze (bits 24-31 of the solid mask)")
 need("PSGetConstantBuffers(0, 7, psCB)" in d3d and "PSSetConstantBuffers(0, 7, psCB)" in d3d, "the 7 constant buffers used are saved and restored")
-need("SHAPE_EMISSIVE = 4" in hpp and "(L.c.z & 0xFF) == 4" in hlsl and "(l.emissive ? 4u : 0u)" in d3d and "(fl & 4) != 0" in hlsl and
+need("SHAPE_EMISSIVE = 4" in hpp and "(L.c.z & 7) == 4" in hlsl and "(l.emissive ? 4u : 0u)" in d3d and "(fl & 4) != 0" in hlsl and
      "e[8] = l.emitRadius; e[9] = l.emitScale; e[10] = l.glow;" in d3d, "emissive lights: shape 4, their shape image flagged 4 in layer 0, its values in entry 2")
 need("cbuffer Flares : register(b6)" in hlsl and "uint gFlareCount;" in hlsl and "UINT flareCount;" in d3d and "kGpuMaxFlares" in d3d and "constexpr int kGpuMaxFlares = 16;" in hpp and "float4 gFlare[32];" in hlsl,
      "lens flares: 2 float4 per flare at b6, count in the frame constants, on both sides")
@@ -48,6 +48,8 @@ need("cbuffer LightFx : register(b5)" in hlsl and "float4 gFx[%d];" % (int(re.se
 for fn in ("73856093u", "0x7feb352du", "0x846ca68bu", "0x2c1b3c6du", "0x297a2d39u", "0.15 + 0.7 * r0", "0.75 * pixel" , "(2 * p - 1) * 1.5"):
     need(fn in re.sub(r"(\d)f\b", r"\1", hpp) and fn.replace("pixel", "gPixel") in hlsl, "haze streaks and dust: the shader and gpuDust / gpuStreaks agree (%s)" % fn)
 need("c[3]) + 0.5f) << 24" in d3d and "(a - 1) / 254.0" in hlsl and "(a - 1) / 254.0f" in hpp and "f.arHide ? 4 : 0" in d3d, "area fill alpha: 0 wall, 1 + 254 x hiding cover, the same on both sides")
+need("(UINT)(L.inFill * 31 + 0.5f) << 3" in d3d and "((L.c.z >> 3) & 31) / 31.0" in hlsl and "lightInFill(f, *L) * 31) / 31" in rd("core/lumen.cpp"),
+     "how far a light is inside a hiding fill: 5 bits above the shape")
 need("soft shadow" in hlsl and "(L.c.x >> 24)" in hlsl and "<< 24)" in d3d, "soft shadow size packed above the colour")
 tile = re.search(r"constexpr int kGpuTile = (\d+);", hpp)
 need(tile and ("static const uint TILE = %s;" % tile.group(1)) in hlsl, "shader TILE must equal kGpuTile")
@@ -101,7 +103,7 @@ need("int gDepthScale;" in hlsl and "float gDepthSmooth;" in hlsl and "INT depth
 need("(L.c.z >> 24)" in hlsl and "L.edgeFade)) << 24)" in d3d and "gc.depthFade = f.giDepthFade" in d3d and "DepthPoints(w, gGiQ.x, gGiQ.z" in hlsl and "ac.depthFade = f.arDepthFade" in d3d and "DepthPoints(w, gArP.z, gArQ.y" in hlsl,
      "fade of the depth into walls: per light in bits 24-31 of the shape word, for the fills beside their depths")
 
-need("(L.c.z & 0xFF) == 3" in hlsl and "L.c.z & 0xFF;" in hlsl, "the shape is the low byte of c.z (the image record above it)")
+need("(L.c.z & 7) == 3" in hlsl and "L.c.z & 7;" in hlsl, "the shape is bits 0-2 of c.z (the image record above it)")
 need("0x8000u" in hpp and "1u << (std::min)(14" in hpp, "layer bits: 15 Lumen layers + backdrops in 16 bits")
 if errs:
     print("gpu interface FAILED:"); [print(" -", e) for e in errs]; sys.exit(1)

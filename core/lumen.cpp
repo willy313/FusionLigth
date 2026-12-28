@@ -565,6 +565,7 @@ void Engine::gpuFrame(GpuFrame& f) {
 		for (const GpuLight& g : f.lights) if (g.area > 0 && g.areaHide) f.arHide = true;
 		if (region) fillAreaRegions(f);
 		else { regions_.clear(); regionCache_.reset(); regionFrom_.reset(); regionTime_.reset(); areaChanged_.clear(); }
+		if (f.arHide) for (GpuLight& g : f.lights) if (const Light* L = find(g.id)) g.inFill = std::round(lightInFill(f, *L) * 31) / 31;
 	}
 	// Lens flares (after the area fill: a light hidden outside an area light's fill has none): how much of the light's
 	// middle shows (3 x 3 points a cell apart: walls, and objects as high as the light or higher, cover it; its own object
@@ -1475,6 +1476,34 @@ float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) con
 	const float C = (float)grid_.cell(), soft = C * 0.5f;
 	const Caster* ignore = nullptr;
 	if (ignoreCaster) { auto it = casters_.find(ignoreCaster); if (it != casters_.end()) ignore = &it->second; }
+	auto inWall = [&](float px, float py) { return levelSolidAt(px, py, nullptr, ignore); };
+	// (the smoothing of the walls' depth map is left out here: a small difference, and slow to work out for one point)
+	auto deepest = [&](float depth, float fade, const std::function<float(float, float)>& at) {   // inside a wall: from open space within depth
+		if (!inWall(x, y)) return at(x, y);
+		float v = 0;
+		const int k = std::max(1, (int)std::ceil(depth / (24.0f * C)));   // (deep: coarser cells, not a longer search)
+		const float cs = C * k;
+		auto solid = [&](int cx, int cy) {
+			for (int j = cy * k; j < (cy + 1) * k; ++j)
+				for (int i = cx * k; i < (cx + 1) * k; ++i)
+					if (i < 0 || j < 0 || i >= grid_.cellsWide() || j >= grid_.cellsHigh() || inWall((i + 0.5f) * C, (j + 0.5f) * C)) return true;
+			return false;
+		};
+		const int steps = (int)std::ceil(depth / cs), cx = (int)std::floor(x / cs), cy = (int)std::floor(y / cs);
+		auto near4 = [&](int q, int& dx, int& dy) { return gpuNearestOpen(solid, cx, cy, (q & 1) ? -1 : 1, (q & 2) ? -1 : 1, steps, dx, dy); };
+		gpuFromOpenSpace(cs, x, y, depth, fade, -1, near4, [&](float px, float py, float k) { v = std::max(v, at(px, py) * k); });
+		return v;
+	};
+	auto walls = [this](GpuFrame& f) {               // (the grids' samples look at the walls round the point)
+		f.cell = (float)grid_.cell(); f.maskX = f.maskY = 0; f.maskW = grid_.cellsWide(); f.maskH = grid_.cellsHigh();
+		f.fillMask = [this](int cx, int cy, int w, int h, std::uint16_t* out) { fillGpuMask(cx, cy, w, h, out); };
+	};
+	GpuFrame q = levelArea_; q.arNow = (float)time_; walls(q);
+	// an area light that hides the light outside its fill (see gpuReferenceShade): in a wall each light by itself
+	const bool hide = q.arHide && q.arRegion && !q.arRegion->empty(), wall = inWall(x, y), hideInWall = hide && wall;
+	float cover = 1;
+	if (hideInWall) cover = std::max(gpuRegionCover(q, x, y), deepest(q.arDepth, 0, [&](float px, float py) { return gpuRegionCover(q, px, py); }));
+	auto shown = [&](float px, float py) { return hideInWall ? gpuRegionCover(q, px, py) : 1.0f; };
 	float lit = 0;
 	for (const auto& kv : lights_) {
 		const Light& L = kv.second;
@@ -1525,31 +1554,14 @@ float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) con
 		if (vis <= 0) continue;
 		float prgb[3];
 		const float img = lightImageFactor(sp, lay, dx, dy, prgb);
-		lit += std::min(1.0f, std::max(0.0f, L.brightness * shape * vis * img));
+		float v = std::min(1.0f, std::max(0.0f, L.brightness * shape * vis * img));
+		if (hideInWall && L.shadows && v > 0) {      // (as gpuLightCover)
+			float ex, ey;
+			gpuWallEntry(L.x, L.y, x, y, dist, ray(ang), C, ex, ey);
+			v *= gpuRegionCover(q, ex, ey, lightInFill(q, L));
+		} else if (hideInWall) v *= cover;
+		lit += v;
 	}
-	auto inWall = [&](float px, float py) { return levelSolidAt(px, py, nullptr, ignore); };
-	// (the smoothing of the walls' depth map is left out here: a small difference, and slow to work out for one point)
-	auto deepest = [&](float depth, float fade, const std::function<float(float, float)>& at) {   // inside a wall: from open space within depth
-		if (!inWall(x, y)) return at(x, y);
-		float v = 0;
-		const int k = std::max(1, (int)std::ceil(depth / (24.0f * C)));   // (deep: coarser cells, not a longer search)
-		const float cs = C * k;
-		auto solid = [&](int cx, int cy) {
-			for (int j = cy * k; j < (cy + 1) * k; ++j)
-				for (int i = cx * k; i < (cx + 1) * k; ++i)
-					if (i < 0 || j < 0 || i >= grid_.cellsWide() || j >= grid_.cellsHigh() || inWall((i + 0.5f) * C, (j + 0.5f) * C)) return true;
-			return false;
-		};
-		const int steps = (int)std::ceil(depth / cs), cx = (int)std::floor(x / cs), cy = (int)std::floor(y / cs);
-		auto near4 = [&](int q, int& dx, int& dy) { return gpuNearestOpen(solid, cx, cy, (q & 1) ? -1 : 1, (q & 2) ? -1 : 1, steps, dx, dy); };
-		gpuFromOpenSpace(cs, x, y, depth, fade, -1, near4, [&](float px, float py, float k) { v = std::max(v, at(px, py) * k); });
-		return v;
-	};
-	auto walls = [this](GpuFrame& f) {               // (the grids' samples look at the walls round the point)
-		f.cell = (float)grid_.cell(); f.maskX = f.maskY = 0; f.maskW = grid_.cellsWide(); f.maskH = grid_.cellsHigh();
-		f.fillMask = [this](int cx, int cy, int w, int h, std::uint16_t* out) { fillGpuMask(cx, cy, w, h, out); };
-	};
-	GpuFrame q = levelArea_; q.arNow = (float)time_; walls(q);
 	if (onlyLight < 0) {
 		// area lights' fill and light spill (as the shader's fillAt), then bounced light
 		const bool region = q.arRegion && !q.arRegion->empty() && q.arW > 0;
@@ -1559,20 +1571,31 @@ float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) con
 			lit += deepest(q.arDepth, q.arDepthFade, [&](float px, float py) {
 				float c[3];
 				const float v1 = spill ? gpuAreaValue(sf, spillCopy_.data, px, py, c) : 0.0f, v2 = region ? gpuRegionValue(q, px, py, c) : 0.0f;
-				return std::min(1.0f, v1 + v2);
+				return std::min(1.0f, v1 + v2) * shown(px, py);
 			});
 		}
 		if (!giCopy_.data.empty() && giCopy_.strength > 0) {
 			GpuFrame gf; gf.giX = giCopy_.x; gf.giY = giCopy_.y; gf.giW = giCopy_.w; gf.giH = giCopy_.h; gf.giCell = giCopy_.cell; walls(gf);
 			lit += deepest(giCopy_.depth, giCopy_.depthFade, [&](float px, float py) {
 				float s4[4]; gpuGiSample(gf, giCopy_.data, px, py, s4);
-				return s4[3] > 0 ? std::min(1.0f, giCopy_.strength * s4[3]) : 0.0f;
+				return s4[3] > 0 ? std::min(1.0f, giCopy_.strength * s4[3]) * shown(px, py) : 0.0f;
 			});
 		}
 	}
-	if (q.arHide && q.arRegion && !q.arRegion->empty())    // hidden outside the fill (walls: outside the reach of its depth)
-		lit *= std::max(gpuRegionCover(q, x, y), deepest(q.arDepth, 0, [&](float px, float py) { return gpuRegionCover(q, px, py); }));
+	if (hide && !wall) lit *= gpuRegionCover(q, x, y);
 	return std::min(1.0f, (onlyLight < 0 ? ambient_ : 0.0f) + lit);
+}
+
+float Engine::lightInFill(const GpuFrame& f, const Light& L) const {
+	if (L.area > 0 && L.areaHide) return 1;
+	const OwnCells o = ownObjectCells(L);
+	if (!o.any()) return gpuRegionCover(f, L.x, L.y);
+	// on an object that casts shadows: the open space at its sides (its cells count as walls)
+	const float C = (float)grid_.cell(), l = o.x0 * C - 1, r = o.x1 * C + 1, t = o.y0 * C - 1, b = o.y1 * C + 1;
+	const float at[4][2] = { { l, (t + b) / 2 }, { r, (t + b) / 2 }, { (l + r) / 2, t }, { (l + r) / 2, b } };
+	float v = 0;
+	for (const auto& p : at) if (!gpuInAnyWall(f, p[0], p[1])) v = std::max(v, gpuRegionCover(f, p[0], p[1]));
+	return v;
 }
 
 OwnCells Engine::ownObjectCells(const Light& L) const {

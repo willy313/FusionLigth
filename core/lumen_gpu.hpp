@@ -340,6 +340,7 @@ struct GpuLight {
 	float haze = 0;                      // haze veil, 0..1 in steps of 1/255
 	float area = 0;                      // area light (the whole enclosed space, filled on the processor), 0..1 in steps of 1/255
 	bool areaHide = false;               // area light: all light outside its fill is hidden
+	float inFill = 1;                    // with such an area light: how far this light is inside the fill, 0..1 in steps of 1/31
 	float spill = 0;                     // light spill (within the radius, by walking), 0..1 in steps of 1/255
 	// haze streaks and dust (lightFx in lumen.cpp, notes above fxHash): 16 values, all 0 when the light has neither (the card then skips them)
 	float fx[16] = {};
@@ -1308,8 +1309,8 @@ inline float gpuRegionValue(const GpuFrame& f, float wx, float wy, float rgb[3])
 	return (std::min)(1.0f, m);
 }
 // How much of frame pixel (wx, wy) is inside a fill that hides the light outside it (0..1): cubic over the open cells,
-// walls left out (so the walls round the lit room keep their light).
-inline float gpuRegionCover(const GpuFrame& f, float wx, float wy) {
+// walls left out (none: the answer where there are only walls).
+inline float gpuRegionCover(const GpuFrame& f, float wx, float wy, float none = 0.0f) {
 	if (!f.arRegion || f.arRegion->empty()) return 1;
 
 	const float u = wx / f.arCell - f.arX - 0.5f, v = wy / f.arCell - f.arY - 0.5f;
@@ -1325,7 +1326,25 @@ inline float gpuRegionCover(const GpuFrame& f, float wx, float wy) {
 			const float w = wxs[i] * wys[j];
 			tw += w; o += w * (a - 1) / 254.0f;
 		}
-	return tw > 0.0001f ? (std::min)(1.0f, (std::max)(0.0f, o / tw)) : 0.0f;
+	return tw > 0.0001f ? (std::min)(1.0f, (std::max)(0.0f, o / tw)) : none;
+}
+// Where a light's way from (lx, ly) towards the wall point (wx, wy), dist away, goes into the wall (hit: where its shadow ray
+// ends): the last point before it. The light in that wall is hidden or not as it is there: a wall can have the lit room on
+// one side and a hidden one on the other, and each light belongs to the side it comes from.
+inline void gpuWallEntry(float lx, float ly, float wx, float wy, float dist, float hit, float cell, float& ex, float& ey) {
+	const float t = dist > 0 ? (std::max)(0.0f, (std::min)(hit, dist) - cell * 0.5f) / dist : 0.0f;
+	ex = lx + (wx - lx) * t; ey = ly + (wy - ly) * t;
+}
+// How much of light L is seen in the wall at (wx, wy) with an area light that hides the light outside its fill. here: the
+// wall's own answer (gpuReferenceShade), for a light without shadows. Where only walls are round the way into the wall
+// (inside the object the light is on, which casts shadows): as much as the light itself is inside the fill.
+inline float gpuLightCover(const GpuFrame& f, const GpuLight& L, float wx, float wy, float here) {
+	if (L.rays <= 0) return here;
+	const float dx = wx - L.x, dy = wy - L.y, kPi = 3.14159265358979f;
+	const float fpos = (std::atan2(dy, dx) + kPi) * L.rays / (2 * kPi), k0 = std::floor(fpos);
+	float ex, ey;
+	gpuWallEntry(L.x, L.y, wx, wy, std::sqrt(dx * dx + dy * dy), (std::min)(gpuRayAt(L.hits, L.rays, k0), gpuRayAt(L.hits, L.rays, k0 + 1)), f.cell, ex, ey);
+	return gpuRegionCover(f, ex, ey, L.inFill);
 }
 // The fill at frame pixel (wx, wy): brightness (0..1) and colour; it fades out over the last arFade pixels of walking.
 inline float gpuAreaValue(const GpuFrame& f, const std::vector<float>& g, float wx, float wy, float rgb[3]) {
@@ -1471,19 +1490,7 @@ inline GpuShade gpuReferenceShade(const GpuFrame& f, int i, int j, const GpuTile
 		lit += v;
 		for (int c = 0; c < 3; ++c) sum[c] += v * (f.tint ? rgb[c] : 1.0f);
 	};
-	std::uint32_t first = 0, count = (std::uint32_t)(std::min)((size_t)kGpuMaxLights, f.lights.size());
-	if (tiles) { const size_t ti = (size_t)(j / kGpuTile) * tiles->tilesX + (i / kGpuTile); first = tiles->ranges[ti * 2]; count = tiles->ranges[ti * 2 + 1]; }
-	for (std::uint32_t q = 0; q < count; ++q) {
-		const GpuLight& L = f.lights[tiles ? tiles->indices[first + q] : q];
-		float rgb[3];
-		const float v = gpuLightValue(f, L, wx, wy, rgb);
-		if (v <= 0) continue;
-		add(v, rgb);
-		if (L.haze > 0) gpuAddAir(L.haze * v * gpuStreaks(L, wx, wy), f.tint ? rgb : white, through);              // haze: lit parts only
-		if (L.fx[1] > 0) gpuAddAir(L.fx[1] * v * gpuDust(L, wx, wy, f.pixel), f.tint ? rgb : white, through);      // dust: lit specks
-	}
-	bool giHere = false;
-	const bool inside = f.depthSteps > 0 && gpuInAnyWall(f, wx, wy);
+	const bool wall = gpuInAnyWall(f, wx, wy), inside = f.depthSteps > 0 && wall;
 	if (inside && !f.depthRef) f.depthRef = gpuReferenceDepth(f);
 	const float cd = f.cell * f.depthScale, smooth = inside ? gpuDepthSmooth(f, wx, wy) : -1.0f;
 	auto nearest = [&](int k, int& dx, int& dy) {   // (from the walls' depth map)
@@ -1493,11 +1500,47 @@ inline GpuShade gpuReferenceShade(const GpuFrame& f, int i, int j, const GpuTile
 		dx = v & 0xFF; dy = v >> 8;
 		return v != kDepthNone;
 	};
+	auto fillAt = [&](float px, float py, float c[3]) {   // light spill and area light, the brighter one's colour
+		float c1[3] = { 1, 1, 1 }, c2[3] = { 1, 1, 1 };
+		const float v1 = area && !area->empty() ? gpuAreaValue(f, *area, px, py, c1) : 0.0f, v2 = gpuRegionValue(f, px, py, c2);
+		const float* cc = v1 >= v2 ? c1 : c2;
+		c[0] = cc[0]; c[1] = cc[1]; c[2] = cc[2];
+		return (std::min)(1.0f, v1 + v2);
+	};
+	// An area light may hide the light outside its fill. In open space everything there is scaled by how far it is inside (see
+	// below). In a wall each light is, by the place it comes into the wall from; cover: the open space nearest to it.
+	const bool hideInWall = f.arHide && wall;
+	float cover = hideInWall ? gpuRegionCover(f, wx, wy) : 1.0f;
+	if ((area && !area->empty()) || (f.arRegion && !f.arRegion->empty())) {   // area lights: their fill, added like one more light, in its colour
+		float rgb[3] = { 1, 1, 1 }, v = 0;
+		if (!wall) v = fillAt(wx, wy, rgb);
+		else gpuFromOpenSpace(cd, wx, wy, f.arDepth, f.arDepthFade, smooth, nearest, [&](float px, float py, float k) {
+			const float in = hideInWall ? gpuRegionCover(f, px, py) : 1.0f;
+			float c[3]; const float t = fillAt(px, py, c) * k * in;
+			if (t > v) { v = t; rgb[0] = c[0]; rgb[1] = c[1]; rgb[2] = c[2]; }
+			cover = (std::max)(cover, in);
+		});
+		if (v > 0) add(v, rgb);
+	}
+	std::uint32_t first = 0, count = (std::uint32_t)(std::min)((size_t)kGpuMaxLights, f.lights.size());
+	if (tiles) { const size_t ti = (size_t)(j / kGpuTile) * tiles->tilesX + (i / kGpuTile); first = tiles->ranges[ti * 2]; count = tiles->ranges[ti * 2 + 1]; }
+	for (std::uint32_t q = 0; q < count; ++q) {
+		const GpuLight& L = f.lights[tiles ? tiles->indices[first + q] : q];
+		float rgb[3];
+		float v = gpuLightValue(f, L, wx, wy, rgb);
+		if (v > 0 && hideInWall) v *= gpuLightCover(f, L, wx, wy, cover);
+		if (v <= 0) continue;
+		add(v, rgb);
+		if (L.haze > 0) gpuAddAir(L.haze * v * gpuStreaks(L, wx, wy), f.tint ? rgb : white, through);              // haze: lit parts only
+		if (L.fx[1] > 0) gpuAddAir(L.fx[1] * v * gpuDust(L, wx, wy, f.pixel), f.tint ? rgb : white, through);      // dust: lit specks
+	}
+	bool giHere = false;
 	if (gi && !gi->empty() && f.giStrength > 0) {   // bounced light: added like one more light, in its colour
 		float s4[4] = { 0, 0, 0, 0 };
-		if (!gpuInAnyWall(f, wx, wy)) gpuGiSample(f, *gi, wx, wy, s4);
+		if (!wall) gpuGiSample(f, *gi, wx, wy, s4);
 		else gpuFromOpenSpace(cd, wx, wy, f.giDepth, f.giDepthFade, smooth, nearest, [&](float px, float py, float k) {
 			float t4[4]; gpuGiSample(f, *gi, px, py, t4);
+			if (hideInWall) k *= gpuRegionCover(f, px, py);
 			if (t4[3] * k > s4[3]) for (int c = 0; c < 4; ++c) s4[c] = t4[c] * k;
 		});
 		if (s4[3] > 0) {
@@ -1506,26 +1549,8 @@ inline GpuShade gpuReferenceShade(const GpuFrame& f, int i, int j, const GpuTile
 			giHere = true;
 		}
 	}
-	auto fillAt = [&](float px, float py, float c[3]) {   // light spill and area light, the brighter one's colour
-		float c1[3] = { 1, 1, 1 }, c2[3] = { 1, 1, 1 };
-		const float v1 = area && !area->empty() ? gpuAreaValue(f, *area, px, py, c1) : 0.0f, v2 = gpuRegionValue(f, px, py, c2);
-		const float* cc = v1 >= v2 ? c1 : c2;
-		c[0] = cc[0]; c[1] = cc[1]; c[2] = cc[2];
-		return (std::min)(1.0f, v1 + v2);
-	};
-	float cover = 0;   // (in a wall: how far the open space it takes its light from is inside a fill that hides the rest)
-	if ((area && !area->empty()) || (f.arRegion && !f.arRegion->empty())) {   // area lights: their fill, added like one more light, in its colour
-		float rgb[3] = { 1, 1, 1 }, v = 0;
-		if (!gpuInAnyWall(f, wx, wy)) v = fillAt(wx, wy, rgb);
-		else gpuFromOpenSpace(cd, wx, wy, f.arDepth, f.arDepthFade, smooth, nearest, [&](float px, float py, float k) {
-			float c[3]; const float t = fillAt(px, py, c) * k;
-			if (t > v) { v = t; rgb[0] = c[0]; rgb[1] = c[1]; rgb[2] = c[2]; }
-			if (f.arHide) cover = (std::max)(cover, gpuRegionCover(f, px, py));
-		});
-		if (v > 0) add(v, rgb);
-	}
-	if (f.arHide) {   // an area light hides the light outside its fill: everything lit is scaled by how far it is inside
-		const float k = (std::max)(cover, gpuRegionCover(f, wx, wy));
+	if (f.arHide && !wall) {   // an area light hides the light outside its fill: everything lit is scaled by how far it is inside
+		const float k = gpuRegionCover(f, wx, wy);
 		lit *= k;
 		for (int c = 0; c < 3; ++c) { sum[c] *= k; through[c] = 1 - (1 - through[c]) * k; }
 	}

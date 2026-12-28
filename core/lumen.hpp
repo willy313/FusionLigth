@@ -447,6 +447,7 @@ private:
 	// (if it casts shadows on the light's layer); else none (a light placed by events inside an object is covered by it:
 	// lightCovered). Clamped to 127 cells around the light (OwnCells).
 	OwnCells ownObjectCells(const Light& L) const;
+	float lightInFill(const GpuFrame& f, const Light& L) const;   // how far it is inside a fill that hides the light outside (GpuLight::inFill)
 	static bool sameShape(const Light& a, const Light& b);
 	// (the light images are not compared: the graphics card applies them while shading, so a new frame needs no new rays)
 	bool cacheMatches(const Cache& c, const Light& L) const {   // the rays still fit the light (images do not change them)

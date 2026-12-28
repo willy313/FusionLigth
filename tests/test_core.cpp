@@ -2717,6 +2717,50 @@ static void test_area_floor_opens() {
 	}
 }
 
+// An area light that hides the light outside its fill, and a floor with a hidden room below it: a light in that room moves,
+// and nothing of it is seen in the floor, however deep light goes into walls, bounced light and light spill included. The
+// light in the lit room reaches as far into the floor as without hiding, also under the object it is attached to.
+static void test_area_hides_in_walls() {
+	const View V{ 0, 0, 640, 480 };
+	auto picture = [](Engine& e, const View& V) {
+		e.render(V); GpuFrame f; e.gpuFrame(f);
+		std::vector<float> gi, ar; std::vector<int> v;
+		if (f.giStrength > 0) gpuReferenceGi(f, gi);
+		if (f.arSteps > 0) gpuReferenceArea(f, ar);
+		for (int y = 150; y < 330; y += 3) for (int x = 30; x < 610; x += 7) v.push_back(255 - (int)(gpuReferencePixel(f, (int)(x / f.pixel), (int)(y / f.pixel), nullptr, gi.empty() ? nullptr : &gi, ar.empty() ? nullptr : &ar) >> 24));
+		return v;
+	};
+	auto worst = [](const std::vector<int>& a, const std::vector<int>& b) { int w = 0; for (size_t i = 0; i < a.size(); ++i) w = std::max(w, std::abs(a[i] - b[i])); return w; };
+	for (int thick : { 16, 48 }) for (float depth : { 12.0f, 40.0f, 100.0f }) for (int extra = 0; extra < 4; ++extra) {
+		auto room = [&](Engine& e) {                    // the lit room above y 200, the hidden one below the floor
+			e.addObstacle(0, { 0, 0, 640, 20 }); e.addObstacle(0, { 0, 0, 20, 480 }); e.addObstacle(0, { 620, 0, 640, 480 }); e.addObstacle(0, { 0, 460, 640, 480 });
+			e.addObstacle(0, { 0, 200, 640, 200 + thick });
+			Light a = mk(1, 150, 150, 200, 0, 0.5f); a.edge = depth; a.edgeFade = depth; e.setLight(a); e.setArea(1, 0.4f); e.setAreaFill(1, 0, true);
+			if (extra == 1) e.setGlobalIllumination(0.8f, 128);
+		};
+		Engine e(640, 480, S(2)); room(e);
+		const auto alone = picture(e, V);
+		int seen = 0, level = 0;
+		for (float x : { 100.0f, 331.0f, 560.0f }) {
+			Light b = mk(2, x, 260.0f + thick, 260); b.edge = depth; b.edgeFade = extra == 3 ? 0 : depth; b.shadowSoftness = extra == 3 ? 20.0f : 0.0f; e.setLight(b); if (extra == 2) e.setSpill(2, 1);
+			seen = std::max(seen, worst(picture(e, V), alone));
+			for (float y = 200.0f + thick - 14; y < 200 + thick; y += 4) level = std::max(level, (int)(255 * e.lightLevel(x, y, 2) + 0.5f));
+		}
+		CHECK(seen == 0 && level == 0);
+	}
+	for (float depth : { 12.0f, 40.0f }) {   // the light's own object standing on the floor, and its light in it
+		std::vector<int> shot[2];
+		for (int k = 0; k < 2; ++k) {
+			Engine e(640, 480, S(2));
+			e.addObstacle(0, { 0, 0, 640, 20 }); e.addObstacle(0, { 0, 0, 20, 480 }); e.addObstacle(0, { 620, 0, 640, 480 }); e.addObstacle(0, { 0, 200, 640, 480 });
+			e.addCaster(77, 0); e.updateCastersRects([](long, IRect& q) { q = { 284, 136, 348, 200 }; return true; });
+			Light a = mk(1, 316, 168, 200, 0, 0.5f); a.edge = depth; a.edgeFade = depth; a.attachedObj = 77; e.setLight(a); e.setArea(1, 0.2f); e.setAreaFill(1, 0, k != 0);
+			shot[k] = picture(e, V);
+		}
+		CHECK(worst(shot[0], shot[1]) <= 1);
+	}
+}
+
 static void test_bloom() {
 	float w[kGpuBloomLevels];
 	for (float size : { 0.0f, 8.0f, 20.0f, 64.0f, 100.0f, 256.0f, 9999.0f }) {
@@ -2736,7 +2780,7 @@ static void test_bloom() {
 }
 
 int main() {
-	test_dithering(); test_bloom(); test_color_mixing(); test_gi_leaks(); test_area_door_while_off(); test_area_seed(); test_area_floor_opens();
+	test_dithering(); test_bloom(); test_color_mixing(); test_gi_leaks(); test_area_door_while_off(); test_area_seed(); test_area_floor_opens(); test_area_hides_in_walls();
 	test_grid_counting(); test_grid_count_saturates(); test_open_light(); test_ambient(); test_shadow(); test_layers();
 	test_light_inside_caster();
 	test_light_against_wall(); test_bad_values(); test_threads_and_heights(); test_heights(); test_two_short_shadows(); test_short_shadow_gaps(); test_short_shadow_on_top(); test_lens_flare(); test_emissive(); test_covered_light(); test_culling_and_cache(); test_selective_invalidation();

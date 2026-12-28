@@ -434,7 +434,7 @@ private:
 				}
 				if (any) { rec = (UINT)(layersData_.size() / 48) + 1; layersData_.insert(layersData_.end(), r, r + 48); }
 			}
-			c.shape = (UINT)L.sp.shape | (rec << 8) | ((UINT)(std::min)(255.0f, (std::max)(0.0f, L.edgeFade)) << 24);   // fade of the depth into walls
+			c.shape = (UINT)L.sp.shape | ((UINT)(L.inFill * 31 + 0.5f) << 3) | (rec << 8) | ((UINT)(std::min)(255.0f, (std::max)(0.0f, L.edgeFade)) << 24);   // fade of the depth into walls
 			c.softness = L.sp.softness; c.p0 = L.sp.p0; c.p1 = L.sp.p1; c.cosR = L.sp.cosR; c.sinR = L.sp.sinR;
 		}
 		if (!sendLayers(err)) return false;

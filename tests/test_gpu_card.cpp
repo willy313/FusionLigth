@@ -220,6 +220,17 @@ int main(int argc, char** argv) {
 	scene("area_depth_64_fade_64", fill(64, 64, true));
 	scene("area_depth_32_fade_16", fill(32, 16, false));
 	scene("area_depth_200_fade_200", fill(200, 200, true));
+	auto hidden = [](float depth, float fade, int extra) { return [=](Engine& e) {   // a room below the floor of the lit one, its light hidden: none of it in the floor
+		e.addObstacle(0, { 0, 240, W * 2, 290 }); e.addObstacle(0, { 0, 0, 16, H * 2 }); e.addObstacle(0, { W * 2 - 16, 0, W * 2, H * 2 });
+		e.setLight(light(1, 300, 160, 260, 0.6f)); e.setEdge(1, depth, fade); e.setArea(1, 0.4f); e.setAreaFill(1, 0, true);
+		e.setLight(light(2, 520, 350, 300)); e.setEdge(2, depth, fade); if (extra & 1) e.setSpill(2, 0.8f); if (extra & 2) e.setGlobalIllumination(0.8f, 128);
+	}; };
+	scene("area_hides_below_floor", hidden(40, 40, 0));
+	scene("area_hides_object_on_floor", [](Engine& e) {   // the light on an object that casts shadows, standing on the floor
+		walls(e); e.addCaster(77, 0); e.updateCastersRects([](long, IRect& q) { q = { 460, 436, 524, 500 }; return true; });
+		Light a = light(1, 492, 468, 260, 0.6f); a.attachedObj = 77; e.setLight(a); e.setEdge(1, 14, 14); e.setArea(1, 0.3f); e.setAreaFill(1, 0, true);
+	});
+	scene("area_hides_below_floor_spill_gi", hidden(100, 60, 3), 0.02, 1.0);
 	scene("blue_ambient", [](Engine& e) { walls(e); e.setAmbient(1); e.setAmbientColor(0xB3B3FF); e.setLight(light(1, 420, 200, 380, 1.5f)); });
 	scene("colors_overlap", [](Engine& e) { walls(e); e.setLight(light(1, 400, 160, 260, 1, 0xFF0000)); e.setLight(light(2, 540, 160, 260, 1, 0x00FF00)); e.setLight(light(3, 470, 290, 260, 1, 0x0000FF)); });
 	scene("colors_in_daylight", [](Engine& e) { walls(e); e.setAmbient(1); e.setLight(light(1, 300, 160, 200, 1, 0xFF0000)); e.setLight(light(2, 480, 160, 200, 1, 0x3080FF)); e.setLight(light(3, 660, 180, 200, 1, 0xFFA030)); e.setHaze(3, 0.4f); });

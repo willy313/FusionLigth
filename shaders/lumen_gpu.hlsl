@@ -32,7 +32,7 @@ struct LightData
 	float4 b;   // falloff, edge, rays + 4096 x height (LightRays, LightHeight), own object's cells (asuint: OwnCells::pack in
 	            // core/lumen_gpu.hpp, four bytes relative to the light's cell + 128; 0 = none; see WalkRay)
 	uint4 c;    // colour 0xRRGGBB | soft shadow size in pixels << 24, solid mask (16 bits) | haze 0-255 << 16,
-	            // shape (bits 0-7) | light image record + 1 (8-23, 0 = no images; see gLayers) | fade of the depth into walls in pixels (24-31), edge fade (asfloat)
+	            // shape (bits 0-2) | how far inside a fill that hides the light outside it, 0-31 (3-7, GpuLight::inFill) | light image record + 1 (8-23, 0 = no images; see gLayers) | fade of the depth into walls in pixels (24-31), edge fade (asfloat)
 	float4 d;   // shape: ellipse / rectangle X and Y radius, or cone sin / cos of half its width; then cos / sin of the rotation
 };
 
@@ -211,7 +211,7 @@ void Flares(float2 w, inout float3 through)
 float LightShape(LightData L, float2 dv, float dist)
 {
 	const float lx = dv.x * L.d.z - dv.y * L.d.w, ly = dv.x * L.d.w + dv.y * L.d.z;
-	const uint shape = L.c.z & 0xFF;
+	const uint shape = L.c.z & 7;
 	const float softness = asfloat(L.c.w);
 	float t, edge;
 	if (shape == 1)
@@ -269,7 +269,7 @@ float LightImages(LightData L, float2 dv, out float3 rgb)
 	if (rec == 0) return 1;
 	const uint base = (rec - 1) * 12;
 	const float lx = dv.x * L.d.z - dv.y * L.d.w, ly = dv.x * L.d.w + dv.y * L.d.z;
-	const uint shape = L.c.z & 0xFF;
+	const uint shape = L.c.z & 7;
 	const bool box = shape == 1 || shape == 2;
 	const float ex = box ? L.d.x : L.a.z, ey = box ? L.d.y : L.a.z;
 	const float cu = lx / (2 * ex), cv = ly / (2 * ey);
@@ -496,12 +496,26 @@ float RegionValue(float2 w, out float3 rgb)
 	return min(1.0, m);
 }
 
-// gpuRegionCover: how much of w is inside a fill that hides the light outside it.
-float RegionCover(float2 w)
+// gpuRegionCover: how much of w is inside a fill that hides the light outside it (none: the answer where there are only walls).
+float RegionCover(float2 w, float none)
 {
 	float cover;
 	const float a = RegionSample(w, cover).a * 255;
-	return cover > 0.0001 ? saturate((a - 1) / 254.0) : 0;
+	return cover > 0.0001 ? saturate((a - 1) / 254.0) : none;
+}
+
+// gpuLightCover (with gpuWallEntry): how much of a light is seen in the wall at w with an area light that hides the light
+// outside its fill: as much as at the place it comes into the wall from (only walls there: as the light itself).
+float LightCover(uint row, float2 w, float here)
+{
+	const LightData L = gLights[row];
+	const int rays = LightRays(L);
+	if (rays <= 0) return here;
+	const float2 dv = w - L.a.xy;
+	const float dist = length(dv), k0 = floor((Atan2(dv.y, dv.x) + PI) * rays / (2 * PI));
+	const float hit = min(RayAt(row, rays, k0), RayAt(row, rays, k0 + 1));
+	const float t = dist > 0 ? max(0.0, min(hit, dist) - gCell * 0.5) / dist : 0;
+	return RegionCover(L.a.xy + dv * t, (float)((L.c.z >> 3) & 31) / 31.0);
 }
 
 // What cell (x, y) holds for a light of solid mask `bits` (gpuCellFor in core/lumen_gpu.hpp; RayCell: 0 open, 1 object,
@@ -580,7 +594,7 @@ float LightValue(uint row, float2 w, out float3 rgb)
 	float3 erg = float3(1, 1, 1);   // an emissive light: the colour of its shape's part there, and on the object
 	float on = 0;
 	float shapeV;
-	if ((L.c.z & 0xFF) == 4) shapeV = Emissive(L, dv, erg, on);
+	if ((L.c.z & 7) == 4) shapeV = Emissive(L, dv, erg, on);
 	else shapeV = LightShape(L, dv, dist);
 	if (shapeV <= 0) return 0;
 	float vis = 1;
@@ -799,13 +813,42 @@ Shade PSMain(float4 pos : SV_Position)
 	const float2 w = gOrigin + (floor(pos.xy) + 0.5) * gPixel;
 	float lit = 0;
 	float3 sum = float3(0, 0, 0), through = float3(1, 1, 1);   // the light per colour channel; see AddAir
+	// An area light may hide the light outside its fill: in open space everything there is scaled by how far it is inside
+	// (below), in a wall each light, by the place it comes into the wall from; cover: the open space nearest to the wall point.
+	const bool wall = InAnyWall(w), hide = ((uint)gArP.w & 4) != 0, hideInWall = hide && wall;
+	float cover = 1;
+	if (hideInWall) cover = RegionCover(w, 0);
+	if (gArP.w > 0)
+	{
+		// area lights: their fill, added like one more light, in its colour
+		float3 rgb = float3(1, 1, 1);
+		float v = 0;
+		if (!wall) v = FillAt(w, rgb);
+		else if (gArP.z > 0 && gDepth.z > 0)
+		{
+			float4 left; float2 p[4];
+			DepthPoints(w, gArP.z, gArQ.y, left, p);
+			[loop] for (int k = 0; k < 4; ++k)
+			{
+				if (left[k] <= 0) continue;
+				float inFill = 1;
+				if (hideInWall) inFill = RegionCover(p[k], 0);
+				float3 c;
+				const float t = FillAt(p[k], c) * left[k] * inFill;
+				if (t > v) { v = t; rgb = c; }
+				cover = max(cover, inFill);
+			}
+		}
+		if (v > 0) AddLight(v, rgb, lit, sum);
+	}
 	const uint2 se = gTiles.Load(int3(uint2(pos.xy) / TILE, 0));   // only the lights that reach this tile
 	[loop] for (uint q = 0; q < se.y; ++q)
 	{
 		const uint row = gIndex.Load((int)(se.x + q));
 		const LightData L = gLights[row];
 		float3 rgb;
-		const float v = LightValue(row, w, rgb);
+		float v = LightValue(row, w, rgb);
+		if (v > 0 && hideInWall) v *= LightCover(row, w, cover);
 		if (v <= 0) continue;
 		AddLight(v, rgb, lit, sum);
 		const float haze = (float)((L.c.y >> 16) & 0xFF) / 255.0;
@@ -825,7 +868,7 @@ Shade PSMain(float4 pos : SV_Position)
 	{
 		// bounced light (global illumination): added like one more light, in its colour
 		float4 g = float4(0, 0, 0, 0);
-		if (!InAnyWall(w)) g = GiSample(w);
+		if (!wall) g = GiSample(w);
 		else if (gGiQ.x > 0 && gDepth.z > 0)
 		{
 			// inside a wall: only within the depth into walls of open space, with the bounced light found there
@@ -834,7 +877,8 @@ Shade PSMain(float4 pos : SV_Position)
 			[loop] for (int k = 0; k < 4; ++k)
 			{
 				if (left[k] <= 0) continue;
-				const float4 t = GiSample(p[k]) * left[k];
+				float4 t = GiSample(p[k]) * left[k];
+				if (hideInWall) t *= RegionCover(p[k], 0);
 				if (t.a > g.a) g = t;
 			}
 		}
@@ -846,32 +890,10 @@ Shade PSMain(float4 pos : SV_Position)
 			giHere = true;
 		}
 	}
-	float cover = 0;   // (in a wall: how far the open space it takes its light from is inside a fill that hides the rest)
-	if (gArP.w > 0)
-	{
-		// area lights: their fill, added like one more light, in its colour
-		float3 rgb = float3(1, 1, 1);
-		float v = 0;
-		if (!InAnyWall(w)) v = FillAt(w, rgb);
-		else if (gArP.z > 0 && gDepth.z > 0)
-		{
-			float4 left; float2 p[4];
-			DepthPoints(w, gArP.z, gArQ.y, left, p);
-			[loop] for (int k = 0; k < 4; ++k)
-			{
-				if (left[k] <= 0) continue;
-				float3 c;
-				const float t = FillAt(p[k], c) * left[k];
-				if (t > v) { v = t; rgb = c; }
-				if (((uint)gArP.w & 4) != 0) cover = max(cover, RegionCover(p[k]));
-			}
-		}
-		if (v > 0) AddLight(v, rgb, lit, sum);
-	}
-	if (((uint)gArP.w & 4) != 0)
+	if (hide && !wall)
 	{
 		// an area light hides the light outside its fill (gpuRegionCover)
-		const float k = max(cover, RegionCover(w));
+		const float k = RegionCover(w, 0);
 		lit *= k; sum *= k; through = 1 - (1 - through) * k;
 	}
 	if (gFlareCount > 0) Flares(w, through);   // lens flares: over everything (hidden lights have none)
@@ -1227,7 +1249,7 @@ float WalkRay(uint row, int k, out float4 sh)
 	const float C = gCell;
 	const float a = -PI + (2 * PI) * k / rays;
 	const float dx = cos(a), dy = sin(a);
-	if ((L.c.z & 0xFF) == 3 && L.d.y > -0.9999)      // rayInShape: a cone casts only the rays inside it (plus a margin)
+	if ((L.c.z & 7) == 3 && L.d.y > -0.9999)      // rayInShape: a cone casts only the rays inside it (plus a margin)
 	{
 		const float lx = dx * L.d.z - dy * L.d.w, ly = dx * L.d.w + dy * L.d.z;
 		const float margin = sin(min(1.5, 4 * 6.2831853 / max(1, rays)));
