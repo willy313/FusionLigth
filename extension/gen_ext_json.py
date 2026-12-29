@@ -403,7 +403,7 @@ RELEASED = None   # e.g. {"actions": [...], "conditions": [...], "expressions": 
 # The extension's version (Extension::Version, set by ci/assemble.py). Raise it whenever PROPERTIES change: Fusion then
 # asks DarkEdif to upgrade objects placed with an older build (new properties get their defaults). Without that, a new
 # property broke placed objects ("property name ... does not exist").
-EXT_VERSION = 5
+EXT_VERSION = 6
 
 MAX_PARAM_TEXT = 150   # parameter texts longer than this show an empty expression editor title (see selfcheck)
 
@@ -425,8 +425,6 @@ PROPERTIES = [
  ("checkbox", "Colored lights", "Lights tint what they light. Off: every light is white", True, None),
  ("spin", "Light calculation frame skipping", "Most frames the lighting may skip when it is slow (0 = never)", 3, (0, 10)),
  ("spin", "Light image memory limit (MB)", "Memory for masks and projections. Above it, the frames used least recently are let go", 32, (1, 1024)),
- ("heading", "Global light effects", "Light effects on the whole scene", None, None),
- ("checkbox", "Global illumination", "Light bounces off walls. On: strength 80 percent, reach 512 pixels. Set global illumination changes it while the game runs", False, None),
 ]
 
 
@@ -705,7 +703,7 @@ def members_inc():
     L += ["std::unique_ptr<LumenState> lx;",
           "void LumenInit(float ambientPercent, int ambientColor,",
           "               bool backdropObstacles, bool exactShapes,",
-          "               float pixelSize, float maxRays, float shadowPrecision, bool coloredLights, float frameSkipping, bool globalIllumination, float imageMemoryMB,",
+          "               float pixelSize, float maxRays, float shadowPrecision, bool coloredLights, float frameSkipping, float imageMemoryMB,",
           "               int objW, int objH);",
           "REFLAG LumenHandle();", "REFLAG LumenDisplay();",
           "const TCHAR* MemoryReport();   // the memory by part, as text (crash reports, logs)",
@@ -731,7 +729,6 @@ def ctor_inc():
           "          edPtr->Props.GetPropertyNum(std::string_view(\"Shadow precision (px)\")),",
           "          edPtr->Props.IsPropChecked(std::string_view(\"Colored lights\")),",
           "          edPtr->Props.GetPropertyNum(std::string_view(\"Light calculation frame skipping\")),",
-          "          edPtr->Props.IsPropChecked(std::string_view(\"Global illumination\")),",
           "          edPtr->Props.GetPropertyNum(std::string_view(\"Light image memory limit (MB)\")),",
           "          (int)edPtr->objSize.width, (int)edPtr->objSize.height);"]
     return "\n".join(L) + "\n"

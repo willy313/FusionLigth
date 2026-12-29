@@ -581,7 +581,6 @@ float Extension::LightRadiusY(int p0) {
 
 float Extension::LightConeWidth(int p0) { auto* l = lx->engine.find(p0); return l && l->shape == lumen::SHAPE_CONE ? l->sx : 0.0f; }
 float Extension::LightAngle(int p0) { auto* l = lx->engine.find(p0); return l ? l->rotation : 0.0f; }
-int Extension::LightShadows(int p0) { auto* l = lx->engine.find(p0); return l && l->shadows ? 1 : 0; }
 int Extension::LightEnabled(int p0) { auto* l = lx->engine.find(p0); return l && l->enabled ? 1 : 0; }
 float Extension::LightBrightness(int p0) { auto* l = lx->engine.find(p0); return l ? l->brightness * 100.0f : 0.0f; }
 int Extension::LightColor(int p0) { auto* l = lx->engine.find(p0); return l ? (int)toColorRef(l->color) : 0; }
@@ -640,6 +639,7 @@ float Extension::LightLensFlare(int p0) { auto* l = lx->engine.find(p0); return 
 // Emissive lights: how bright the object itself shows, 0 to 100 percent (0 for other lights).
 float Extension::LightGlow(int p0) { auto* l = lx->engine.find(p0); return l && l->shape == lumen::SHAPE_EMISSIVE ? l->glow * 100.0f : 0.0f; }
 
+int Extension::LightShadows(int p0) { auto* l = lx->engine.find(p0); return l && l->shadows ? 1 : 0; }
 float Extension::LightDepthIntoWalls(int p0) { auto* l = lx->engine.find(p0); return l ? l->edge : 0.0f; }
 float Extension::LightDepthFade(int p0) { auto* l = lx->engine.find(p0); return l ? l->edgeFade : 0.0f; }
 float Extension::LightHeight(int p0) { auto* l = lx->engine.find(p0); return l ? l->height : 0.0f; }

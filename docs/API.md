@@ -397,5 +397,3 @@ In the order of the action menu.
   - **Colored lights** (checkbox): Lights tint what they light. Off: every light is white (default: True)
   - **Light calculation frame skipping** (number 0 to 10): Most frames the lighting may skip when it is slow (0 = never) (default: 3)
   - **Light image memory limit (MB)** (number 1 to 1024): Memory for masks and projections. Above it, the frames used least recently are let go (default: 32)
-- **Global light effects** (heading): Light effects on the whole scene
-  - **Global illumination** (checkbox): Light bounces off walls. On: strength 80 percent, reach 512 pixels. Set global illumination changes it while the game runs (default: False)

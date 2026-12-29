@@ -21,7 +21,7 @@ int g_maskLayout = 2; bool g_maskInverted = false;
 static const std::map<std::string, std::wstring> kDefaultProps = {
 	{ "Ambient brightness (percent)", L"0" }, { "Ambient color", L"16777215" }, { "Backdrops cast shadows", L"1" },
 	{ "Use exact object shapes for shadows", L"1" }, { "Lightmap pixel size", L"2" },
-	{ "Colored lights", L"1" }, { "Light calculation frame skipping", L"0" }, { "Global illumination", L"0" }, { "Light image memory limit (MB)", L"32" },
+	{ "Colored lights", L"1" }, { "Light calculation frame skipping", L"0" }, { "Light image memory limit (MB)", L"32" },
 	{ "Shadow rays per light", L"1024" }, { "Shadow precision (px)", L"2" } };
 std::map<std::string, std::wstring> g_props = kDefaultProps;
 int g_unknownProps = 0;
@@ -1364,7 +1364,7 @@ int main() {
 		g_props = kDefaultProps;
 
 	}
-	{   // light amounts: conditions and expressions; the object's own shadow; the global illumination property
+	{   // light amounts: conditions and expressions; the object's own shadow; global illumination
 		Frame fl; RunHeader rl; rl.rhFrame = &fl; fl.hdr.Width = 800; fl.hdr.Height = 600; EDITDATA el; RunObject ol;
 		Extension x(&rl, &ol, &el);
 		x.SetAmbientBrightness(10);
@@ -1402,14 +1402,11 @@ int main() {
 			CHECK(fg->refreshes == 2);
 			x.lx->gfx->gpu.reset();
 		}
-		// the property: global illumination on at strength 80, reach 512, depth 0 (the action changes them later)
-		g_props["Global illumination"] = L"1";
+		// global illumination: off until the action sets it (no property)
 		{ Frame fg; RunHeader rg; rg.rhFrame = &fg; EDITDATA eg; RunObject og; Extension xg(&rg, &og, &eg);
-		  CHECK(std::fabs(xg.GlobalIllumination() - 80) < 0.01f && xg.GlobalIlluminationReach() == 512 && xg.GlobalIlluminationDepth() == 0);
+		  CHECK(xg.GlobalIllumination() == 0);
 		  xg.SetGlobalIllumination(30, 200, -1);
 		  CHECK(std::fabs(xg.GlobalIllumination() - 30) < 0.01f && xg.GlobalIlluminationReach() == 200 && xg.GlobalIlluminationDepth() == -1); }
-		g_props = kDefaultProps;
-		{ Frame fg; RunHeader rg; rg.rhFrame = &fg; EDITDATA eg; RunObject og; Extension xg(&rg, &og, &eg); CHECK(xg.GlobalIllumination() == 0); }
 		g_props["Light image memory limit (MB)"] = L"8";
 		{ Frame fg; RunHeader rg; rg.rhFrame = &fg; EDITDATA eg; RunObject og; Extension xg(&rg, &og, &eg); CHECK(xg.lx->imageCacheLimit == ((std::size_t)8 << 20)); }
 		g_props = kDefaultProps;

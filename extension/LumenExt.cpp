@@ -51,7 +51,7 @@ static int lumenLayer(int n) { return (std::max)(0, (std::min)(1000, n)); }   //
 // Start of a frame: the editor properties (read by title in the generated LumenCtor.inc), the engine and the object size.
 void Extension::LumenInit(float ambientPercent, int ambientColor,
 	bool backdropObstacles, bool exactShapes,
-	float pixelSize, float maxRays, float shadowPrecision, bool coloredLights, float frameSkipping, bool globalIllumination, float imageMemoryMB, int objW, int objH) {
+	float pixelSize, float maxRays, float shadowPrecision, bool coloredLights, float frameSkipping, float imageMemoryMB, int objW, int objH) {
 	crumb("init: begin");
 	lumen::Engine::Settings st;
 	const int ps = (int)std::lround(pixelSize);
@@ -76,7 +76,6 @@ void Extension::LumenInit(float ambientPercent, int ambientColor,
 	lx->shapeMode = exactShapes ? 1 : 0;
 	lx->engine.setTintEnabled(coloredLights);
 	lx->frameSkipMax = (std::max)(0, (std::min)(10, (int)frameSkipping));
-	if (globalIllumination) { lx->engine.setGlobalIllumination(0.8f, 512.0f); lx->engine.setGiDepth(0); }   // the property's defaults
 	lx->imageCacheLimit = (std::size_t)((imageMemoryMB >= 1 ? (std::min)(4096.0f, imageMemoryMB) : 32.0f) * 1048576.0f);
 	crumb("init: ambient " + std::to_string((int)ambientPercent) + " percent, fade " + std::to_string(lx->defaultFalloff) + ", edge " + std::to_string(lx->defaultEdge) + ", shape mode " + std::to_string(lx->shapeMode));
 	lx->scanner.reset(fw, fh, st.cell);

@@ -25,7 +25,6 @@ How it works in one minute
     Shadows:               Backdrops cast shadows, Use exact object shapes for shadows
     Performance:           Lightmap pixel size, Shadow rays per light, Shadow precision, Colored lights,
                            Light calculation frame skipping, Light image memory limit
-    Global light settings: Global illumination
   Lumen objects placed with an older build may show a property error once: delete the Lumen object and insert
   it again (that also deletes its events, so try it on a copy of the project first).
 * Brightness is 0 to 100 everywhere (ambient, lights, and the expressions). Above 100 makes an extra-bright light.
@@ -189,10 +188,9 @@ Every effect costs nothing while no light uses it.
 
 Global illumination
 -------------------
-The "Global illumination" property turns it on at the start of the frame: strength 80 percent, reach 512 px, depth into
-walls 0. Lights > Global light effects > Set global illumination changes it while the game runs: strength 0 to 100
-percent (0 = off), a reach in pixels (16 to 2048; 0 = 160) and a depth into walls in pixels (-1 = as deep as the
-lights). Light that hits walls lights the open
+Lights > Global light effects > Set global illumination: strength 0 to 100 percent (0 = off), a reach in pixels (16 to
+2048; 0 = 160) and a depth into walls in pixels (-1 = as deep as the lights). It is off until this action turns it on;
+strength 80, reach 512, depth 0 at Start of Frame is a good first try. Light that hits walls lights the open
 space around them, up to the reach, never through a wall: a lit room fills with soft light, light comes round corners
 and through doorways, and a closed room stays dark. The longer the reach, the coarser it is worked out: a gap in a wall
 narrower than about a twentieth of the reach may count as closed (reach 512: about 24 px). The bounced light takes the color of the lights. Lights outside the
