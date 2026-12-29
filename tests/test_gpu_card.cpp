@@ -213,6 +213,18 @@ int main(int argc, char** argv) {
 	std::printf("software graphics card, level %x\n", (unsigned)got);
 
 	scene("lights", [](Engine& e) { walls(e); e.setLight(light(1, 420, 200, 380)); e.setLight(light(2, 700, 120, 260, 0.8f, 0xFF6030)); e.setLight(light(3, 250, 440, 200, 0.7f, 0x4080FF)); });
+	auto picture = [](auto fn, int size) { auto im = std::make_shared<LightImage>(); im->size = size; im->mips.assign(1, std::vector<std::uint32_t>((size_t)size * size));
+		for (int y = 0; y < size; ++y) for (int x = 0; x < size; ++x) im->mips[0][(size_t)y * size + x] = fn(x * 32 / size, y * 32 / size);
+		static std::uint64_t uid = 9000; im->buildMips(); im->uid = uid++; return std::shared_ptr<const LightImage>(im); };
+	const auto grid = picture([](int x, int y) { return x % 16 < 3 || y % 16 < 3 ? 0xFFFFE0A0u : 0xFF204060u; }, 128);
+	const auto blot = picture([](int x, int y) { return (x - 10) * (x - 10) + (y - 20) * (y - 20) < 60 ? 0xFF000000u : 0x00FFFFFFu; }, 64);
+	for (int tiled : { 1, 0 }) scene(tiled ? "light_images_tiled" : "light_images_single", [=](Engine& e) {   // masks and projections, moved, turned and scaled
+		walls(e); e.setLight(light(1, 420, 200, 380)); e.setLight(light(2, 700, 160, 200)); e.setShape(2, SHAPE_RECTANGLE, 220, 120); e.setRotation(2, 20);
+		e.setProjection(1, 0, grid); e.setImageMotion(1, 1, 0, 60, -25, 20); e.setProjection(1, 1, grid); e.setImageScale(1, 1, 1, 0.6f, 1.4f); e.setImageRotation(1, 1, 1, 50);
+		e.setMask(2, 0, blot); e.setImageScale(2, 0, 0, 0.3f, 0.5f); e.setImagePosition(2, 0, 0, 30, -12); e.setProjection(2, 0, grid); e.setImageRotation(2, 1, 0, 200);
+		for (int k = 0; k < 2; ++k) { e.setImageTiling(1, 1, k, tiled != 0); e.setImageTiling(2, k, 0, tiled != 0); }
+		e.advanceTime(3.3);
+	});
 	scene("lights_depth_fade", [](Engine& e) { walls(e); e.setLight(light(1, 420, 200, 480)); e.setEdge(1, 60, 60); });
 	scene("soft_haze_flare", [](Engine& e) { walls(e); e.setLight(light(1, 420, 200, 380, 0.8f, 0xFFD080)); e.setShadowSoftness(1, 20); e.setHaze(1, 0.5f); e.setLensFlare(1, 0.6f, 64, 6); });
 	auto fill = [](float depth, float fade, bool hide) { return [=](Engine& e) { walls(e); e.setLight(light(1, 420, 200, 100, 0.9f)); e.setRadius(1, 0); e.setEdge(1, depth, fade); e.setArea(1, 1); e.setAreaFill(1, 0, hide); }; };

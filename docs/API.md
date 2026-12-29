@@ -105,18 +105,21 @@ In the order of the action menu.
   - Integer: Light ID
   - Integer: Mask slot (0 or 1)
   - Float: Angle in degrees (counter-clockwise)
-- **Set mask scale**: Set scale of mask <Mask slot> of light <Light ID> to X <X scale>, Y <Y scale>, tile <Tile>
+- **Set mask scale**: Set scale of mask <Mask slot> of light <Light ID> to X <X scale>, Y <Y scale>
   - Integer: Light ID
   - Integer: Mask slot (0 or 1)
   - Float: X scale (1 = fills the light, 2 = twice as big, 0.5 = half)
   - Float: Y scale (1 = fills the light)
-  - Integer: Tile (1 = the image repeats, 0 = one image)
 - **Set mask motion**: Set motion of mask <Mask slot> of light <Light ID> to X <X speed in pixels per second>, Y <Y speed in pixels per second> pixels per second, turning <Turning speed in degrees per second> degrees per second
   - Integer: Light ID
   - Integer: Mask slot (0 or 1)
   - Float: X speed in pixels per second (negative = left)
   - Float: Y speed in pixels per second (negative = up)
   - Float: Turning speed in degrees per second (positive = counter-clockwise)
+- **Set mask tiling**: Set tiling of mask <Mask slot> of light <Light ID> to <Tiling>
+  - Integer: Light ID
+  - Integer: Mask slot (0 or 1)
+  - Integer: Tiling (1 = the image repeats, as it does by default; 0 = one image, plain light around it)
 
 ##### Lights > Update light > Light projection
 - **Add light projection**: Set projection <Projection slot> of light <Light ID> to animation <Animation number>, direction <Direction> of <Active object whose animation is projected>, <Frames per second> fps, loop <Loop>, start frame <Start frame>, quality <Image quality>
@@ -141,18 +144,21 @@ In the order of the action menu.
   - Integer: Light ID
   - Integer: Projection slot (0 or 1)
   - Float: Angle in degrees (counter-clockwise)
-- **Set projection scale**: Set scale of projection <Projection slot> of light <Light ID> to X <X scale>, Y <Y scale>, tile <Tile>
+- **Set projection scale**: Set scale of projection <Projection slot> of light <Light ID> to X <X scale>, Y <Y scale>
   - Integer: Light ID
   - Integer: Projection slot (0 or 1)
   - Float: X scale (1 = fills the light, 2 = twice as big, 0.5 = half)
   - Float: Y scale (1 = fills the light)
-  - Integer: Tile (1 = the image repeats, 0 = one image)
 - **Set projection motion**: Set motion of projection <Projection slot> of light <Light ID> to X <X speed in pixels per second>, Y <Y speed in pixels per second> pixels per second, turning <Turning speed in degrees per second> degrees per second
   - Integer: Light ID
   - Integer: Projection slot (0 or 1)
   - Float: X speed in pixels per second (negative = left)
   - Float: Y speed in pixels per second (negative = up)
   - Float: Turning speed in degrees per second (positive = counter-clockwise)
+- **Set projection tiling**: Set tiling of projection <Projection slot> of light <Light ID> to <Tiling>
+  - Integer: Light ID
+  - Integer: Projection slot (0 or 1)
+  - Integer: Tiling (1 = the image repeats, as it does by default; 0 = one image, plain light around it)
 
 ##### Lights > Update light > Light effect
 - *Effects on individual lights*

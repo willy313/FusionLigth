@@ -26,11 +26,11 @@ struct IRect {
 // pixels (in the light's own frame: turning the light turns it along), moving at speedX, speedY pixels per second from
 // where it was at t0 on the engine's clock; angle (degrees, counter-clockwise) and turn speed (degrees per second) about
 // the image's hot spot; scale (1 = the image fills the light); tile: the image repeats (else only one, transparent
-// around it).
+// around it: there the light shows as if it had no image).
 struct LightLayer {
 	std::shared_ptr<const LightImage> img;
 	float posX = 0, posY = 0, speedX = 0, speedY = 0, angle = 0, speedRot = 0, scaleX = 1, scaleY = 1;
-	bool tile = false;
+	bool tile = true;
 	double t0 = 0;
 	bool moves() const { return img && (speedX != 0 || speedY != 0 || speedRot != 0); }
 	void at(double t, float& x, float& y, float& rot) const {   // position (light widths) and angle (0..360) at t
@@ -295,7 +295,8 @@ public:
 	bool setImagePosition(int id, int kind, int slot, float x, float y);
 	bool setImageRotation(int id, int kind, int slot, float angle);
 	bool setImageMotion(int id, int kind, int slot, float speedX, float speedY, float turnSpeed);
-	bool setImageScale(int id, int kind, int slot, float scaleX, float scaleY, bool tile);
+	bool setImageScale(int id, int kind, int slot, float scaleX, float scaleY);
+	bool setImageTiling(int id, int kind, int slot, bool on);
 	// a light's image layers as drawn now (see ImageLayerState; pixel = frame pixels per output pixel, for the level)
 	void imageLayers(const Light& L, float pixel, ImageLayerState out[kLightImageSlots]) const;
 	double clock() const { return time_; }

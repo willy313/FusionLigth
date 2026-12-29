@@ -2183,11 +2183,11 @@ static void test_light_images() {
 		CHECK(!lit(e, 200, 140) && lit(e, 140, 200));
 		e.setMask(1, 1, hbar); e.setMask(1, -1, nullptr); e.render(W);            // -1: both removed
 		CHECK(lit(e, 200, 140) && lit(e, 140, 200));
-		CHECK(!e.setMask(9, 0, bar) && !e.setImagePosition(9, 0, 0, 1, 0) && !e.setImageRotation(9, 0, 0, 0) && !e.setImageMotion(9, 0, 0, 1, 0, 0) && !e.setImageScale(9, 0, 0, 1, 1, false));
+		CHECK(!e.setMask(9, 0, bar) && !e.setImagePosition(9, 0, 0, 1, 0) && !e.setImageRotation(9, 0, 0, 0) && !e.setImageMotion(9, 0, 0, 1, 0, 0) && !e.setImageScale(9, 0, 0, 1, 1) && !e.setImageTiling(9, 0, 0, true));
 	}
-	{   // position (pixels), rotation and scale; over time with motion. One image, transparent around it, unless tiled
+	{   // position (pixels), rotation and scale; over time with motion. Tiling off: one image, transparent around it
 		Engine e(400, 400, S(2)); e.setLight(mk(1, 200, 200, 150));
-		e.setMask(1, 0, bar);
+		e.setMask(1, 0, bar); e.setImageTiling(1, 0, 0, false);
 		e.setImagePosition(1, 0, 0, -75, 0); e.render(W);                         // a quarter of the light to the left
 		CHECK(lit(e, 200, 140) && !lit(e, 125, 140));                             // (300 px light: a quarter = 75 px)
 		e.setImagePosition(1, 0, 0, 0, 0); e.setImageMotion(1, 0, 0, 150, 0, 0); e.render(W);   // from the middle, half the light per second
@@ -2203,18 +2203,36 @@ static void test_light_images() {
 		GpuFrame q; e.render(W); e.gpuFrame(q);
 		CHECK(!q.lights[0].layers[0].wrap && std::fabs(q.lights[0].layers[0].sinA - 1) < 1e-3f);
 		e.setImageRotation(1, 0, 0, 0); e.setImageMotion(1, 0, 0, 0, 0, 0);
-		e.setImageScale(1, 0, 0, 0.25f, 0.25f, false); e.render(W);               // a quarter the size, one image: one bar
+		e.setImageScale(1, 0, 0, 0.25f, 0.25f); e.render(W);               // a quarter the size, one image: one bar
 		CHECK(!lit(e, 200, 170) && lit(e, 150, 170) && lit(e, 250, 170));       // (the image: 162 to 238)
-		e.setImageScale(1, 0, 0, 0.25f, 0.25f, true); e.render(W);                // tiled: a bar every quarter of the light
+		e.setImageTiling(1, 0, 0, true); CHECK(e.render(W));                // tiled: a bar every quarter of the light
 		CHECK(!lit(e, 200, 170) && !lit(e, 125, 170) && !lit(e, 275, 170) && lit(e, 160, 170));
-		e.setImageScale(1, 0, 0, 2, 2, false); e.render(W);                       // twice the size: the bar twice as wide
+		e.setImageScale(1, 0, 0, 2, 2); e.render(W);                       // twice the size: the bar twice as wide
 		CHECK(!lit(e, 225, 170) && lit(e, 270, 170));
+	}
+	{   // tiled by default: a red projection that moves and turns covers the whole light, no plain light at its edges
+		for (int shape : { SHAPE_CIRCLE, SHAPE_RECTANGLE }) for (int slot : { 0, 1 }) {
+			Engine e(400, 400, S(2)); e.setLight(mk(1, 200, 200, 150)); if (shape == SHAPE_RECTANGLE) e.setShape(1, shape, 150, 90);
+			e.setProjection(1, slot, red); e.setImageMotion(1, 1, slot, 40, -25, 20);
+			auto plain = [&] { int n = 0; for (int y = 60; y < 340; y += 6) for (int x = 60; x < 340; x += 6) { const uint32_t c = pixelAt(e, x, y); if ((c & 0xFF) > 60) ++n; } return n; };
+			int seen = 0;
+			for (int k = 0; k < 6; ++k) { e.advanceTime(1.7); e.render(W); seen += plain(); }
+			CHECK(seen == 0);
+			e.setImageTiling(1, 1, slot, false); e.render(W); CHECK(plain() > 20);          // one image: plain light beside it
+			e.setProjection(1, slot, nullptr); CHECK(e.find(1)->projs[slot].tile);          // removed: a new one tiles again
+		}
+	}
+	{   // in the middle and unturned nothing of a copy shows: the image's opposite edges do not blend at the light's edge
+		Engine e(400, 400, S(2)); e.setLight(mk(1, 200, 200, 150)); e.setMask(1, 0, bar); e.render(W);
+		GpuFrame q; e.gpuFrame(q); CHECK(!q.lights[0].layers[0].wrap);
+		e.setImageScale(1, 0, 0, 1, 0.5f); e.render(W); e.gpuFrame(q); CHECK(q.lights[0].layers[0].wrap);
+		e.setImageScale(1, 0, 0, 1, 1); e.setImageRotation(1, 0, 0, 5); e.render(W); e.gpuFrame(q); CHECK(q.lights[0].layers[0].wrap);
 	}
 	{   // the image stays in the middle of the light and turns around its hot spot
 		auto off = std::const_pointer_cast<LightImage>(img([](int x, int) { return (x >= 56 && x < 72) ? 0xFF000000u : 0x00FFFFFFu; }));
 		off->hotX = 0.375f;                                         // an eighth left of the middle: at 162.5 (300 px image)
 		Engine e(400, 400, S(2)); e.setLight(mk(1, 200, 200, 150));
-		e.setMask(1, 0, off); e.render(W);
+		e.setMask(1, 0, off); e.setImageTiling(1, 0, 0, false); e.render(W);
 		CHECK(!lit(e, 200, 170) && lit(e, 150, 170));               // placed as always: the bar in the middle
 		e.setImageRotation(1, 0, 0, 180); e.render(W);           // half round the hot spot: the bar 75 px left of it... at 125
 		CHECK(lit(e, 200, 170) && !lit(e, 125, 170));
@@ -2234,9 +2252,9 @@ static void test_light_images() {
 		Engine gpu(400, 400, S(2));
 		gpu.addObstacle(0, { 260, 150, 270, 260 });
 		gpu.setLight(mk(1, 200, 200, 150)); gpu.setMask(1, 0, bar); gpu.setMask(1, 1, img([](int, int y) { return (y >= 56 && y < 72) ? 0xFF000000u : 0x00FFFFFFu; }, 64));
-		gpu.setImagePosition(1, 0, 1, 30, 0); gpu.setImageMotion(1, 0, 1, 60, 30, 30); gpu.setImageRotation(1, 0, 1, 10); gpu.setImageScale(1, 0, 1, 0.7f, 1.2f, true);
+		gpu.setImagePosition(1, 0, 1, 30, 0); gpu.setImageMotion(1, 0, 1, 60, 30, 30); gpu.setImageRotation(1, 0, 1, 10); gpu.setImageScale(1, 0, 1, 0.7f, 1.2f);
 		gpu.setLight(mk(2, 120, 300, 100)); gpu.setProjection(2, 0, red); gpu.setProjection(2, 1, img([](int x, int) { return x < 64 ? 0xFF00FF00u : 0x00000000u; }, 256));
-		gpu.setImageMotion(2, 1, 1, 0, 60, 0); gpu.setImageScale(2, 1, 0, 1.5f, 1.5f, false); gpu.setImageRotation(2, 1, 0, 25);
+		gpu.setImageMotion(2, 1, 1, 0, 60, 0); gpu.setImageScale(2, 1, 0, 1.5f, 1.5f); gpu.setImageTiling(2, 1, 0, false); gpu.setImageRotation(2, 1, 0, 25);
 		gpu.advanceTime(0.7);
 		gpu.render(W);
 		GpuFrame f; gpu.gpuFrame(f);

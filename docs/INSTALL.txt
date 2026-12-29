@@ -218,7 +218,9 @@ Light images (mask and projection)
 Lights > Update light > Light mask / Light projection. A mask blocks or dims light (black blocks, white and transparent
 let it through, grey dims); a projection tints it (its color; transparent keeps the light's own color). Each light holds
 up to 2 masks and 2 projections (slots 0 and 1). The picture is stretched over the light's shape and turns with the
-light's rotation; position, rotation, scale (and tiling) and motion can be set per slot. Pictures are read from an
+light's angle; position, angle, scale, motion and tiling can be set per slot. The picture repeats when it is moved,
+turned or made smaller, so use a seamless one for that; "Set mask tiling" / "Set projection tiling" 0 shows it once, with
+plain light around it. Pictures are read from an
 Active object's animation (alpha channel or transparent color), at a quality of 32 to 512 pixels square. Each light
 plays its own copy: frames per second, loop, and a start frame (-1 = random, so many lights using the same animation,
 for example caustics, do not move in step). If the animation cannot be read, the light follows the object's image

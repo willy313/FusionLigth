@@ -343,12 +343,15 @@ bool Engine::setImageMotion(int id, int kind, int slot, float speedX, float spee
 	const double t = time_;
 	return editLayer(*this, id, kind, slot, [&](LightLayer& l) { l.settle(t); l.speedX = speedX; l.speedY = speedY; l.speedRot = turnSpeed; });
 }
-bool Engine::setImageScale(int id, int kind, int slot, float scaleX, float scaleY, bool tile) {
+bool Engine::setImageScale(int id, int kind, int slot, float scaleX, float scaleY) {
 	const double t = time_;
 	// at least 0.01, as Fusion's own scale: never 0 (the image would be infinitely small), and below 0 it stays at the
 	// smallest instead of turning into a mirrored image that grows again (subtracting each frame then seemed to zoom in)
 	auto ok = [](float v) { return v < 0.01f ? 0.01f : v; };
-	return editLayer(*this, id, kind, slot, [&](LightLayer& l) { l.settle(t); l.scaleX = ok(scaleX); l.scaleY = ok(scaleY); l.tile = tile; });
+	return editLayer(*this, id, kind, slot, [&](LightLayer& l) { l.settle(t); l.scaleX = ok(scaleX); l.scaleY = ok(scaleY); });
+}
+bool Engine::setImageTiling(int id, int kind, int slot, bool on) {
+	return editLayer(*this, id, kind, slot, [&](LightLayer& l) { l.tile = on; });
 }
 void Engine::imageLayers(const Light& L, float pixel, ImageLayerState out[kLightImageSlots]) const {
 	const bool box = L.shape == SHAPE_ELLIPSE || L.shape == SHAPE_RECTANGLE;
@@ -363,7 +366,9 @@ void Engine::imageLayers(const Light& L, float pixel, ImageLayerState out[kLight
 		// some scales and no turn; drifting an hour at 20 pixels per second is some 240 widths, still exact enough.)
 		u /= 2 * std::max(ex, 0.001f); v /= 2 * std::max(ey, 0.001f);
 		const float a = r * 3.14159265358979f / 180.0f;
-		o.img = l.img.get(); o.u0 = u; o.v0 = v; o.cosA = std::cos(a); o.sinA = std::sin(a); o.wrap = l.tile;
+		o.img = l.img.get(); o.u0 = u; o.v0 = v; o.cosA = std::cos(a); o.sinA = std::sin(a);
+		// (in the middle, not turned and at least as big as the light, no copy shows: then its opposite edges do not blend)
+		o.wrap = l.tile && (u != 0 || v != 0 || r != 0 || l.scaleX < 1 || l.scaleY < 1);
 		o.hotX = l.img->hotX; o.hotY = l.img->hotY; o.scaleX = l.scaleX; o.scaleY = l.scaleY;
 		o.lod = lightImageLod(l.img->size, ex * std::fabs(l.scaleX), ey * std::fabs(l.scaleY), pixel);
 	}

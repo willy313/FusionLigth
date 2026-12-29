@@ -200,13 +200,13 @@ static void imageRotation(LumenState& S, int kind, int id, int slot, float angle
 
 void Extension::SetLightMaskAngle(int p0, int p1, float p2) { imageRotation(*lx, 0, p0, p1, p2); }
 
-static void imageScale(LumenState& S, int kind, int id, int slot, float sx, float sy, int tile) {
+static void imageScale(LumenState& S, int kind, int id, int slot, float sx, float sy) {
 	if (!imageSlotOk(S, kind, slot, "scale")) return;
-	if (!S.engine.setImageScale(id, kind, slot, sx, sy, tile != 0)) { fail(S, kind ? "Projection scale: no such light" : "Mask scale: no such light", id); return; }
+	if (!S.engine.setImageScale(id, kind, slot, sx, sy)) { fail(S, kind ? "Projection scale: no such light" : "Mask scale: no such light", id); return; }
 	noImageNote(S, kind, id, slot, "scale");
 }
 
-void Extension::SetLightMaskScale(int p0, int p1, float p2, float p3, int p4) { imageScale(*lx, 0, p0, p1, p2, p3, p4); }
+void Extension::SetLightMaskScale(int p0, int p1, float p2, float p3) { imageScale(*lx, 0, p0, p1, p2, p3); }
 
 static void imageMotion(LumenState& S, int kind, int id, int slot, float sx, float sy, float turn) {
 	if (!imageSlotOk(S, kind, slot, "motion")) return;
@@ -215,12 +215,21 @@ static void imageMotion(LumenState& S, int kind, int id, int slot, float sx, flo
 }
 
 void Extension::SetLightMaskMotion(int p0, int p1, float p2, float p3, float p4) { imageMotion(*lx, 0, p0, p1, p2, p3, p4); }
+
+static void imageTiling(LumenState& S, int kind, int id, int slot, int on) {
+	if (!imageSlotOk(S, kind, slot, "tiling")) return;
+	if (!S.engine.setImageTiling(id, kind, slot, on != 0)) { fail(S, kind ? "Projection tiling: no such light" : "Mask tiling: no such light", id); return; }
+	noImageNote(S, kind, id, slot, "tiling");
+}
+
+void Extension::SetLightMaskTiling(int p0, int p1, int p2) { imageTiling(*lx, 0, p0, p1, p2); }
 void Extension::AddLightProjection(int p0, RunObject* p1, int p2, int p3, float p4, int p5, int p6, int p7, int p8) { setImageAnimation(*this, *lx, 1, p0, p1, p2, p3, p4, p5, p6, p7, p8); }
 void Extension::RemoveLightProjection(int p0, int p1) { removeImage(*lx, 1, p0, p1); }
 void Extension::SetLightProjectionPosition(int p0, int p1, float p2, float p3) { imagePosition(*lx, 1, p0, p1, p2, p3); }
 void Extension::SetLightProjectionAngle(int p0, int p1, float p2) { imageRotation(*lx, 1, p0, p1, p2); }
-void Extension::SetLightProjectionScale(int p0, int p1, float p2, float p3, int p4) { imageScale(*lx, 1, p0, p1, p2, p3, p4); }
+void Extension::SetLightProjectionScale(int p0, int p1, float p2, float p3) { imageScale(*lx, 1, p0, p1, p2, p3); }
 void Extension::SetLightProjectionMotion(int p0, int p1, float p2, float p3, float p4) { imageMotion(*lx, 1, p0, p1, p2, p3, p4); }
+void Extension::SetLightProjectionTiling(int p0, int p1, int p2) { imageTiling(*lx, 1, p0, p1, p2); }
 void Extension::SetLightSoftShadow(int p0, float p1) { if (!lx->engine.setShadowSoftness(p0, p1)) fail(*lx, "Soft shadow: no such light", p0); }
 
 void Extension::SetLightHaze(int p0, float p1, float p2) {
