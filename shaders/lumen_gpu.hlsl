@@ -447,12 +447,13 @@ float EdgeOpen(float2 p, float2 t)
 	return open * 4.0 / 16.0;
 }
 // gpuEdgeLit: how much of a light at l wall point w gets through p, the open space beside it.
-float EdgeLit(float2 w, float2 p, float2 l, float depth)
+float EdgeLit(float2 w, float2 p, float2 l)
 {
 	const float open = EdgeOpen(p, l - p);
-	const float lit = max(saturate(3.5 * (open - 0.5)), WallFacing(p - w, l - p) * saturate(4.0 * open - 1.0));
-	return lit * (1.0 - min(1.0, length(p - w) / max(depth, 1.0)) * (1.0 - lit));
+	return max(saturate(3.5 * (open - 0.5)), WallFacing(p - w, l - p) * saturate(4.0 * open - 1.0));
 }
+// (of gpuEdgeRim: open points p and q of two edges that face a and b)
+float EdgeTurned(float2 p, float2 a, float2 q, float2 b) { return dot(q - p, a) > 1.0 || dot(q - p, b) < -1.0 ? 0.0 : saturate(1.1 * (1.0 - dot(a, b)) - 0.1); }
 
 // gpuGiWeights: cubic B-spline weights.
 float4 GiWeights(float t)
@@ -846,6 +847,59 @@ struct Shade
 	float4 light : SV_Target0;   // rgb: the picture is multiplied by it; a: how dark it is, whatever the colours are
 	float4 air : SV_Target1;     // rgb: haze, dust and lens flares, added; a: the most of the three (bound only while something makes any)
 };
+// gpuEdgeRim: how much of a light at l, behind the walls, wall point w gets.
+float EdgeRim(float2 w, float2 l, float depth, float fade, bool cover)
+{
+	float2 at[3][4], face[3][4];                  // the edges near w, and near two points a depth further along: open point, way it faces
+	float dist[3][4], light[3][4], runs[3][4], keep[4];
+	float2 from[3]; from[0] = w; from[1] = w; from[2] = w;
+	float most = 0, least = 1e9;
+	[loop] for (int g = 0; g < 3; ++g)
+	{
+		float4 left; float2 p[4];
+		DepthPoints(from[g], depth, g == 0 ? fade : 0.0, left, p);
+		[loop] for (int k = 0; k < 4; ++k)
+		{
+			const float d = length(p[k] - from[g]);
+			at[g][k] = p[k]; dist[g][k] = d; light[g][k] = -1; runs[g][k] = 1;       // (-1: none)
+			face[g][k] = d < 0.01 ? float2(0, 0) : (p[k] - from[g]) / d;
+			if (g == 0) keep[k] = left[k];
+			if (left[k] <= 0 || d < 0.01) continue;
+			bool seen = false;
+			[loop] for (int j = 0; j < k; ++j) seen = seen || (light[g][j] >= 0 && abs(at[g][j].x - p[k].x) + abs(at[g][j].y - p[k].y) < 1.0);
+			if (seen) continue;
+			light[g][k] = 0;
+			float much = 1;
+			if (g > 0)
+			{
+				float t = 0;
+				[loop] for (int i = 0; i < 4; ++i) if (light[0][i] >= 0) t = max(t, EdgeTurned(at[0][i], face[0][i], p[k], face[g][k]));
+				const float s = max(0.0, 1.0 - d / depth);
+				runs[g][k] = s;
+				much = t > 0 ? s : 0.0;
+			}
+			if (much > 0) light[g][k] = EdgeLit(from[g], p[k], l) * (cover ? RegionCover(p[k], 0) : 1.0);
+			if (g == 0)
+			{
+				most = max(most, light[g][k]);
+				if (d < least) { least = d; const float2 n = float2(-face[0][k].y, face[0][k].x) * (depth - 0.37); from[1] = w - n; from[2] = w + n; }
+			}
+		}
+		if (most <= 0) return 0;
+	}
+	float v = 0;
+	[loop] for (int a = 0; a < 4; ++a)
+	{
+		const float own = light[0][a];
+		if (own < 0) continue;
+		const float here = own * (1.0 - min(1.0, dist[0][a] / max(depth, 1.0)) * (1.0 - own));
+		float more = 0;
+		[loop] for (int b = 0; b < 12; ++b) more = max(more, EdgeTurned(at[0][a], face[0][a], at[b >> 2][b & 3], face[b >> 2][b & 3]) * runs[b >> 2][b & 3] * (light[b >> 2][b & 3] - here));
+		v = max(v, keep[a] * (here + more * min(1.0, 12.0 * own)));
+	}
+	return v;
+}
+
 // gpuExpose: light brighter than the picture as drawn, as bright as if each channel stopped at 1, in the light's own colour.
 float3 Expose(float3 t)
 {
@@ -901,21 +955,7 @@ Shade PSMain(float4 pos : SV_Position)
 		if (rimOnly)
 		{
 			// a light behind the walls: only their edges facing it
-			float rim = 0;
-			if (L.b.y > 0 && gDepth.z > 0)
-			{
-				float4 left; float2 p[4];
-				DepthPoints(w, L.b.y, (float)(L.c.z >> 24), left, p);
-				[loop] for (int k = 0; k < 4; ++k)
-				{
-					if (left[k] <= 0) continue;
-					float t = left[k];
-					if (hideInWall) t *= RegionCover(p[k], 0);
-					if (t <= rim) continue;
-					rim = max(rim, t * EdgeLit(w, p[k], L.a.xy, L.b.y));
-				}
-			}
-			v *= rim;
+			v *= L.b.y > 0 && gDepth.z > 0 ? EdgeRim(w, L.a.xy, L.b.y, (float)(L.c.z >> 24), hideInWall) : 0.0;
 		}
 		else if (v > 0 && hideInWall) v *= LightCover(row, w, cover);
 		if (v <= 0) continue;

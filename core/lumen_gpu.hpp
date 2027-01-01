@@ -1067,13 +1067,60 @@ template <class Solid> float gpuEdgeOpen(const Solid& solid, float cell, float p
 }
 // How much of a light at (lx, ly) wall point (wx, wy) gets through (px, py), the open space beside it: from how open it is
 // there towards the light and how the edge faces it. Both are seen from the open space, not from inside the wall (from
-// deeper in, the light stands higher over the edge: the wall lit up from its inside outwards). A light that only grazes the
-// edge lights its surface first and reaches further in as it turns to face it.
-template <class Solid> float gpuEdgeLit(const Solid& solid, float cell, float wx, float wy, float px, float py, float lx, float ly, float depth) {
+// deeper in, the light stands higher over the edge: the wall lit up from its inside outwards).
+template <class Solid> float gpuEdgeLit(const Solid& solid, float cell, float wx, float wy, float px, float py, float lx, float ly) {
 	const float open = gpuEdgeOpen(solid, cell, px, py, lx - px, ly - py), facing = gpuWallFacing(px - wx, py - wy, lx - px, ly - py);
-	const float lit = (std::max)((std::min)(1.0f, (std::max)(0.0f, 3.5f * (open - 0.5f))), facing * (std::min)(1.0f, (std::max)(0.0f, 4 * open - 1)));
-	const float in = (std::min)(1.0f, std::sqrt((px - wx) * (px - wx) + (py - wy) * (py - wy)) / (std::max)(depth, 1.0f));
-	return lit * (1 - in * (1 - lit));
+	return (std::max)((std::min)(1.0f, (std::max)(0.0f, 3.5f * (open - 0.5f))), facing * (std::min)(1.0f, (std::max)(0.0f, 4 * open - 1)));
+}
+// How much of a light behind the walls wall point (wx, wy) gets. from(x, y, fade, at): gpuFromOpenSpace there, within depth;
+// lit(x, y, px, py): gpuEdgeLit.
+//  - A light that only grazes an edge lights its surface first, and reaches further in as the edge turns to face it.
+//  - Round a corner the light of the brighter side runs on along the other, if that faces the light at all, and is gone
+//    after another depth's length (it ended in a line there). That side's light is found from two points a depth further
+//    along the edge, each way.
+template <class From, class Lit> float gpuEdgeRim(const From& from, const Lit& lit, float wx, float wy, float depth, float fade) {
+	struct Side { float px, py, nx, ny, dist, left, lit, runs; };     // an edge near by: its open point, which way it faces; runs: how much of its light still runs on here
+	Side side[12]; int n = 0;
+	auto add = [&](float x, float y, float px, float py, float left, int since) {
+		const float dx = px - x, dy = py - y, d = std::sqrt(dx * dx + dy * dy);
+		if (d < 0.01f) return;
+		for (int j = since; j < n; ++j) if (std::fabs(side[j].px - px) + std::fabs(side[j].py - py) < 1) return;   // (two quarters' same point)
+		side[n++] = { px, py, dx / d, dy / d, d, left, 0, 1 };
+	};
+	auto turned = [&](const Side& a, const Side& b) {           // 0: they face the same way, or the corner is an inner one; 1: a right angle or more
+		const float x = b.px - a.px, y = b.py - a.py;
+		if (x * a.nx + y * a.ny > 1 || x * b.nx + y * b.ny < -1) return 0.0f;
+		return (std::min)(1.0f, (std::max)(0.0f, 1.1f * (1 - (a.nx * b.nx + a.ny * b.ny)) - 0.1f));
+	};
+	from(wx, wy, fade, [&](float px, float py, float k) { add(wx, wy, px, py, k, 0); });
+	const int own = n;
+	int nearest = 0; float most = 0, v = 0;
+	for (int i = 0; i < own; ++i) {
+		side[i].lit = lit(wx, wy, side[i].px, side[i].py);
+		most = (std::max)(most, side[i].lit);
+		if (side[i].dist < side[nearest].dist) nearest = i;
+	}
+	if (most <= 0) return 0;
+	const float along = depth - 0.37f;                          // (a little less: never right on the other side's surface)
+	for (int way = -1; way <= 1; way += 2) {
+		const float x = wx - side[nearest].ny * along * way, y = wy + side[nearest].nx * along * way;
+		const int first = n;
+		from(x, y, 0.0f, [&](float px, float py, float) { add(x, y, px, py, 0, first); });
+		for (int i = first; i < n; ++i) {
+			float t = 0;
+			for (int j = 0; j < own; ++j) t = (std::max)(t, turned(side[j], side[i]));
+			const float s = (std::max)(0.0f, 1 - side[i].dist / depth);
+			side[i].runs = s;
+			if (t > 0 && s > 0) side[i].lit = lit(x, y, side[i].px, side[i].py);
+		}
+	}
+	for (int i = 0; i < own; ++i) {
+		const float l = side[i].lit, here = l * (1 - (std::min)(1.0f, side[i].dist / (std::max)(depth, 1.0f)) * (1 - l));
+		float more = 0;
+		for (int j = 0; j < n; ++j) more = (std::max)(more, turned(side[i], side[j]) * side[j].runs * (side[j].lit - here));
+		v = (std::max)(v, side[i].left * (here + more * (std::min)(1.0f, 12 * l)));
+	}
+	return v;
 }
 // Is the wall point in a wall that light L stays out of? (not on its own object, where no backdrop covers it)
 inline bool gpuWallStops(const GpuFrame& f, const GpuLight& L, float wx, float wy) {
@@ -1538,13 +1585,14 @@ inline GpuShade gpuReferenceShade(const GpuFrame& f, int i, int j, const GpuTile
 	const bool wall = gpuInAnyWall(f, wx, wy), inside = f.depthSteps > 0 && wall;
 	if (inside && !f.depthRef) f.depthRef = gpuReferenceDepth(f);
 	const float cd = f.cell * f.depthScale, smooth = inside ? gpuDepthSmooth(f, wx, wy) : -1.0f;
-	auto nearest = [&](int k, int& dx, int& dy) {   // (from the walls' depth map)
-		const int x = (int)std::floor(wx / cd) - f.depthX, y = (int)std::floor(wy / cd) - f.depthY;
+	auto nearestAt = [&](float ax, float ay, int k, int& dx, int& dy) {   // (from the walls' depth map)
+		const int x = (int)std::floor(ax / cd) - f.depthX, y = (int)std::floor(ay / cd) - f.depthY;
 		if (!inside || x < 0 || y < 0 || x >= f.depthW || y >= f.depthH) return false;
 		const int v = f.depthRef->open[((size_t)y * f.depthW + x) * 4 + k];
 		dx = v & 0xFF; dy = v >> 8;
 		return v != kDepthNone;
 	};
+	auto nearest = [&](int k, int& dx, int& dy) { return nearestAt(wx, wy, k, dx, dy); };
 	auto fillAt = [&](float px, float py, float c[3]) {   // light spill and area light, the brighter one's colour
 		float c1[3] = { 1, 1, 1 }, c2[3] = { 1, 1, 1 };
 		const float v1 = area && !area->empty() ? gpuAreaValue(f, *area, px, py, c1) : 0.0f, v2 = gpuRegionValue(f, px, py, c2);
@@ -1574,13 +1622,11 @@ inline GpuShade gpuReferenceShade(const GpuFrame& f, int i, int j, const GpuTile
 		float rgb[3];
 		float v = gpuLightValue(f, L, wx, wy, rgb);
 		if (v > 0 && wall && L.wallsOnly && gpuWallStops(f, L, wx, wy)) {   // a light behind the walls: only their edges facing it
-			float rim = 0;
-			gpuFromOpenSpace(cd, wx, wy, L.edge, L.edgeFade, smooth, nearest, [&](float px, float py, float k) {
-				if (hideInWall) k *= gpuRegionCover(f, px, py);
-				if (k <= rim) return;
-				rim = (std::max)(rim, k * gpuEdgeLit([&](float x, float y) { return gpuSolidNear(f, x, y); }, f.cell, wx, wy, px, py, L.x, L.y, L.edge));
-			});
-			v *= rim;
+			v *= gpuEdgeRim([&](float x, float y, float fade, const auto& at) {
+				gpuFromOpenSpace(cd, x, y, L.edge, fade, x == wx && y == wy ? smooth : -1.0f, [&](int k, int& dx, int& dy) { return nearestAt(x, y, k, dx, dy); }, at);
+			}, [&](float x, float y, float px, float py) {
+				return (hideInWall ? gpuRegionCover(f, px, py) : 1.0f) * gpuEdgeLit([&](float ax, float ay) { return gpuSolidNear(f, ax, ay); }, f.cell, x, y, px, py, L.x, L.y);
+			}, wx, wy, L.edge, L.edgeFade);
 		} else if (v > 0 && hideInWall) v *= gpuLightCover(f, L, wx, wy, cover);
 		if (v <= 0) continue;
 		add(v, rgb);

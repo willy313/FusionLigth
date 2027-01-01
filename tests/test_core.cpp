@@ -1752,6 +1752,16 @@ static void test_area_light() {
 		}
 		CHECK(last > 0.3f);
 	}
+	{   // ... and at a corner of a wall the lit strip on one side turns into the dark one without a line
+		Engine e(400, 400, S(2));
+		std::vector<std::pair<int, int>> cells;
+		const int c = S(2).cell;
+		for (int y = 200 / c; y < 400 / c; ++y) for (int x = 40 / c; x < 200 / c; ++x) cells.push_back({ x, y });
+		e.addBackdropCells(cells, IRect{ 0, 0, 400, 400 });
+		Light L = mk(1, 225, 60, 700); L.edge = 32; L.edgeFade = 0; L.falloff = 0.5f; e.setLight(L); e.setShadows(1, 2); e.render(V);
+		CHECK(e.lightLevel(120, 228) > 0.3f && e.lightLevel(190, 300) < 0.25f && e.lightLevel(190, 203) > 0.3f);
+		for (float x : { 178.0f, 186.0f, 194.0f }) for (float y = 204; y < 260; y += 2) { const float a = e.lightLevel(x, y), b = e.lightLevel(x, y + 2); CHECK(std::fabs(a - b) < 0.12f); }
+	}
 	{   // radius 0: nothing of the light is drawn; each shape gets it, and a later radius brings the shape back
 		Engine e(400, 400, S(2));
 		Light L = mk(1, 200, 200, 50); e.setLight(L);

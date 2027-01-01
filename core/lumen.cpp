@@ -1484,9 +1484,7 @@ float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) con
 	if (ignoreCaster) { auto it = casters_.find(ignoreCaster); if (it != casters_.end()) ignore = &it->second; }
 	auto inWall = [&](float px, float py) { return levelSolidAt(px, py, nullptr, ignore); };
 	// (the smoothing of the walls' depth map is left out here: a small difference, and slow to work out for one point)
-	auto deepest = [&](float depth, float fade, const std::function<float(float, float)>& at) {   // inside a wall: from open space within depth
-		if (!inWall(x, y)) return at(x, y);
-		float v = 0;
+	auto fromOpen = [&](float ax, float ay, float depth, float fade, const std::function<void(float, float, float)>& at) {   // gpuFromOpenSpace at a wall point
 		const int k = std::max(1, (int)std::ceil(depth / (24.0f * C)));   // (deep: coarser cells, not a longer search)
 		const float cs = C * k;
 		auto solid = [&](int cx, int cy) {
@@ -1495,9 +1493,14 @@ float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) con
 					if (i < 0 || j < 0 || i >= grid_.cellsWide() || j >= grid_.cellsHigh() || inWall((i + 0.5f) * C, (j + 0.5f) * C)) return true;
 			return false;
 		};
-		const int steps = (int)std::ceil(depth / cs), cx = (int)std::floor(x / cs), cy = (int)std::floor(y / cs);
+		const int steps = (int)std::ceil(depth / cs), cx = (int)std::floor(ax / cs), cy = (int)std::floor(ay / cs);
 		auto near4 = [&](int q, int& dx, int& dy) { return gpuNearestOpen(solid, cx, cy, (q & 1) ? -1 : 1, (q & 2) ? -1 : 1, steps, dx, dy); };
-		gpuFromOpenSpace(cs, x, y, depth, fade, -1, near4, [&](float px, float py, float k) { v = std::max(v, at(px, py) * k); });
+		gpuFromOpenSpace(cs, ax, ay, depth, fade, -1, near4, at);
+	};
+	auto deepest = [&](float depth, float fade, const std::function<float(float, float)>& at) {   // inside a wall: from open space within depth
+		if (!inWall(x, y)) return at(x, y);
+		float v = 0;
+		fromOpen(x, y, depth, fade, [&](float px, float py, float k) { v = std::max(v, at(px, py) * k); });
 		return v;
 	};
 	auto walls = [this](GpuFrame& f) {               // (the grids' samples look at the walls round the point)
@@ -1537,10 +1540,10 @@ float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) con
 		const float shadowSoft = std::round(std::min(255.0f, std::max(0.0f, L.shadowSoftness)));
 		const bool rimOnly = L.wallsOnly && inside && !ownCell(L);
 		if (rimOnly) {                                // (as gpuReferenceShade)
-			const float edgeFade = std::min(L.edge, L.edgeFade), fw = grid_.cellsWide() * C, fh = grid_.cellsHigh() * C;
-			vis = deepest(L.edge, edgeFade, [&](float px, float py) {
-				return shown(px, py) * gpuEdgeLit([&](float ax, float ay) { return inWall(std::max(0.0f, std::min(fw - 1, ax)), std::max(0.0f, std::min(fh - 1, ay))); }, C, x, y, px, py, L.x, L.y, L.edge);
-			});
+			const float fw = grid_.cellsWide() * C, fh = grid_.cellsHigh() * C;
+			auto solid = [&](float ax, float ay) { return inWall(std::max(0.0f, std::min(fw - 1, ax)), std::max(0.0f, std::min(fh - 1, ay))); };
+			vis = gpuEdgeRim([&](float ax, float ay, float f, const auto& at) { fromOpen(ax, ay, L.edge, f, at); },
+				[&](float ax, float ay, float px, float py) { return shown(px, py) * gpuEdgeLit(solid, C, ax, ay, px, py, L.x, L.y); }, x, y, L.edge, std::min(L.edge, L.edgeFade));
 		} else if (!L.shadows) vis = 1;
 		else if (shadowSoft > 0) {                    // soft shadow: as gpuLightValue, rays across the penumbra
 			const float W = std::min(0.6f, 2 * shadowSoft / std::max(dist, 1.0f));
