@@ -424,19 +424,32 @@ float WallFacing(float2 n, float2 t)
 	const float len = sqrt(dot(n, n) * dot(t, t));
 	return len > 0.001 ? saturate(1.6 * dot(n, t) / len) : 0.0;
 }
-// gpuWallNormal: which way the wall faces round w, from where the open space is on 4 rings of 16 points.
-float2 WallNormal(float2 w, float reach)
+// gpuEdgeOpen: how open it is towards the light (direction t) from p, a point of open space at a wall.
+float EdgeOpen(float2 p, float2 t)
 {
-	float2 n = float2(0, 0);
-	[loop] for (int k = 0; k < 64; ++k)
+	const float len = length(t);
+	if (len < 0.001) return 1.0;
+	float open = 0;
+	[loop] for (int k = 0; k < 16; ++k)
 	{
-		const int ring = k >> 4;
-		const float a = ((float)(k & 15) + (ring + 0.5) / 4.0) * 6.2831853 / 16.0;
+		const float a = ((float)k + 0.5) * 6.2831853 / 16.0;
 		const float2 d = float2(cos(a), sin(a));
-		const int2 c = int2(floor((w + d * (reach * (ring + 1) / 4.0)) / gCell)) - gMask.xy;
-		if (gMaskTex.Load(int3(clamp(c, int2(0, 0), gMask.zw - 1), 0)) == 0) n += d;
+		const float w = dot(d, t) / len;
+		if (w <= 0) continue;
+		bool hit = false;
+		[loop] for (int n = 2; n <= 4 && !hit; ++n)
+		{
+			const int2 c = int2(floor((p + d * ((float)n * gCell)) / gCell)) - gMask.xy;
+			hit = gMaskTex.Load(int3(clamp(c, int2(0, 0), gMask.zw - 1), 0)) != 0;
+		}
+		if (!hit) open += w * w;
 	}
-	return n;
+	return open * 4.0 / 16.0;
+}
+// gpuEdgeLit
+float EdgeLit(float open, float facing)
+{
+	return max(saturate(3.5 * (open - 0.5)), facing * saturate(4.0 * open - 1.0));
 }
 
 // gpuGiWeights: cubic B-spline weights.
@@ -886,7 +899,7 @@ Shade PSMain(float4 pos : SV_Position)
 		if (rimOnly)
 		{
 			// a light behind the walls: only their edges facing it
-			float rim = 0, most = 0;
+			float rim = 0;
 			if (L.b.y > 0 && gDepth.z > 0)
 			{
 				float4 left; float2 p[4];
@@ -896,10 +909,9 @@ Shade PSMain(float4 pos : SV_Position)
 					if (left[k] <= 0) continue;
 					float t = left[k];
 					if (hideInWall) t *= RegionCover(p[k], 0);
-					most = max(most, t);
-					rim = max(rim, t * WallFacing(p[k] - w, L.a.xy - w));
+					if (t <= rim) continue;
+					rim = max(rim, t * EdgeLit(EdgeOpen(p[k], L.a.xy - w), WallFacing(p[k] - w, L.a.xy - w)));
 				}
-				if (most > rim) rim = max(rim, most * WallFacing(WallNormal(w, 1.5 * L.b.y + 2 * gCell), L.a.xy - w));
 			}
 			v *= rim;
 		}

@@ -1537,14 +1537,11 @@ float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) con
 		const float shadowSoft = std::round(std::min(255.0f, std::max(0.0f, L.shadowSoftness)));
 		const bool rimOnly = L.wallsOnly && inside && !ownCell(L);
 		if (rimOnly) {                                // (as gpuReferenceShade)
-			const float edgeFade = std::min(L.edge, L.edgeFade), most = deepest(L.edge, edgeFade, shown);
-			vis = deepest(L.edge, edgeFade, [&](float px, float py) { return shown(px, py) * gpuWallFacing(px - x, py - y, L.x - x, L.y - y); });
-			if (most > vis) {
-				float nx, ny;
-				const float fw = grid_.cellsWide() * C, fh = grid_.cellsHigh() * C;
-				gpuWallNormal([&](float px, float py) { return inWall(std::max(0.0f, std::min(fw - 1, px)), std::max(0.0f, std::min(fh - 1, py))); }, x, y, gpuEdgeReach(L.edge, C), nx, ny);
-				vis = std::max(vis, most * gpuWallFacing(nx, ny, L.x - x, L.y - y));
-			}
+			const float edgeFade = std::min(L.edge, L.edgeFade), fw = grid_.cellsWide() * C, fh = grid_.cellsHigh() * C;
+			vis = deepest(L.edge, edgeFade, [&](float px, float py) {
+				const float open = gpuEdgeOpen([&](float ax, float ay) { return inWall(std::max(0.0f, std::min(fw - 1, ax)), std::max(0.0f, std::min(fh - 1, ay))); }, C, px, py, L.x - x, L.y - y);
+				return shown(px, py) * gpuEdgeLit(open, gpuWallFacing(px - x, py - y, L.x - x, L.y - y));
+			});
 		} else if (!L.shadows) vis = 1;
 		else if (shadowSoft > 0) {                    // soft shadow: as gpuLightValue, rays across the penumbra
 			const float W = std::min(0.6f, 2 * shadowSoft / std::max(dist, 1.0f));

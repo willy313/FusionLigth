@@ -1047,18 +1047,27 @@ inline float gpuWallFacing(float nx, float ny, float tx, float ty) {
 	const float len = std::sqrt((nx * nx + ny * ny) * (tx * tx + ty * ty));
 	return len > 0.001f ? (std::min)(1.0f, (std::max)(0.0f, 1.6f * (nx * tx + ny * ty) / len)) : 0.0f;
 }
-// Which way the wall faces round wall point (wx, wy): where the open space is on kEdgeRings rings round it, the widest
-// gpuEdgeReach wide. Steps and slopes face as they do on the whole (the nearest open point alone jumps about on them: dark
-// specks).
-constexpr int kEdgeRing = 16, kEdgeRings = 4;
-inline float gpuEdgeReach(float depth, float cell) { return 1.5f * depth + 2 * cell; }
-template <class Solid> void gpuWallNormal(const Solid& solid, float wx, float wy, float reach, float& nx, float& ny) {
-	nx = ny = 0;
-	for (int k = 0; k < kEdgeRing * kEdgeRings; ++k) {
-		const int ring = k / kEdgeRing;             // (each ring turned a little from the last)
-		const float a = (k % kEdgeRing + (ring + 0.5f) / kEdgeRings) * 6.2831853f / kEdgeRing, r = reach * (ring + 1) / kEdgeRings, c = std::cos(a), s = std::sin(a);
-		if (!solid(wx + c * r, wy + s * r)) { nx += c; ny += s; }
+// How open it is towards the light from (px, py), a point of open space at a wall: 0.5 along a flat wall, 1 straight off it,
+// under 0.5 where the wall itself stands in between (in the corner of a floor and a house the light is behind). Looks
+// kEdgeSteps cells far in kEdgeRing fixed directions, those near the light's counting most, so it changes smoothly as the
+// light moves, and steps and slopes count as they are on the whole.
+constexpr int kEdgeRing = 16, kEdgeSteps = 4;
+template <class Solid> float gpuEdgeOpen(const Solid& solid, float cell, float px, float py, float tx, float ty) {
+	const float len = std::sqrt(tx * tx + ty * ty);
+	if (len < 0.001f) return 1.0f;
+	float open = 0;
+	for (int k = 0; k < kEdgeRing; ++k) {
+		const float a = (k + 0.5f) * 6.2831853f / kEdgeRing, c = std::cos(a), s = std::sin(a), w = (c * tx + s * ty) / len;
+		if (w <= 0) continue;
+		int n = 2;                                  // (the first cell is the step it stands on)
+		while (n <= kEdgeSteps && !solid(px + c * n * cell, py + s * n * cell)) ++n;
+		if (n > kEdgeSteps) open += w * w;
 	}
+	return open * 4 / kEdgeRing;                    // (the squares of the cosines over half a turn add up to a quarter of the directions)
+}
+// How much of the light the edge gets, from that and from how its nearest open point faces the light (gpuWallFacing).
+inline float gpuEdgeLit(float open, float facing) {
+	return (std::max)((std::min)(1.0f, (std::max)(0.0f, 3.5f * (open - 0.5f))), facing * (std::min)(1.0f, (std::max)(0.0f, 4 * open - 1)));
 }
 // Is the wall point in a wall that light L stays out of? (not on its own object, where no backdrop covers it)
 inline bool gpuWallStops(const GpuFrame& f, const GpuLight& L, float wx, float wy) {
@@ -1559,16 +1568,13 @@ inline GpuShade gpuReferenceShade(const GpuFrame& f, int i, int j, const GpuTile
 		float rgb[3];
 		float v = gpuLightValue(f, L, wx, wy, rgb);
 		if (v > 0 && wall && L.wallsOnly && gpuWallStops(f, L, wx, wy)) {   // a light behind the walls: only their edges facing it
-			float rim = 0, most = 0, nx, ny;
+			float rim = 0;
 			gpuFromOpenSpace(cd, wx, wy, L.edge, L.edgeFade, smooth, nearest, [&](float px, float py, float k) {
 				if (hideInWall) k *= gpuRegionCover(f, px, py);
-				most = (std::max)(most, k);
-				rim = (std::max)(rim, k * gpuWallFacing(px - wx, py - wy, L.x - wx, L.y - wy));
+				if (k <= rim) return;
+				const float open = gpuEdgeOpen([&](float x, float y) { return gpuSolidNear(f, x, y); }, f.cell, px, py, L.x - wx, L.y - wy);
+				rim = (std::max)(rim, k * gpuEdgeLit(open, gpuWallFacing(px - wx, py - wy, L.x - wx, L.y - wy)));
 			});
-			if (most > rim) {
-				gpuWallNormal([&](float x, float y) { return gpuSolidNear(f, x, y); }, wx, wy, gpuEdgeReach(L.edge, f.cell), nx, ny);
-				rim = (std::max)(rim, most * gpuWallFacing(nx, ny, L.x - wx, L.y - wy));
-			}
 			v *= rim;
 		} else if (v > 0 && hideInWall) v *= gpuLightCover(f, L, wx, wy, cover);
 		if (v <= 0) continue;

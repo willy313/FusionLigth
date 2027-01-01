@@ -1725,6 +1725,18 @@ static void test_area_light() {
 		CHECK(e.lightLevel(190, 200) > 0.5f && e.darknessAtWorld(190, 200) < 128);
 		CHECK(e.lightLevel(250, 205) == 0 && e.darknessAtWorld(250, 205) == 255);
 	}
+	{   // ... where a house stands on a floor: with the light behind the house, its dark side is dark down to the floor
+		Engine e(400, 400, S(2));
+		std::vector<std::pair<int, int>> cells;
+		const int c = S(2).cell;
+		for (int y = 0; y < 400 / c; ++y) for (int x = 0; x < 400 / c; ++x) if (y * c >= 320 || (x * c >= 160 && x * c < 280 && y * c >= 120)) cells.push_back({ x, y });
+		e.addBackdropCells(cells, IRect{ 0, 0, 400, 400 });
+		Light L = mk(1, 60, 60, 700); L.edge = 16; L.falloff = 0.5f; e.setLight(L); e.setShadows(1, 2); e.render(V);
+		CHECK(e.lightLevel(165, 140) > 0.2f && e.lightLevel(165, 300) > 0.1f && e.lightLevel(165, 324) > 0.1f);
+		L.x = 300; e.setLight(L); e.setShadows(1, 2); e.render(V);
+		for (int y = 140; y < 340; y += 4) CHECK(e.lightLevel(165, (float)y) < 0.01f && e.darknessAtWorld(165, (float)y) > 250);
+		CHECK(e.lightLevel(220, 125) > 0.2f);
+	}
 	{   // radius 0: nothing of the light is drawn; each shape gets it, and a later radius brings the shape back
 		Engine e(400, 400, S(2));
 		Light L = mk(1, 200, 200, 50); e.setLight(L);
