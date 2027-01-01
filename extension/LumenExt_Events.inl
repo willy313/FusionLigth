@@ -246,7 +246,7 @@ void Extension::SetLightArea(int p0, float p1, float p2, int p3) {
 
 void Extension::SetLightSpill(int p0, float p1) { if (!lx->engine.setSpill(p0, p1 / 100.0f)) fail(*lx, "Light spill: no such light", p0); }
 void Extension::SetLightLensFlare(int p0, float p1, float p2, int p3) { if (!lx->engine.setLensFlare(p0, p1 / 100.0f, p2, p3)) fail(*lx, "Lens flare: no such light", p0); }
-void Extension::SetLightShadows(int p0, int p1) { if (!lx->engine.setShadows(p0, p1 != 0)) fail(*lx, "Light shadows: no such light", p0); }
+void Extension::SetLightShadows(int p0, int p1) { if (!lx->engine.setShadows(p0, p1 == 2 ? 2 : p1 != 0)) fail(*lx, "Light shadows: no such light", p0); }
 void Extension::SetLightDepthIntoWalls(int p0, float p1, float p2) { if (!lx->engine.setEdge(p0, p1, p2)) fail(*lx, "Depth into walls: no such light", p0); }
 void Extension::SetGlobalIllumination(float p0, float p1, float p2) { lx->engine.setGlobalIllumination(p0 / 100.0f, p1 > 0 ? p1 : 160.0f); lx->engine.setGiDepth(p2); }
 void Extension::SetBloom(float p0, float p1, float p2) {
@@ -648,7 +648,7 @@ float Extension::LightLensFlare(int p0) { auto* l = lx->engine.find(p0); return 
 // Emissive lights: how bright the object itself shows, 0 to 100 percent (0 for other lights).
 float Extension::LightGlow(int p0) { auto* l = lx->engine.find(p0); return l && l->shape == lumen::SHAPE_EMISSIVE ? l->glow * 100.0f : 0.0f; }
 
-int Extension::LightShadows(int p0) { auto* l = lx->engine.find(p0); return l && l->shadows ? 1 : 0; }
+int Extension::LightShadows(int p0) { auto* l = lx->engine.find(p0); return !l ? 0 : l->wallsOnly ? 2 : l->shadows ? 1 : 0; }
 float Extension::LightDepthIntoWalls(int p0) { auto* l = lx->engine.find(p0); return l ? l->edge : 0.0f; }
 float Extension::LightDepthFade(int p0) { auto* l = lx->engine.find(p0); return l ? l->edgeFade : 0.0f; }
 float Extension::LightHeight(int p0) { auto* l = lx->engine.find(p0); return l ? l->height : 0.0f; }

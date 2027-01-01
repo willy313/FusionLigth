@@ -82,6 +82,8 @@ struct Light {
 	float edgeFade = 0;          // depth into walls (edge): over its last edgeFade pixels the light fades out (0 = a sharp end)
 	bool shadows = true;         // false: it casts no shadows: it shines through and inside everything, and needs no shadow rays
 	                             // (its area fill and light spill still stop at walls)
+	bool wallsOnly = false;      // (without shadows) a light behind the walls, as the moon: it never goes out and casts no shadow, but
+	                             // walls stay dark but for their edges facing it, as far as its depth into walls (gpuWallFacing)
 	float height = 0;            // how high above the floor it hangs, pixels (0 = no height: every shadow caster is full height
 	                             // for it). Objects lower than the light cast short shadows (see Engine::setObjectHeight).
 	// light images (see LightImage in lumen_gpu.hpp), two of each kind, combined by multiplying; no image = none
@@ -236,7 +238,7 @@ public:
 	bool setLensFlare(int id, float strength, float size, int points);   // strength 0..1 (0 = none)
 	bool setArea(int id, float amount);         // area light, 0..1
 	bool setAreaFill(int id, float fadeSeconds, bool hideOutside = false);   // area light: fade time, all light outside the fill hidden
-	bool setShadows(int id, bool on);           // casts shadows (Light::shadows)
+	bool setShadows(int id, int mode);          // 1 = casts shadows, 0 = none (Light::shadows), 2 = none, but walls stay dark (Light::wallsOnly)
 	bool setSpill(int id, float amount);        // light spill, 0..1
 	// Emissive light (Direct3D 11): the light comes from the whole shape of an object (its image, width x height pixels as
 	// shown, turning with the light's rotation round its hot spot, which sits on the light); radius: from the shape's
@@ -408,7 +410,7 @@ private:
 		int rays = 0;
 		std::uint64_t hitsVersion = 0;
 		int layer = 0;
-		bool shadows = true;
+		bool shadows = true, wallsOnly = false;
 		OwnCells own;                            // the light's own object's cells (see ownObjectCells)
 		float height = 0;                        // the light's height the rays were cast for
 		std::vector<float> shortHits;            // with heights: per ray its short shadows (kShortFloats each); else empty
@@ -454,7 +456,7 @@ private:
 	bool cacheMatches(const Cache& c, const Light& L) const {   // the rays still fit the light (images do not change them)
 		return c.valid && c.x == L.x && c.y == L.y && c.radius == L.radius && c.brightness == L.brightness && c.falloff == L.falloff &&
 			c.edge == L.edge && c.layer == L.layer && c.shape == L.shape && c.sx == L.sx && c.sy == L.sy && c.rotation == L.rotation &&
-			c.softness == L.softness && c.own == ownObjectCells(L) && c.height == L.height && c.shadows == L.shadows;
+			c.softness == L.softness && c.own == ownObjectCells(L) && c.height == L.height && c.shadows == L.shadows && c.wallsOnly == L.wallsOnly;
 	}
 
 	Settings s_;

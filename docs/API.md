@@ -192,9 +192,9 @@ In the order of the action menu.
   - Float: Size of the glare in pixels (4 to 2048; 64 = default)
   - Integer: Star points (0 = no star, up to 16; 6 = default)
 - *Walls and shadows*
-- **Enable / disable light shadows**: Set shadows of light <Light ID> on: <On or off>
+- **Set light shadows**: Set shadows of light <Light ID> to <Shadows>
   - Integer: Light ID
-  - Integer: On or off (1 = on, 0 = off: it shines through walls and objects, and is faster)
+  - Integer: Shadows (0 = off: shines through walls, 1 = on, 2 = walls only: walls stay dark but cast no shadow)
 - **Set light depth into walls**: Set depth into walls of light <Light ID> to <Depth into walls in pixels: how far it lights the wall faces>, fade <Fade in pixels: the last part of that depth fades to dark>
   - Integer: Light ID
   - Float: Depth into walls in pixels: how far it lights the wall faces (0 = none, up to 256)
@@ -368,7 +368,7 @@ In the order of the action menu.
 - **Light spill**: `LightSpill(Light ID)` returns Float
 - **Lens flare**: `LightLensFlare(Light ID)` returns Float
 - **Emissive glow**: `LightGlow(Light ID)` returns Float
-- **Shadows enabled**: `LightShadows(Light ID)` returns Integer
+- **Shadows**: `LightShadows(Light ID)` returns Integer
 - **Depth into walls**: `LightDepthIntoWalls(Light ID)` returns Float
 - **Depth into walls fade**: `LightDepthFade(Light ID)` returns Float
 - **Light height**: `LightHeight(Light ID)` returns Float

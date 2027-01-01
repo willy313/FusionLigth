@@ -331,6 +331,7 @@ struct GpuLight {
 	float edgeFade = 0;                  // ... and over its last edgeFade pixels (whole, at most edge) it fades out (0 = a sharp end)
 	std::uint32_t solidMask = 1;         // bits of the obstacle mask that block this light (rays, and edge lighting inside them)
 	int rays = 0;                        // 0 = nothing can block this light
+	bool wallsOnly = false;              // no rays, but walls stay dark but for their edges facing it (gpuWallFacing)
 	const float* hits = nullptr;         // distance to the first blocking cell for each ray (rays values)
 	std::uint64_t hitsVersion = 0;       // changes whenever hits change, so the renderer uploads only changed rows
 	ShapeParams sp;                      // shape, rotation, outline softness (radius and falloff duplicate the fields above)
@@ -982,6 +983,10 @@ constexpr float kGiFloor = 0.05f;
 inline bool gpuInAnyWall(const GpuFrame& f, float wx, float wy) {
 	return f.maskAt((int)std::floor(wx / f.cell) - f.maskX, (int)std::floor(wy / f.cell) - f.maskY) != 0;
 }
+inline bool gpuSolidNear(const GpuFrame& f, float wx, float wy) {   // (outside the map: as at its nearest cell, so walls go on there)
+	const int cx = (int)std::floor(wx / f.cell) - f.maskX, cy = (int)std::floor(wy / f.cell) - f.maskY;
+	return f.maskAt((std::max)(0, (std::min)(f.maskW - 1, cx)), (std::max)(0, (std::min)(f.maskH - 1, cy))) != 0;
+}
 // Depth into walls, for light that fills open space (bounced light, area light, light spill). The card first makes the
 // walls' depth map: for every wall cell the nearest open cell in each quarter round it, then the smoothed distance to
 // open space (gpuReferenceDepth). A point inside a wall takes its light from those cells, fading by its distance.
@@ -1035,6 +1040,31 @@ template <class Nearest, class At> void gpuFromOpenSpace(float cell, float wx, f
 		const float left = d[k] < 1e9f ? gpuDepthFade(d[k] + more, depth, fade) : 0.0f;
 		if (left > 0) at(px[k], py[k], left);
 	}
+}
+// A light behind the walls (Light::wallsOnly) lights the walls' edges that face it: how much of a light in direction
+// (tx, ty) an edge facing (nx, ny) gets: all of it up to about 50 degrees off, none from the side on.
+inline float gpuWallFacing(float nx, float ny, float tx, float ty) {
+	const float len = std::sqrt((nx * nx + ny * ny) * (tx * tx + ty * ty));
+	return len > 0.001f ? (std::min)(1.0f, (std::max)(0.0f, 1.6f * (nx * tx + ny * ty) / len)) : 0.0f;
+}
+// Which way the wall faces round wall point (wx, wy): where the open space is on kEdgeRings rings round it, the widest
+// gpuEdgeReach wide. Steps and slopes face as they do on the whole (the nearest open point alone jumps about on them: dark
+// specks).
+constexpr int kEdgeRing = 16, kEdgeRings = 4;
+inline float gpuEdgeReach(float depth, float cell) { return 1.5f * depth + 2 * cell; }
+template <class Solid> void gpuWallNormal(const Solid& solid, float wx, float wy, float reach, float& nx, float& ny) {
+	nx = ny = 0;
+	for (int k = 0; k < kEdgeRing * kEdgeRings; ++k) {
+		const int ring = k / kEdgeRing;             // (each ring turned a little from the last)
+		const float a = (k % kEdgeRing + (ring + 0.5f) / kEdgeRings) * 6.2831853f / kEdgeRing, r = reach * (ring + 1) / kEdgeRings, c = std::cos(a), s = std::sin(a);
+		if (!solid(wx + c * r, wy + s * r)) { nx += c; ny += s; }
+	}
+}
+// Is the wall point in a wall that light L stays out of? (not on its own object, where no backdrop covers it)
+inline bool gpuWallStops(const GpuFrame& f, const GpuLight& L, float wx, float wy) {
+	const int cx = (int)std::floor(wx / f.cell), cy = (int)std::floor(wy / f.cell);
+	const std::uint32_t m = f.maskAt(cx - f.maskX, cy - f.maskY) & L.solidMask;
+	return m != 0 && ((m & kGpuBackdropBit) != 0 || !L.own.in(cx, cy));
 }
 // The distance into a straight wall whose average over a disc round it (open space: 0) is a, both in the disc's radius.
 inline float gpuDepthSmoothed(float a) {
@@ -1528,7 +1558,19 @@ inline GpuShade gpuReferenceShade(const GpuFrame& f, int i, int j, const GpuTile
 		const GpuLight& L = f.lights[tiles ? tiles->indices[first + q] : q];
 		float rgb[3];
 		float v = gpuLightValue(f, L, wx, wy, rgb);
-		if (v > 0 && hideInWall) v *= gpuLightCover(f, L, wx, wy, cover);
+		if (v > 0 && wall && L.wallsOnly && gpuWallStops(f, L, wx, wy)) {   // a light behind the walls: only their edges facing it
+			float rim = 0, most = 0, nx, ny;
+			gpuFromOpenSpace(cd, wx, wy, L.edge, L.edgeFade, smooth, nearest, [&](float px, float py, float k) {
+				if (hideInWall) k *= gpuRegionCover(f, px, py);
+				most = (std::max)(most, k);
+				rim = (std::max)(rim, k * gpuWallFacing(px - wx, py - wy, L.x - wx, L.y - wy));
+			});
+			if (most > rim) {
+				gpuWallNormal([&](float x, float y) { return gpuSolidNear(f, x, y); }, wx, wy, gpuEdgeReach(L.edge, f.cell), nx, ny);
+				rim = (std::max)(rim, most * gpuWallFacing(nx, ny, L.x - wx, L.y - wy));
+			}
+			v *= rim;
+		} else if (v > 0 && hideInWall) v *= gpuLightCover(f, L, wx, wy, cover);
 		if (v <= 0) continue;
 		add(v, rgb);
 		if (L.haze > 0) gpuAddAir(L.haze * v * gpuStreaks(L, wx, wy), f.tint ? rgb : white, through);              // haze: lit parts only

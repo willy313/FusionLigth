@@ -411,6 +411,7 @@ private:
 			c = LightCB{};
 			c.x = L.x; c.y = L.y; c.radius = L.radius; c.brightness = L.brightness;
 			c.falloff = L.falloff; c.edge = L.edge; c.rays = (float)((L.hits || f.raysOnGpu) ? L.rays : 0);   // (rays on the card: no processor hits, still rays)
+			if (L.wallsOnly) c.rays = 1;                      // (no rays: the sign for a light behind the walls, see LightWallsOnly)
 			c.own = L.own.pack((int)std::floor(L.x / f.cell), (int)std::floor(L.y / f.cell));
 			if (heights) c.rays += 4096.0f * (float)(int)(std::min)(4095.0f, (std::max)(0.0f, L.height));   // its height beside the count
 			// per light effects ride in the spare high bits: soft shadow size (pixels) above the colour, haze above the mask

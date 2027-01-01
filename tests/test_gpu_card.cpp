@@ -226,6 +226,12 @@ int main(int argc, char** argv) {
 		for (int k = 0; k < 2; ++k) { e.setImageTiling(1, 1, k, tiled != 0); e.setImageTiling(2, k, 0, tiled != 0); }
 		e.advanceTime(3.3);
 	});
+	for (int k = 0; k < 4; ++k) scene("walls_only_" + std::to_string(k), [k](Engine& e) {   // behind the walls: beside a tower, in it, with effects, hidden by a fill
+		walls(e); e.setLight(light(1, k == 1 ? 840 : 700, 170, 380, 0.9f, 0xD0D8FF)); e.setShadows(1, 2); e.setEdge(1, 24, k == 0 ? 0.0f : 24.0f);
+		e.setLight(light(2, 250, 200, 220, 0.6f, 0xFFB060));
+		if (k == 2) { e.setHaze(1, 0.4f); e.setLensFlare(1, 0.5f, 64, 6); }
+		if (k == 3) { e.setArea(2, 0.5f); e.setAreaFill(2, 0, true); }
+	});
 	scene("lights_depth_fade", [](Engine& e) { walls(e); e.setLight(light(1, 420, 200, 480)); e.setEdge(1, 60, 60); });
 	scene("soft_haze_flare", [](Engine& e) { walls(e); e.setLight(light(1, 420, 200, 380, 0.8f, 0xFFD080)); e.setShadowSoftness(1, 20); e.setHaze(1, 0.5f); e.setLensFlare(1, 0.6f, 64, 6); });
 	auto fill = [](float depth, float fade, bool hide) { return [=](Engine& e) { walls(e); e.setLight(light(1, 420, 200, 100, 0.9f)); e.setRadius(1, 0); e.setEdge(1, depth, fade); e.setArea(1, 1); e.setAreaFill(1, 0, hide); }; };

@@ -164,9 +164,13 @@ largest depth and fade). Expressions: LightDepthIntoWalls(, LightDepthFade(.
 
 Lights without shadows
 ----------------------
-Lights > Update light > Enable / disable light shadows: with 0 the light shines through walls and objects, also when it
+Lights > Update light > Set light shadows: with 0 (off) the light shines through walls and objects, also when it
 is inside one, and it is faster (no shadow rays). For soft fill lights, a glow round the player, pickups or flashes. Its
 area light and light spill, and global illumination, still stop at walls. Expression: LightShadows(.
+With 2 (walls only) walls stay dark but cast no shadow: for a light behind the scenery, like a moon, a sun or a window
+far away. It never goes out behind a wall, and the edges of the walls that face it are lit, as far as its "depth into
+walls" (0 = no lit edges). Nothing stops it in open space, so it also lights caves and rooms within its radius. Objects
+with a height of their own are lit as if they were floor. It costs no shadow rays either.
 
 Light effects
 -------------

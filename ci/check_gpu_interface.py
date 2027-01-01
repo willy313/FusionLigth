@@ -78,6 +78,8 @@ need("Texture2D<uint> gShortTex : register(t15);" in hlsl and "Texture2D<float4>
 need(len(re.findall(r"\batan2\(", hlsl)) == 1, "the shader uses Atan2 (0 at the light's center), not atan2, which gave NaN there")
 need("c.rays += 4096.0f *" in d3d and "(uint)L.b.z & 0xFFF" in hlsl and "(uint)L.b.z >> 12" in hlsl and "constexpr int kMaxHeight = 4095;" in rd("core/lumen.hpp") and "kGpuMaxRays = 4095;" in hpp and "kGpuRayRow = 4096;" in hpp,
      "a light's height rides above its ray count (12 bits each)")
+need("if (L.wallsOnly) c.rays = 1;" in d3d and "((uint)L.b.z & 0xFFF) == 1" in hlsl and "return n == 1 ? 0 : (int)n;" in hlsl,
+     "walls only: 1 ray is the sign for it, and no ray, on both sides")
 need("float gBackdropHeight;" in hlsl and "uint gHeights;" in hlsl and "static_assert(sizeof(FrameCB) == 112" in d3d, "frame constants: heights row on both sides")
 need('"RayHeightsPS"' in asm and "g_LumenRayHeightsPS" in d3d, "the ray pass with heights compiled and used")
 need("float4 gArQ;" in hlsl and "Texture2D<float4> gRegionFrom : register(t8);" in hlsl and "Texture2D<float2> gRegionTime : register(t9);" in hlsl and "ac.now = f.arNow" in d3d and "& 8" in hlsl and "(fading ? 8 : 0)" in d3d and "DXGI_FORMAT_R32G32_FLOAT" in d3d and "saturate((gArQ.x - tm.x) * tm.y)" in hlsl and "(now - start) * inv" in hpp,

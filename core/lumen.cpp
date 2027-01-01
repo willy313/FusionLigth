@@ -220,7 +220,7 @@ bool Engine::sameShape(const Light& a, const Light& b) {
 		layersSame(a, b) &&
 		// the effects: a change has to be drawn too (it was not: an area light showed only once the light moved)
 		a.shadowSoftness == b.shadowSoftness && a.haze == b.haze && a.area == b.area && a.areaFade == b.areaFade &&
-		a.shadows == b.shadows && a.areaHide == b.areaHide && a.spill == b.spill && a.hazeStreaks == b.hazeStreaks &&
+		a.shadows == b.shadows && a.wallsOnly == b.wallsOnly && a.areaHide == b.areaHide && a.spill == b.spill && a.hazeStreaks == b.hazeStreaks &&
 		a.dust == b.dust && a.dustSizeMin == b.dustSizeMin && a.dustSizeMax == b.dustSizeMax && a.dustSpeedMin == b.dustSpeedMin &&
 		a.dustSpeedMax == b.dustSpeedMax && a.dustDirection == b.dustDirection && a.dustBrightness == b.dustBrightness &&
 		a.flare == b.flare && a.flareSize == b.flareSize && a.flarePoints == b.flarePoints &&
@@ -392,7 +392,7 @@ bool Engine::setShadowSoftness(int id, float px) { LUMEN_EDIT(id, n.shadowSoftne
 bool Engine::setAreaFill(int id, float fadeSeconds, bool hideOutside) {
 	LUMEN_EDIT(id, n.areaFade = std::max(0.0f, std::min(60.0f, fadeSeconds)); n.areaHide = hideOutside)
 }
-bool Engine::setShadows(int id, bool on) { LUMEN_EDIT(id, n.shadows = on) }
+bool Engine::setShadows(int id, int mode) { LUMEN_EDIT(id, n.shadows = mode == 1; n.wallsOnly = mode == 2) }
 bool Engine::setSpill(int id, float amount) { LUMEN_EDIT(id, n.spill = std::max(0.0f, std::min(1.0f, amount))) }
 bool Engine::setLightHeight(int id, float px) { LUMEN_EDIT(id, n.height = std::max(0.0f, std::min((float)kMaxHeight, std::round(px)))) }
 void Engine::advanceTime(double seconds) {
@@ -522,7 +522,7 @@ void Engine::gpuFrame(GpuFrame& f) {
 		GpuLight g;
 		g.id = id; g.x = c.x; g.y = c.y; g.radius = c.radius; g.brightness = c.brightness; g.falloff = c.falloff; g.edge = c.edge;
 		g.edgeFade = std::round(std::min(255.0f, std::min(c.edge, L->edgeFade)));   // (8 bits on the card)
-		g.own = c.own; g.height = c.height;
+		g.own = c.own; g.height = c.height; g.wallsOnly = c.wallsOnly;
 		g.color = L->color; g.solidMask = gpuSolidBits(c.layer, backdropAffects(c.layer));
 		g.sp = makeShapeParams(c.shape, c.radius, c.sx, c.sy, c.rotation, c.softness, c.falloff);
 		imageLayers(*L, f.pixel, g.layers);               // applied while shading: a new animation frame or a scroll needs no new rays
@@ -584,7 +584,7 @@ void Engine::gpuFrame(GpuFrame& f) {
 		const float ox = (std::max)(0.0f, std::fabs(g.x - viewCX_) - viewW_ * 0.5f), oy = (std::max)(0.0f, std::fabs(g.y - viewCY_) - viewH_ * 0.5f);
 		float vis = 1 - (std::min)(1.0f, std::sqrt(ox * ox + oy * oy) / (std::max)(16.0f, S * 0.5f));
 		if (vis <= 0) continue;
-		const RayGrids rg = L->shadows ? rayGrids(*L) : RayGrids();   // (no shadows: nothing covers it)
+		const RayGrids rg = L->shadows || L->wallsOnly ? rayGrids(*L) : RayGrids();   // (no shadows: nothing covers it)
 		int open = 0;
 		for (int sy = -1; sy <= 1; ++sy)
 			for (int sx = -1; sx <= 1; ++sx) {
@@ -622,7 +622,8 @@ void Engine::gpuFrame(GpuFrame& f) {
 	}
 	{   // the walls' depth map (see gpuNearestOpen): the cells the output covers and as many round it as the largest depth
 		const bool fills = f.arW > 0;
-		const float deepest = std::max(fills ? f.arDepth : 0.0f, f.giDepth), fade = std::max(fills ? f.arDepthFade : 0.0f, f.giDepthFade);
+		float deepest = std::max(fills ? f.arDepth : 0.0f, f.giDepth), fade = std::max(fills ? f.arDepthFade : 0.0f, f.giDepthFade);
+		for (const GpuLight& g : f.lights) if (g.wallsOnly) { deepest = std::max(deepest, g.edge); fade = std::max(fade, g.edgeFade); }   // (gpuWallFacing)
 		f.depthSmooth = std::min(kMaxDepthSmooth, kDepthSmoothShare * std::min(fade, deepest));
 		const float look = deepest + f.depthSmooth;  // (smoothing looks further than the depth)
 		int k = 1; while (look > (float)(kMaxDepthSteps * C * k)) ++k;                        // very deep: coarser cells, not more of them
@@ -635,13 +636,13 @@ void Engine::gpuFrame(GpuFrame& f) {
 		f.depthRef.reset();
 	}
 	// Obstacle mask over the cells the output covers: bit k = layer k (layers above 14 share bit 14), bit 15 = backdrops. Built
-	// with a margin of 64 cells, so scrolling rebuilds and uploads it only every 64 cells, and only when some light casts
-	// rays (the shader reads it for nothing else).
+	// with a margin of 64 cells, so scrolling rebuilds and uploads it only every 64 cells, and only when some light needs
+	// the walls (the shader reads it for nothing else).
 	const int mapM = f.depthSteps > 0 ? (f.depthSteps + (int)std::ceil(f.depthSmooth / C) + 2) * f.depthScale : 0;   // (the walls' depth map looks round the view)
 	const IRect r{ std::max(0, floorDiv(ox_ * d, C) - mapM), std::max(0, floorDiv(oy_ * d, C) - mapM),
 		std::min(grid_.cellsWide(), ceilDiv((ox_ + gw_) * d, C) + mapM), std::min(grid_.cellsHigh(), ceilDiv((oy_ + gh_) * d, C) + mapM) };
 	bool anyRays = gpuRays_;                         // with rays on the card the mask is kept up to date all the time
-	for (const GpuLight& g : f.lights) if (g.rays > 0) { anyRays = true; break; }
+	for (const GpuLight& g : f.lights) if (g.rays > 0 || g.wallsOnly) { anyRays = true; break; }
 	if (f.giStrength > 0 || f.arW > 0) anyRays = true;     // global illumination and area lights read the map too
 	const IRect& m = gpuMaskRect_;
 	const bool inside = gpuRays_ ? (m.l == 0 && m.t == 0 && m.r == grid_.cellsWide() && m.b == grid_.cellsHigh())
@@ -1509,6 +1510,11 @@ float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) con
 	float cover = 1;
 	if (hideInWall) cover = std::max(gpuRegionCover(q, x, y), deepest(q.arDepth, 0, [&](float px, float py) { return gpuRegionCover(q, px, py); }));
 	auto shown = [&](float px, float py) { return hideInWall ? gpuRegionCover(q, px, py) : 1.0f; };
+	auto ownCell = [&](const Light& L) {             // on the light's own object (which a backdrop may still cover)
+		const int cx = (int)std::floor(x / C), cy = (int)std::floor(y / C);
+		const ObstacleGrid::Count* b = backdropAffects(L.layer) ? grid_.layerData(kBackdropLayer) : nullptr;
+		return ownObjectCells(L).in(cx, cy) && !(b && b[(size_t)cy * grid_.cellsWide() + cx]);
+	};
 	float lit = 0;
 	for (const auto& kv : lights_) {
 		const Light& L = kv.second;
@@ -1529,7 +1535,17 @@ float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) con
 		const float ang = std::atan2(dy, dx);
 		float vis;
 		const float shadowSoft = std::round(std::min(255.0f, std::max(0.0f, L.shadowSoftness)));
-		if (!L.shadows) vis = 1;
+		const bool rimOnly = L.wallsOnly && inside && !ownCell(L);
+		if (rimOnly) {                                // (as gpuReferenceShade)
+			const float edgeFade = std::min(L.edge, L.edgeFade), most = deepest(L.edge, edgeFade, shown);
+			vis = deepest(L.edge, edgeFade, [&](float px, float py) { return shown(px, py) * gpuWallFacing(px - x, py - y, L.x - x, L.y - y); });
+			if (most > vis) {
+				float nx, ny;
+				const float fw = grid_.cellsWide() * C, fh = grid_.cellsHigh() * C;
+				gpuWallNormal([&](float px, float py) { return inWall(std::max(0.0f, std::min(fw - 1, px)), std::max(0.0f, std::min(fh - 1, py))); }, x, y, gpuEdgeReach(L.edge, C), nx, ny);
+				vis = std::max(vis, most * gpuWallFacing(nx, ny, L.x - x, L.y - y));
+			}
+		} else if (!L.shadows) vis = 1;
 		else if (shadowSoft > 0) {                    // soft shadow: as gpuLightValue, rays across the penumbra
 			const float W = std::min(0.6f, 2 * shadowSoft / std::max(dist, 1.0f));
 			float hb = kInf;
@@ -1564,7 +1580,7 @@ float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) con
 			float ex, ey;
 			gpuWallEntry(L.x, L.y, x, y, dist, ray(ang), C, ex, ey);
 			v *= gpuRegionCover(q, ex, ey, lightInFill(q, L));
-		} else if (hideInWall) v *= cover;
+		} else if (hideInWall && !rimOnly) v *= cover;
 		lit += v;
 	}
 	if (onlyLight < 0) {
@@ -1719,7 +1735,7 @@ RayHit Engine::castRay(const RayGrids& g, const Light& L, float dx, float dy, fl
 void Engine::computeLight(const Light& L, Cache& c, bool castRays) {
 	const float C = (float)grid_.cell();
 	c.x = L.x; c.y = L.y; c.radius = L.radius; c.brightness = L.brightness; c.falloff = L.falloff; c.edge = L.edge; c.layer = L.layer;
-	c.shape = L.shape; c.sx = L.sx; c.sy = L.sy; c.rotation = L.rotation; c.softness = L.softness; c.height = L.height; c.shadows = L.shadows;
+	c.shape = L.shape; c.sx = L.sx; c.sy = L.sy; c.rotation = L.rotation; c.softness = L.softness; c.height = L.height; c.shadows = L.shadows; c.wallsOnly = L.wallsOnly;
 	c.valid = true;
 	c.own = ownObjectCells(L);
 	c.hits.clear(); c.shortHits.clear(); c.rays = 0;
@@ -1809,8 +1825,8 @@ bool Engine::render(const View& v) {
 		for (auto& kv : caches_) {
 			Cache& c = kv.second;
 			if (!c.valid) continue;
-			const IRect box{ (int)std::floor(c.x - c.radius - C), (int)std::floor(c.y - c.radius - C),
-				(int)std::ceil(c.x + c.radius + C), (int)std::ceil(c.y + c.radius + C) };
+			const float R = c.radius + C + (c.wallsOnly ? c.edge : 0.0f);   // (a wall point looks for open space that far round it)
+			const IRect box{ (int)std::floor(c.x - R), (int)std::floor(c.y - R), (int)std::ceil(c.x + R), (int)std::ceil(c.y + R) };
 			for (auto& dr : dirtyRects)
 				if ((baseLayerOf(dr.layer) == c.layer || (dr.layer == kBackdropLayer && backdropAffects(c.layer))) && dr.rect.intersects(box)) { c.valid = false; break; }
 		}
@@ -1831,7 +1847,7 @@ bool Engine::render(const View& v) {
 		const int gy0 = (int)std::floor((L.y - reach) / d), gy1 = (int)std::floor((L.y + reach) / d);
 		if (gx1 < ox_ || gx0 >= ox_ + gw_ || gy1 < oy_ || gy0 >= oy_ + gh_) continue;
 		if (!wallsReady_) shownIds_.insert(L.id);
-		else if (!L.shadows && L.area <= 0 && L.spill <= 0) { shownIds_.insert(L.id); waitedFor_.erase(L.id); }   // (walls change nothing for it)
+		else if (!L.shadows && !L.wallsOnly && L.area <= 0 && L.spill <= 0) { shownIds_.insert(L.id); waitedFor_.erase(L.id); }   // (walls change nothing for it)
 		else if (!shownIds_.count(L.id)) {                // a new light: not before the walls in its reach are read
 			const float R = L.radius + L.edge;
 			if (!wallsReady_(IRect{ (int)std::floor(L.x - R), (int)std::floor(L.y - R), (int)std::ceil(L.x + R), (int)std::ceil(L.y + R) }) &&

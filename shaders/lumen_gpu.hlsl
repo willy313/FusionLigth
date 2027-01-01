@@ -114,7 +114,9 @@ cbuffer Rays : register(b2)
 	uint4 gRows[256];   // row numbers, 4 per entry (1024 at most)
 };
 
-int LightRays(LightData L) { return (int)((uint)L.b.z & 0xFFF); }
+// (1 ray: none, a light behind the walls, which stay dark but for their edges facing it; see WallFacing)
+bool LightWallsOnly(LightData L) { return ((uint)L.b.z & 0xFFF) == 1; }
+int LightRays(LightData L) { const uint n = (uint)L.b.z & 0xFFF; return n == 1 ? 0 : (int)n; }
 float LightHeight(LightData L) { return (float)((uint)L.b.z >> 12); }   // pixels above the floor (0 = none)
 
 // shortShadowVis / gpuShortVis in core/lumen_gpu.hpp: how much the short shadows of the rays around fpos leave at dist
@@ -404,6 +406,37 @@ void DepthPoints(float2 w, float depth, float fade, out float4 left, out float2 
 	left.x = DepthFade(d.x + more, depth, fade); left.y = DepthFade(d.y + more, depth, fade);
 	left.z = DepthFade(d.z + more, depth, fade); left.w = DepthFade(d.w + more, depth, fade);
 	p[0] = float2(px.x, py.x); p[1] = float2(px.y, py.y); p[2] = float2(px.z, py.z); p[3] = float2(px.w, py.w);
+}
+
+// gpuWallStops: is w in a wall that the light stays out of?
+bool WallStops(LightData L, float2 w)
+{
+	const int2 cell = int2(floor(w / gCell)), c = cell - gMask.xy;
+	if (c.x < 0 || c.y < 0 || c.x >= gMask.z || c.y >= gMask.w) return false;
+	const uint m = gMaskTex.Load(int3(c, 0)) & L.c.y & 0xFFFF, own = asuint(L.b.w);
+	const int2 o = cell - int2(floor(L.a.xy / gCell)) + 128;      // (OwnCells::pack)
+	const bool mine = own != 0 && o.x >= (int)(own & 0xFF) && o.y >= (int)((own >> 8) & 0xFF) && o.x < (int)((own >> 16) & 0xFF) && o.y < (int)(own >> 24);
+	return m != 0 && ((m & 0x8000) != 0 || !mine);
+}
+// gpuWallFacing: how much of a light in direction t an edge that faces n gets.
+float WallFacing(float2 n, float2 t)
+{
+	const float len = sqrt(dot(n, n) * dot(t, t));
+	return len > 0.001 ? saturate(1.6 * dot(n, t) / len) : 0.0;
+}
+// gpuWallNormal: which way the wall faces round w, from where the open space is on 4 rings of 16 points.
+float2 WallNormal(float2 w, float reach)
+{
+	float2 n = float2(0, 0);
+	[loop] for (int k = 0; k < 64; ++k)
+	{
+		const int ring = k >> 4;
+		const float a = ((float)(k & 15) + (ring + 0.5) / 4.0) * 6.2831853 / 16.0;
+		const float2 d = float2(cos(a), sin(a));
+		const int2 c = int2(floor((w + d * (reach * (ring + 1) / 4.0)) / gCell)) - gMask.xy;
+		if (gMaskTex.Load(int3(clamp(c, int2(0, 0), gMask.zw - 1), 0)) == 0) n += d;
+	}
+	return n;
 }
 
 // gpuGiWeights: cubic B-spline weights.
@@ -848,7 +881,29 @@ Shade PSMain(float4 pos : SV_Position)
 		const LightData L = gLights[row];
 		float3 rgb;
 		float v = LightValue(row, w, rgb);
-		if (v > 0 && hideInWall) v *= LightCover(row, w, cover);
+		bool rimOnly = false;
+		if (v > 0 && wall && LightWallsOnly(L)) rimOnly = WallStops(L, w);
+		if (rimOnly)
+		{
+			// a light behind the walls: only their edges facing it
+			float rim = 0, most = 0;
+			if (L.b.y > 0 && gDepth.z > 0)
+			{
+				float4 left; float2 p[4];
+				DepthPoints(w, L.b.y, (float)(L.c.z >> 24), left, p);
+				[loop] for (int k = 0; k < 4; ++k)
+				{
+					if (left[k] <= 0) continue;
+					float t = left[k];
+					if (hideInWall) t *= RegionCover(p[k], 0);
+					most = max(most, t);
+					rim = max(rim, t * WallFacing(p[k] - w, L.a.xy - w));
+				}
+				if (most > rim) rim = max(rim, most * WallFacing(WallNormal(w, 1.5 * L.b.y + 2 * gCell), L.a.xy - w));
+			}
+			v *= rim;
+		}
+		else if (v > 0 && hideInWall) v *= LightCover(row, w, cover);
 		if (v <= 0) continue;
 		AddLight(v, rgb, lit, sum);
 		const float haze = (float)((L.c.y >> 16) & 0xFF) / 255.0;

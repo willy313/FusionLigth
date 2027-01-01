@@ -1691,6 +1691,40 @@ static void test_area_light() {
 		Light M = mk(2, 60, 60, 50); e.setLight(M); M.id = 3; M.shadows = false; e.setLight(M); e.render(V);
 		CHECK(!e.lightShown(2) && e.lightShown(3));
 	}
+	{   // walls only: walls stay dark but for the edges that face the light; it casts no shadow and no rays, and never goes out
+		auto at = [](Engine& e, float wx, float wy) {        // light on the picture (ambient 0) and the level there, alike
+			GpuFrame f; e.gpuFrame(f);
+			const float v = 1 - (gpuReferencePixel(f, (int)((wx - f.originX) / f.pixel), (int)((wy - f.originY) / f.pixel)) >> 24) / 255.0f;
+			CHECK(f.lights.size() == 1 && f.lights[0].rays == 0 && f.lights[0].wallsOnly && std::fabs(e.lightLevel(wx, wy) - v) < 0.08f);
+			return v;
+		};
+		auto make = [](Engine& e, float lx) { Light L = mk(1, lx, 200, 250); L.edge = 20; L.edgeFade = 0; L.falloff = 0.5f; e.setLight(L); CHECK(e.setShadows(1, 2)); };
+		Engine e(400, 400, S(2));
+		e.addObstacle(0, { 180, 0, 260, 400 });
+		make(e, 120); e.render(V);
+		CHECK(at(e, 150, 200) > 0.5f && at(e, 300, 200) > 0.3f);          // open space on both sides of the wall
+		CHECK(at(e, 190, 200) > 0.4f && at(e, 220, 200) == 0 && at(e, 250, 200) == 0);   // its edge facing the light, its middle, its back
+		make(e, 220); e.render(V);                                       // behind the wall: both sides lit, the wall dark
+		CHECK(e.stats().lightsVisible == 1 && at(e, 150, 200) > 0.4f && at(e, 300, 200) > 0.4f);
+		CHECK(at(e, 190, 200) == 0 && at(e, 220, 200) == 0 && at(e, 250, 200) == 0);
+		make(e, 320); e.render(V);                                       // past it: the other edge
+		CHECK(at(e, 190, 200) == 0 && at(e, 250, 200) > 0.4f && at(e, 150, 200) > 0.2f);
+		CHECK(!e.render(V));
+		e.addObstacle(0, { 290, 0, 400, 400 }); CHECK(e.render(V) && at(e, 350, 200) == 0);   // a new wall is dark, drawn at once
+		e.setEdge(1, 0, 0); e.render(V); CHECK(at(e, 250, 200) == 0 && at(e, 150, 200) > 0.2f);   // depth 0: no lit edges
+		e.setLayer(1, 2); e.render(V); CHECK(at(e, 220, 200) > 0.2f);     // walls of another Lumen layer are none for it
+		e.setLensFlare(1, 1, 64, 6); { GpuFrame f; e.render(V); e.gpuFrame(f); CHECK(f.flares.size() == 1); }
+		e.setLayer(1, 0); { GpuFrame f; e.render(V); e.gpuFrame(f); CHECK(f.flares.empty()); }   // its flare hides behind a wall
+	}
+	{   // ... on an object that casts shadows itself: that is lit, a wall it goes behind is not
+		Engine e(400, 400, S(2));
+		e.addBackdropCells({ { 30, 24 }, { 31, 24 }, { 30, 25 }, { 31, 25 }, { 30, 26 }, { 31, 26 } }, IRect{ 240, 192, 256, 216 });
+		auto box = [](long, IRect& r) { r = { 180, 180, 260, 220 }; return true; };
+		e.addCaster(7, 0); e.updateCastersRects(box);
+		Light L = mk(1, 200, 200, 250); L.edge = 2; L.falloff = 0.5f; L.attachedObj = 7; e.setLight(L); e.setShadows(1, 2); e.render(V);
+		CHECK(e.lightLevel(190, 200) > 0.5f && e.darknessAtWorld(190, 200) < 128);
+		CHECK(e.lightLevel(250, 205) == 0 && e.darknessAtWorld(250, 205) == 255);
+	}
 	{   // radius 0: nothing of the light is drawn; each shape gets it, and a later radius brings the shape back
 		Engine e(400, 400, S(2));
 		Light L = mk(1, 200, 200, 50); e.setLight(L);
