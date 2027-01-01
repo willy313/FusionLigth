@@ -1737,6 +1737,21 @@ static void test_area_light() {
 		for (int y = 140; y < 340; y += 4) CHECK(e.lightLevel(165, (float)y) < 0.01f && e.darknessAtWorld(165, (float)y) > 250);
 		CHECK(e.lightLevel(220, 125) > 0.2f);
 	}
+	{   // ... and a light that rises over a roof lights it from the top inwards, never from inside
+		Engine e(400, 400, S(2));
+		std::vector<std::pair<int, int>> cells;
+		const int c = S(2).cell;
+		for (int y = 200 / c; y < 400 / c; ++y) for (int x = 40 / c; x < 200 / c; ++x) cells.push_back({ x, y });
+		e.addBackdropCells(cells, IRect{ 0, 0, 400, 400 });
+		float last = 0;
+		for (int up = -40; up <= 160; up += 10) {
+			Light L = mk(1, 300, 200.0f - up, 700); L.edge = 20; L.edgeFade = 0; L.falloff = 0.5f; e.setLight(L); e.setShadows(1, 2); e.render(V);
+			for (float x : { 70.0f, 120.0f, 170.0f }) for (float y = 203; y < 216; y += 4) CHECK(e.lightLevel(x, y) >= e.lightLevel(x, y + 4) - 0.005f);
+			if (up <= 0) CHECK(e.lightLevel(120, 205) < 0.01f);
+			CHECK(e.lightLevel(120, 205) >= last - 0.02f); last = e.lightLevel(120, 205);
+		}
+		CHECK(last > 0.3f);
+	}
 	{   // radius 0: nothing of the light is drawn; each shape gets it, and a later radius brings the shape back
 		Engine e(400, 400, S(2));
 		Light L = mk(1, 200, 200, 50); e.setLight(L);

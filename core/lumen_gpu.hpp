@@ -1065,9 +1065,15 @@ template <class Solid> float gpuEdgeOpen(const Solid& solid, float cell, float p
 	}
 	return open * 4 / kEdgeRing;                    // (the squares of the cosines over half a turn add up to a quarter of the directions)
 }
-// How much of the light the edge gets, from that and from how its nearest open point faces the light (gpuWallFacing).
-inline float gpuEdgeLit(float open, float facing) {
-	return (std::max)((std::min)(1.0f, (std::max)(0.0f, 3.5f * (open - 0.5f))), facing * (std::min)(1.0f, (std::max)(0.0f, 4 * open - 1)));
+// How much of a light at (lx, ly) wall point (wx, wy) gets through (px, py), the open space beside it: from how open it is
+// there towards the light and how the edge faces it. Both are seen from the open space, not from inside the wall (from
+// deeper in, the light stands higher over the edge: the wall lit up from its inside outwards). A light that only grazes the
+// edge lights its surface first and reaches further in as it turns to face it.
+template <class Solid> float gpuEdgeLit(const Solid& solid, float cell, float wx, float wy, float px, float py, float lx, float ly, float depth) {
+	const float open = gpuEdgeOpen(solid, cell, px, py, lx - px, ly - py), facing = gpuWallFacing(px - wx, py - wy, lx - px, ly - py);
+	const float lit = (std::max)((std::min)(1.0f, (std::max)(0.0f, 3.5f * (open - 0.5f))), facing * (std::min)(1.0f, (std::max)(0.0f, 4 * open - 1)));
+	const float in = (std::min)(1.0f, std::sqrt((px - wx) * (px - wx) + (py - wy) * (py - wy)) / (std::max)(depth, 1.0f));
+	return lit * (1 - in * (1 - lit));
 }
 // Is the wall point in a wall that light L stays out of? (not on its own object, where no backdrop covers it)
 inline bool gpuWallStops(const GpuFrame& f, const GpuLight& L, float wx, float wy) {
@@ -1572,8 +1578,7 @@ inline GpuShade gpuReferenceShade(const GpuFrame& f, int i, int j, const GpuTile
 			gpuFromOpenSpace(cd, wx, wy, L.edge, L.edgeFade, smooth, nearest, [&](float px, float py, float k) {
 				if (hideInWall) k *= gpuRegionCover(f, px, py);
 				if (k <= rim) return;
-				const float open = gpuEdgeOpen([&](float x, float y) { return gpuSolidNear(f, x, y); }, f.cell, px, py, L.x - wx, L.y - wy);
-				rim = (std::max)(rim, k * gpuEdgeLit(open, gpuWallFacing(px - wx, py - wy, L.x - wx, L.y - wy)));
+				rim = (std::max)(rim, k * gpuEdgeLit([&](float x, float y) { return gpuSolidNear(f, x, y); }, f.cell, wx, wy, px, py, L.x, L.y, L.edge));
 			});
 			v *= rim;
 		} else if (v > 0 && hideInWall) v *= gpuLightCover(f, L, wx, wy, cover);

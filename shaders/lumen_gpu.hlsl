@@ -446,10 +446,12 @@ float EdgeOpen(float2 p, float2 t)
 	}
 	return open * 4.0 / 16.0;
 }
-// gpuEdgeLit
-float EdgeLit(float open, float facing)
+// gpuEdgeLit: how much of a light at l wall point w gets through p, the open space beside it.
+float EdgeLit(float2 w, float2 p, float2 l, float depth)
 {
-	return max(saturate(3.5 * (open - 0.5)), facing * saturate(4.0 * open - 1.0));
+	const float open = EdgeOpen(p, l - p);
+	const float lit = max(saturate(3.5 * (open - 0.5)), WallFacing(p - w, l - p) * saturate(4.0 * open - 1.0));
+	return lit * (1.0 - min(1.0, length(p - w) / max(depth, 1.0)) * (1.0 - lit));
 }
 
 // gpuGiWeights: cubic B-spline weights.
@@ -910,7 +912,7 @@ Shade PSMain(float4 pos : SV_Position)
 					float t = left[k];
 					if (hideInWall) t *= RegionCover(p[k], 0);
 					if (t <= rim) continue;
-					rim = max(rim, t * EdgeLit(EdgeOpen(p[k], L.a.xy - w), WallFacing(p[k] - w, L.a.xy - w)));
+					rim = max(rim, t * EdgeLit(w, p[k], L.a.xy, L.b.y));
 				}
 			}
 			v *= rim;

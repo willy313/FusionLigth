@@ -1539,8 +1539,7 @@ float Engine::lightLevel(float x, float y, int onlyLight, long ignoreCaster) con
 		if (rimOnly) {                                // (as gpuReferenceShade)
 			const float edgeFade = std::min(L.edge, L.edgeFade), fw = grid_.cellsWide() * C, fh = grid_.cellsHigh() * C;
 			vis = deepest(L.edge, edgeFade, [&](float px, float py) {
-				const float open = gpuEdgeOpen([&](float ax, float ay) { return inWall(std::max(0.0f, std::min(fw - 1, ax)), std::max(0.0f, std::min(fh - 1, ay))); }, C, px, py, L.x - x, L.y - y);
-				return shown(px, py) * gpuEdgeLit(open, gpuWallFacing(px - x, py - y, L.x - x, L.y - y));
+				return shown(px, py) * gpuEdgeLit([&](float ax, float ay) { return inWall(std::max(0.0f, std::min(fw - 1, ax)), std::max(0.0f, std::min(fh - 1, ay))); }, C, x, y, px, py, L.x, L.y, L.edge);
 			});
 		} else if (!L.shadows) vis = 1;
 		else if (shadowSoft > 0) {                    // soft shadow: as gpuLightValue, rays across the penumbra
