@@ -95,6 +95,7 @@ void Extension::LumenInit(float ambientPercent, int ambientColor,
 #endif
 	// Manual display: without a size Fusion never calls Display() (field notes).
 	if (ow > 0 && oh > 0) { rdPtr->get_rHo()->SetSize(ow, oh); lx->objW = ow; lx->objH = oh; }
+	lx->ext = this;
 	crumb("init: done, object size " + std::to_string(ow) + "x" + std::to_string(oh));
 }
 
@@ -136,6 +137,7 @@ static void hardwareFrame(LumenState& S) {
 REFLAG Extension::LumenHandle() {
 	if (!lx) return (REFLAG)0;
 	LumenState& S = *lx;
+	const OutsideEvents outside(S);
 	++S.handles;
 	{   // the game's clock for fades (area lights)
 		const auto now = std::chrono::steady_clock::now();
@@ -231,6 +233,7 @@ REFLAG Extension::LumenHandle() {
 REFLAG Extension::LumenDisplay() {
 	if (!lx) return (REFLAG)0;
 	LumenState& S = *lx;
+	const OutsideEvents outside(S);
 	struct DrawTimer {   // how long Lumen's draw takes (DebugInformation "draw")
 		LumenState& S; std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
 		~DrawTimer() { S.drawMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); }

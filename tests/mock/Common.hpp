@@ -203,6 +203,7 @@ inline void UnlockImageSurface(cSurface&) { --g_bankOpen; }
 inline BOOL GetSurfacePrototype(cSurface** proto, int, int st, int) { static cSurface p; p.type = st; *proto = &p; return TRUE; }
 
 class Extension;
+class Extension;
 namespace DarkEdif {
 enum class BlitOptions { None = 0, AntiAliasing = 1, CopyAlpha = 2 };
 inline BlitOptions operator|(BlitOptions a, BlitOptions b) { return (BlitOptions)((int)a | (int)b); }
@@ -215,6 +216,10 @@ struct Surface {
 	Surface(Surface&&) = delete;
 	static Surface& CreateFromMainWindow(RunHeader*) { static cSurface frame; frame.type = (int)SurfaceType::HWA_Screen; frame.valid = true; static Surface s(&frame); return s; }
 };
+// The number of the event that runs now, -1 = none (the real one reads it from Fusion's run header)
+inline int g_eventNumber = -1;
+inline int GetCurrentFusionEventNum(const Extension*) { return g_eventNumber; }
+
 // Fusion 2.5+'s debugger: what was sent to its Output window (the real one formats into 1024 characters, and crashes beyond)
 struct FusionDebugger {
 	std::vector<std::wstring> sent;

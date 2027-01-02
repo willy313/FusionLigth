@@ -14,13 +14,32 @@ static void crumb(const std::string& msg) {
 // ------------------------------------------------------------------ error messages
 // Every error and warning goes through here: LastErrorMessage$ gives the last one, and with the property "Send errors to
 // output window" each goes to the Output window of Fusion 2.5+'s debugger too. There each message shows once per frame
-// start: an event that fails 60 times a second would bury everything else. (key: what counts as the same message, where
+// start and event: an event that fails 60 times a second would bury everything else. (key: what counts as the same message, where
 // its text holds numbers that change.)
 static constexpr std::size_t kMostSent = 200;
+
+// While it exists, Lumen works on its own (Handle, Display): Fusion may still name the event it ran last, which is not to
+// blame for what goes wrong here.
+struct OutsideEvents {
+	LumenState& S; const bool was;
+	explicit OutsideEvents(LumenState& s) : S(s), was(s.outsideEvents) { S.outsideEvents = true; }
+	~OutsideEvents() { S.outsideEvents = was; }
+	OutsideEvents(const OutsideEvents&) = delete; OutsideEvents& operator=(const OutsideEvents&) = delete;
+};
+
+// "Event 42: " when one of the game's events is running, else nothing.
+static std::string eventPrefix(const LumenState& S) {
+	if (S.outsideEvents || !S.ext) return std::string();
+	const int n = DarkEdif::GetCurrentFusionEventNum(S.ext);
+	return n > 0 && n < 0xFFFF ? "Event " + std::to_string(n) + ": " : std::string();   // (-1, or 65535 as 16 bits: none)
+}
+
 static void report(LumenState& S, const std::string& msg, const std::string& key = std::string()) {
 	S.lastError = msg;
-	if (!S.sendErrors || S.sentErrors.size() > kMostSent || !S.sentErrors.insert(key.empty() ? msg : key).second) return;
-	S.toSend.push_back(S.sentErrors.size() > kMostSent ? "Many different errors: no more are sent until the frame starts again" : msg);
+	if (!S.sendErrors || S.sentErrors.size() > kMostSent) return;
+	const std::string event = eventPrefix(S);
+	if (!S.sentErrors.insert(event + (key.empty() ? msg : key)).second) return;
+	S.toSend.push_back(S.sentErrors.size() > kMostSent ? "Many different errors: no more are sent until the frame starts again" : event + msg);
 }
 
 // Sends what waits, from Handle: never in the middle of a drawing step. Fusion's debugger is only there with Run

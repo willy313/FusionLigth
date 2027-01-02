@@ -440,6 +440,17 @@ int main() {
 			x.SetLightBrightness(13, 50); x.LumenHandle();
 			CHECK(sent.size() == 2 && sent[1] == L"Lumen: Brightness: no such light (light 13)");
 			CHECK(std::wcscmp(x.LastErrorMessage(), L"Brightness: no such light (light 13)") == 0);
+			// the event's number, once for each event; Lumen's own work names none, though Fusion still has the last event
+			const size_t before = sent.size();
+			for (int i = 0; i < 10; ++i) for (int ev : { 42, 43 }) { DarkEdif::g_eventNumber = ev; x.SetLightBrightness(12, 50); x.LumenHandle(); }
+			CHECK(sent.size() == before + 2 && sent[before] == L"Lumen: Event 42: Brightness: no such light (light 12)");
+			CHECK(sent.size() == before + 2 && sent[before + 1] == L"Lumen: Event 43: Brightness: no such light (light 12)");
+			CHECK(std::wcscmp(x.LastErrorMessage(), L"Brightness: no such light (light 12)") == 0);
+			DarkEdif::g_eventNumber = 65535; x.SetLightBrightness(14, 50); x.LumenHandle();
+			CHECK(sent.back() == L"Lumen: Brightness: no such light (light 14)");
+			sent.erase(sent.begin() + (long)before, sent.end());
+			x.lx->sentErrors.clear(); x.lx->sentErrors.insert({ "a", "b" });
+			DarkEdif::g_eventNumber = -1;
 			x.CreateLogFile((L"/no-such-folder/100%s%n" + std::wstring(3000, L'x')).c_str()); x.LumenHandle();   // (long, with percent signs)
 			CHECK(sent.size() == 3 && sent[2].size() < 1000 && sent[2].find(L"100%s%n") != std::wstring::npos);
 			for (int i = 0; i < 1000; ++i) x.RemoveLight(5000 + i);
@@ -462,7 +473,11 @@ int main() {
 		Frame fr; RunHeader r; r.rhFrame = &fr; EDITDATA edn; RunObject so;
 		Extension x(&r, &so, &edn);
 		x.CreateLightAtPosition(1, 100, 100, 60, 100);
+		DarkEdif::g_eventNumber = 42;            // (the last event, still there while Lumen draws: not named)
 		for (int i = 0; i < 3; ++i) { x.SetLightPosition(1, 100.0f + i, 100); x.LumenHandle(); x.LumenDisplay(); }
+		DarkEdif::g_eventNumber = -1;
+		CHECK(x.FusionDebugger.sent.size() == 1 && x.FusionDebugger.sent[0].find(L"Lumen: No lighting is drawn: Direct3D 9") == 0);
+		CHECK(!x.lx->outsideEvents);
 		CHECK(!x.lx->gfx->gpu && g_rendererStarts == starts + 1);
 		CHECK(std::wcsstr(x.LastErrorMessage(), L"No lighting is drawn: Direct3D 9 display mode. Set the application's display mode to Direct3D 11") != nullptr);
 		CHECK(std::wcsstr(x.DebugInformation(), L"not drawing: Direct3D 9 display mode") != nullptr);

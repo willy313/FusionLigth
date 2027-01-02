@@ -120,9 +120,11 @@ Speed
 Error messages
 --------------
 With the property "Send errors to output window" ticked (default), Lumen's errors and warnings show in the Output window
-of Fusion's debugger while you test (Run application, Run frame), as "Lumen: ...". That window comes with Fusion 2.5+; in
-Fusion 2.5 without it, and in a built game, nothing is sent. Each message shows once per frame start, however often it
-happens. LastErrorMessage$( gives the last one in every version.
+of Fusion's debugger while you test (Run application, Run frame), as "Lumen: ...". An error in
+one of your events starts with its number, "Lumen: Event 42: Brightness: no such light (light 12)"; one without a number
+comes from Lumen's own work (drawing, for example). That window comes with Fusion 2.5+; in
+Fusion 2.5 without it, and in a built game, nothing is sent. Each message shows once per event and frame start, however
+often it happens. LastErrorMessage$( gives the last one in every version.
 
 Shadow precision and memory
 ---------------------------

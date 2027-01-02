@@ -16,6 +16,8 @@ struct LumenGfx;   // the graphics card objects; defined in LumenGfx.hpp
 // (deleted where LumenGfx is complete: the DarkEdif sources that include this header do not see it)
 struct LumenGfxDelete { void operator()(LumenGfx* g) const; };
 
+class Extension;
+
 struct LumenState {
 	lumen::Engine engine;
 	std::unique_ptr<LumenGfx, LumenGfxDelete> gfx;   // made at the first drawing (prepareGfx)
@@ -74,7 +76,9 @@ struct LumenState {
 	std::chrono::steady_clock::time_point clockAt{};   // last Handle, for the engine's clock
 	std::string lastError;
 	bool sendErrors = false;         // the property "Send errors to output window" (see report)
-	std::set<std::string> sentErrors;       // the messages sent since the frame started, each once
+	std::set<std::string> sentErrors;       // the messages sent since the frame started, each once per event
+	const Extension* ext = nullptr;         // asked for the number of the running event; null while the object is being made
+	bool outsideEvents = false;             // in Handle or Display (see OutsideEvents)
 	std::vector<std::string> toSend;        // waiting for the next Handle
 	// Times in ms: the whole Handle, its light calculation, the graphics card pass (in Display) and the whole Display
 	double handleMs = 0, calcMs = 0, gpuMs = 0, drawMs = 0;
