@@ -406,8 +406,9 @@ RELEASED = None   # e.g. {"actions": [...], "conditions": [...], "expressions": 
 
 # The extension's version (Extension::Version, set by ci/assemble.py). Raise it whenever PROPERTIES change: Fusion then
 # asks DarkEdif to upgrade objects placed with an older build (new properties get their defaults). Without that, a new
-# property broke placed objects ("property name ... does not exist").
-EXT_VERSION = 6
+# property broke placed objects ("property name ... does not exist"). What stands before the properties in EDITDATA (the
+# object's size) is copied by MigrateMiddle, which ci/assemble.py adds to Common.hpp.
+EXT_VERSION = 7
 
 MAX_PARAM_TEXT = 150   # parameter texts longer than this show an empty expression editor title (see selfcheck)
 
@@ -429,6 +430,8 @@ PROPERTIES = [
  ("checkbox", "Colored lights", "Lights tint what they light. Off: every light is white", True, None),
  ("spin", "Light calculation frame skipping", "Most frames the lighting may skip when it is slow (0 = never)", 3, (0, 10)),
  ("spin", "Light image memory limit (MB)", "Memory for masks and projections. Above it, the frames used least recently are let go", 32, (1, 1024)),
+ ("heading", "Debug", "Help with finding mistakes while you test", None, None),
+ ("checkbox", "Send errors to output window", "Errors show in the Output window of the Fusion 2.5+ debugger while you test. Never in a built game", True, None),
 ]
 
 
@@ -708,7 +711,7 @@ def members_inc():
           "void LumenInit(float ambientPercent, int ambientColor,",
           "               bool backdropObstacles, bool exactShapes,",
           "               float pixelSize, float maxRays, float shadowPrecision, bool coloredLights, float frameSkipping, float imageMemoryMB,",
-          "               int objW, int objH);",
+          "               bool sendErrorsToOutput, int objW, int objH);",
           "REFLAG LumenHandle();", "REFLAG LumenDisplay();",
           "const TCHAR* MemoryReport();   // the memory by part, as text (crash reports, logs)",
           "// Diagnostics: not in Fusion's menus (the tests use them to force how masks and backdrops are read)",
@@ -734,6 +737,7 @@ def ctor_inc():
           "          edPtr->Props.IsPropChecked(std::string_view(\"Colored lights\")),",
           "          edPtr->Props.GetPropertyNum(std::string_view(\"Light calculation frame skipping\")),",
           "          edPtr->Props.GetPropertyNum(std::string_view(\"Light image memory limit (MB)\")),",
+          "          edPtr->Props.IsPropChecked(std::string_view(\"Send errors to output window\")),",
           "          (int)edPtr->objSize.width, (int)edPtr->objSize.height);"]
     return "\n".join(L) + "\n"
 

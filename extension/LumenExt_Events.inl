@@ -4,7 +4,7 @@
 // ------------------------------------------------------------------ helpers
 // An event given a light ID that does not exist: LastErrorMessage$ says so.
 static void fail(LumenState& S, const char* what, int id) {
-	char b[96]; std::snprintf(b, sizeof b, "%s (light %d)", what, id); S.lastError = b;
+	char b[96]; std::snprintf(b, sizeof b, "%s (light %d)", what, id); report(S, b);
 }
 
 // A text expression's answer: a copy of its own in Fusion's memory. (One buffer for all of them was wrong: Fusion keeps the
@@ -35,7 +35,7 @@ static int createLight(Extension& e, int id, float x, float y, float radius, flo
 	l.id = id; l.x = x; l.y = y;
 	if (isNew) l.radius = radius > 0 ? (std::max)(1.0f, radius) : 0.0f;   // (0: only its area fill shows)
 	l.brightness = (std::max)(0.0f, brightness / 100.0f);
-	if (!S.engine.setLight(l)) { S.lastError = "Light limit reached (" + std::to_string(S.engine.settings().maxLights) + " lights per Lumen object)"; return -1; }
+	if (!S.engine.setLight(l)) { report(S, "Light limit reached (" + std::to_string(S.engine.settings().maxLights) + " lights per Lumen object)"); return -1; }
 	if (!isNew) S.engine.setRadius(id, radius);          // as Set light shape sees it: an ellipse, a rectangle or an emissive light changes with it
 	S.lastLightId = id;
 	// Condition 0, On light created, is queued to run after the current event's actions. Generating it here (GenerateEvent)
@@ -73,7 +73,7 @@ static int createLightOn(Extension& e, int id, RunObject* obj, float radius, flo
 	LumenState& S = *e.lx;
 	const long fixed = e.Runtime.FixedFromRunObjPtr(obj);
 	float ox = 0, oy = 0;
-	if (!objPos(e, fixed, ox, oy)) { S.lastError = "Create light on object: object not found"; return -1; }
+	if (!objPos(e, fixed, ox, oy)) { report(S, "Create light on object: object not found"); return -1; }
 	if (id < 0) {
 		// When Fusion cannot create an object (its object limit reached), the next action runs for every instance of the
 		// object instead of the new one: each time, every instance got one more light (tens of thousands, all drawn on top
@@ -83,7 +83,7 @@ static int createLightOn(Extension& e, int id, RunObject* obj, float radius, flo
 		int has = S.engine.findAttached(fixed, offX, offY, emissive || radius > 0 ? (std::max)(1.0f, radius) : 0.0f, emissive);   // (on any Lumen layer: it may have been changed)
 		if (has < 0 && objectLimitReached(e)) {
 			has = S.engine.lightOn(fixed);
-			if (has >= 0) S.lastError = "Create light on object: Fusion's object limit reached, no light added to an object that has one";
+			if (has >= 0) report(S, "Create light on object: Fusion's object limit reached, no light added to an object that has one");
 		}
 		if (has >= 0) { S.lastLightId = has; return -1; }
 	}
@@ -142,7 +142,7 @@ static void setImageAnimation(Extension& e, LumenState& S, int kind, int id, Run
 	if (!animationFrames(obj, anim, dir, ids, why)) {
 		// tables not readable: follow the object's own image instead (Fusion plays it), and say why
 		S.imageNote = "animation not read (" + why + "): following the object's image instead";
-		S.lastError = S.imageNote;
+		report(S, S.imageNote);
 		P.follow = true; P.objFixed = obj ? e.Runtime.FixedFromRunObjPtr(obj) : 0;
 		updateLightImages(e, S);
 		return;
@@ -180,8 +180,8 @@ static bool imageSlotOk(LumenState& S, int kind, int slot, const char* what) {
 static void noImageNote(LumenState& S, int kind, int id, int slot, const char* what) {   // (kept for when an image is set)
 	const lumen::Light* l = S.engine.find(id);
 	if (l && !(kind ? l->projs[slot] : l->masks[slot]).img)
-		S.lastError = std::string(kind ? "Projection " : "Mask ") + what + ": slot " + std::to_string(slot) + " of light " + std::to_string(id) +
-			" holds no " + (kind ? "projection" : "mask") + " yet (kept for when one is added)";
+		report(S, std::string(kind ? "Projection " : "Mask ") + what + ": slot " + std::to_string(slot) + " of light " + std::to_string(id) +
+			" holds no " + (kind ? "projection" : "mask") + " yet (kept for when one is added)");
 }
 
 static void imagePosition(LumenState& S, int kind, int id, int slot, float x, float y) {
@@ -302,7 +302,7 @@ void Extension::AddShadowAtObject(RunObject* p0) {
 			lx->extLastNote = who + ": mask " + std::to_string(m->mkWidth) + "x" + std::to_string(m->mkHeight) + " from the extension";
 			return;
 		}
-		lx->lastError = "Extension mask not used (" + why + "): its rectangle casts the shadow";
+		report(*lx, "Extension mask not used (" + why + "): its rectangle casts the shadow");
 		lx->extLastNote = who + ": " + why + ", using its rectangle";
 	} else lx->extLastNote = who + (type < kKpxBase ? ": a built-in object, not an extension" : ": Lumen itself");
 	auto old = lx->extCasters.find(fixed);          // (its mask, if it gave one before)
@@ -355,7 +355,7 @@ void Extension::RemoveShadowAtObject(RunObject* p0) {
 
 void Extension::RemoveShadowAtRectangle(int p0, int p1, int p2, int p3) {
 	if (!lx->engine.removeObstacleAnyLayer(rectFrom(p0, p1, p2, p3)))
-		lx->lastError = "Remove shadow at custom rectangle: no rectangle with exactly that position and size";
+		report(*lx, "Remove shadow at custom rectangle: no rectangle with exactly that position and size");
 }
 
 void Extension::RemoveShadowsAtAllObjects() {
@@ -418,7 +418,7 @@ void Extension::SetShadowPrecision(int p0) {
 	LumenState& S = *lx;
 	S.precisionRequested = (std::max)(1, (std::min)(16, p0));
 	const int c = cellFor(S.frameW, S.frameH, S.precisionRequested, S.engine.grid().layerCount(), &S.precisionNote);
-	if (S.precisionNote.find("requested") != std::string::npos) S.lastError = "Shadow " + S.precisionNote.substr(7) + ": the finer size needs more memory than Lumen's 64 MB budget for walls on this frame size";
+	if (S.precisionNote.find("requested") != std::string::npos) report(S, "Shadow " + S.precisionNote.substr(7) + ": the finer size needs more memory than Lumen's 64 MB budget for walls on this frame size");
 	if (c == S.engine.grid().cell()) return;
 	// a new grid: walls are read again (backdrops, other extensions' masks; objects and rectangles are stamped again)
 	S.engine.resizeFrame(S.frameW, S.frameH, c);
@@ -437,14 +437,14 @@ void Extension::SetLightImageMemoryLimit(float p0) {
 
 void Extension::CreateCrashReport(const TCHAR* p0) {
 	const std::wstring w = p0 ? std::wstring(p0) : std::wstring();
-	if (w.empty()) { lx->lastError = "Create crash report: no file path"; return; }
+	if (w.empty()) { report(*lx, "Create crash report: no file path"); return; }
 	std::filesystem::path path(w);
 	if (path.wstring() == g_crashPath) return;     // armed already (an event that runs every frame)
 	// Can the file be written there? Checked now, not at the crash: open it for appending (an existing file is kept as it
 	// is), and take a file this check created away again.
 	std::error_code ec;
 	const bool existed = std::filesystem::exists(path, ec);
-	{ std::ofstream f(path, std::ios::app); if (!f) { lx->lastError = "Create crash report: cannot write to " + ascii(p0); return; } }
+	{ std::ofstream f(path, std::ios::app); if (!f) { report(*lx, "Create crash report: cannot write to " + ascii(p0)); return; } }
 	if (!existed) std::filesystem::remove(path, ec);
 	std::filesystem::path dump = path; dump.replace_extension(".dmp");
 	g_crashPath = path.wstring(); g_dumpPath = dump.wstring();
@@ -458,12 +458,12 @@ void Extension::CreateCrashReport(const TCHAR* p0) {
 
 void Extension::CreateLogFile(const TCHAR* p0) {
 	const std::wstring w = p0 ? std::wstring(p0) : std::wstring();
-	if (w.empty()) { lx->lastError = "Create log file: no file path"; return; }
+	if (w.empty()) { report(*lx, "Create log file: no file path"); return; }
 	// The same file at most once a second: an event that runs every frame would write to the disk all the time.
 	const auto now = std::chrono::steady_clock::now();
 	if (w == lx->logPath && now - lx->logAt < std::chrono::seconds(1)) return;
 	std::ofstream f(std::filesystem::path(w), std::ios::trunc);
-	if (!f) { lx->lastError = "Create log file: cannot write to " + ascii(p0); return; }
+	if (!f) { report(*lx, "Create log file: cannot write to " + ascii(p0)); return; }
 	f << "Lumen log\n" + stateText(*lx, "\n");
 	++lx->logFilesWritten; lx->logPath = w; lx->logAt = now;
 }

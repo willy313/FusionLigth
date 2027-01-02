@@ -13,7 +13,7 @@ one, Properties, tick Unblock.
 Start Fusion: "Lumen" appears in the Insert Object dialog.
 
 Lumen needs the Direct3D 11 display mode (Application properties, Runtime options, Display mode). In any other mode
-it draws no lighting; LastErrorMessage$( and DebugInformation$( say why. The rest (lights, conditions and light
+it draws no lighting; the Output window (below), LastErrorMessage$( and DebugInformation$( say why. The rest (lights, conditions and light
 amounts) still works.
 
 How it works in one minute
@@ -25,8 +25,9 @@ How it works in one minute
     Shadows:               Backdrops cast shadows, Use exact object shapes for shadows
     Performance:           Lightmap pixel size, Shadow rays per light, Shadow precision, Colored lights,
                            Light calculation frame skipping, Light image memory limit
-  Lumen objects placed with an older build may show a property error once: delete the Lumen object and insert
-  it again (that also deletes its events, so try it on a copy of the project first).
+    Debug:                 Send errors to output window
+  Projects made with an older build are updated when Fusion opens them; new properties start with their default. Keep a
+  copy of the project: once saved, it needs this build or a newer one.
 * Brightness is 0 to 100 everywhere (ambient, lights, and the expressions). Above 100 makes an extra-bright light.
 * Lights: "Create light at position" (an ID, or -1 to get one automatically, read with LastCreatedLightID().
   Creating a light with an existing ID updates its position, radius and brightness. "Create and attach light at
@@ -115,6 +116,13 @@ Speed
     LastErrorMessage$(): disk writes over 64 KB a minute, more than 500 MB per second to the graphics card, more than
     4 ms of processor time per frame, or more lights on screen than the graphics card draws.
   * Expressions under Performance: TotalMemoryUse(, LightImageMemoryUse( (both in MB) and ProcessingTimePerFrame( (ms).
+
+Error messages
+--------------
+With the property "Send errors to output window" ticked (default), Lumen's errors and warnings show in the Output window
+of Fusion's debugger while you test (Run application, Run frame), as "Lumen: ...". That window comes with Fusion 2.5+; in
+Fusion 2.5 without it, and in a built game, nothing is sent. Each message shows once per frame start, however often it
+happens. LastErrorMessage$( gives the last one in every version.
 
 Shadow precision and memory
 ---------------------------

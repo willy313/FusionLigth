@@ -1,7 +1,9 @@
 // Minimal stand-in for the DarkEdif API surface that LumenExt.cpp uses. It proves Lumen's own logic and that
 // the generated .inc files agree with the C++; it does NOT prove the real SDK has these signatures.
 #pragma once
+#include <cstdarg>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <cwchar>
 #include <map>
@@ -213,6 +215,15 @@ struct Surface {
 	Surface(Surface&&) = delete;
 	static Surface& CreateFromMainWindow(RunHeader*) { static cSurface frame; frame.type = (int)SurfaceType::HWA_Screen; frame.valid = true; static Surface s(&frame); return s; }
 };
+// Fusion 2.5+'s debugger: what was sent to its Output window (the real one formats into 1024 characters, and crashes beyond)
+struct FusionDebugger {
+	std::vector<std::wstring> sent;
+	void CF25PlusLog(const TCHAR* f, ...) {
+		TCHAR b[1024]; va_list v; va_start(v, f); const TCHAR* s = va_arg(v, const TCHAR*); va_end(v);
+		if (std::wcscmp(f, L"%s") != 0 || std::wcslen(s) >= 1024) std::abort();
+		std::wcscpy(b, s); sent.push_back(b);
+	}
+};
 } // namespace DarkEdif
 
 namespace Edif {
@@ -254,6 +265,7 @@ public:
 	RunHeader* rhPtr;
 	RunObjectMultiPlatPtr rdPtr;
 	Edif::Runtime Runtime;
+	DarkEdif::FusionDebugger FusionDebugger;
 	#include "LumenMembers.inc"
 	Extension(RunHeader* rh, RunObject* obj, const EDITDATA* edPtr) : rhPtr(rh), rdPtr{ obj } {
 		#include "LumenCtor.inc"

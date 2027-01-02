@@ -8,6 +8,7 @@
 #include <deque>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -72,6 +73,9 @@ struct LumenState {
 	std::chrono::steady_clock::time_point logAt{};
 	std::chrono::steady_clock::time_point clockAt{};   // last Handle, for the engine's clock
 	std::string lastError;
+	bool sendErrors = false;         // the property "Send errors to output window" (see report)
+	std::set<std::string> sentErrors;       // the messages sent since the frame started, each once
+	std::vector<std::string> toSend;        // waiting for the next Handle
 	// Times in ms: the whole Handle, its light calculation, the graphics card pass (in Display) and the whole Display
 	double handleMs = 0, calcMs = 0, gpuMs = 0, drawMs = 0;
 	double gpuPrepMs = 0;            // building the frame description (rays, obstacle map) on the processor

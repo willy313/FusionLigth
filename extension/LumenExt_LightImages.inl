@@ -224,7 +224,7 @@ static bool updateEmitterFromMask(Extension& e, LumenState& S, int id, LumenStat
 	const sMask* mk = extensionMask(e, S, ro, why);
 	const int stride = mk ? maskStride(S, mk) : 0;
 	if (stride == 0) {
-		if (m.lastMask != (const void*)&m) { m.lastMask = &m; S.lastError = "Emissive light " + std::to_string(id) + ": no shape from the object (" + (mk ? std::string("mask size not usable") : why) + ")"; }
+		if (m.lastMask != (const void*)&m) { m.lastMask = &m; report(S, "Emissive light " + std::to_string(id) + ": no shape from the object (" + (mk ? std::string("mask size not usable") : why) + ")"); }
 		return false;
 	}
 	HeaderObject* ho = ro->get_rHo();
@@ -232,7 +232,7 @@ static bool updateEmitterFromMask(Extension& e, LumenState& S, int id, LumenStat
 		m.lastMask = mk; m.maskW = mk->mkWidth; m.maskH = mk->mkHeight;
 		auto im = emissiveImageFromMask(S, mk, stride, (float)ho->get_ImgXSpot() / mk->mkWidth, (float)ho->get_ImgYSpot() / mk->mkHeight);
 		if (im) im->uid = ++S.imageUid;
-		else S.lastError = "Emissive light " + std::to_string(id) + ": the object's collision mask has no solid pixel";
+		else report(S, "Emissive light " + std::to_string(id) + ": the object's collision mask has no solid pixel");
 		m.maskImg = im;
 		m.lastImg = -1;                                          // made again below
 	}

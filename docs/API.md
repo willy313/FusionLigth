@@ -403,3 +403,5 @@ In the order of the action menu.
   - **Colored lights** (checkbox): Lights tint what they light. Off: every light is white (default: True)
   - **Light calculation frame skipping** (number 0 to 10): Most frames the lighting may skip when it is slow (0 = never) (default: 3)
   - **Light image memory limit (MB)** (number 1 to 1024): Memory for masks and projections. Above it, the frames used least recently are let go (default: 32)
+- **Debug** (heading): Help with finding mistakes while you test
+  - **Send errors to output window** (checkbox): Errors show in the Output window of the Fusion 2.5+ debugger while you test. Never in a built game (default: True)

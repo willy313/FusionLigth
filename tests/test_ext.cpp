@@ -22,7 +22,7 @@ static const std::map<std::string, std::wstring> kDefaultProps = {
 	{ "Ambient brightness (percent)", L"0" }, { "Ambient color", L"16777215" }, { "Backdrops cast shadows", L"1" },
 	{ "Use exact object shapes for shadows", L"1" }, { "Lightmap pixel size", L"2" },
 	{ "Colored lights", L"1" }, { "Light calculation frame skipping", L"0" }, { "Light image memory limit (MB)", L"32" },
-	{ "Shadow rays per light", L"1024" }, { "Shadow precision (px)", L"2" } };
+	{ "Shadow rays per light", L"1024" }, { "Shadow precision (px)", L"2" }, { "Send errors to output window", L"1" } };
 std::map<std::string, std::wstring> g_props = kDefaultProps;
 int g_unknownProps = 0;
 using DarkEdif::BlitOptions;
@@ -240,7 +240,7 @@ static void test_review_fixes() {
 		x->CreateLightAtPosition(1, 200, 150, 100, 100); x->LumenHandle(); x->LumenDisplay();
 		const long passes = x->lx->gpuPasses; CHECK(passes >= 1 && g_gpu);
 		g_gpu->fail = true; x->SetLightPosition(1, 220, 150); x->LumenHandle(); x->LumenDisplay();
-		CHECK(x->lx->gpuPasses == passes && std::wcsstr(x->LastErrorMessage(), L"graphics card pass failed") != nullptr);
+		CHECK(x->lx->gpuPasses == passes && std::wcsstr(x->LastErrorMessage(), L"The graphics card pass failed") != nullptr);
 		g_gpu->fail = false; x->LumenHandle(); x->LumenDisplay(); CHECK(x->lx->gpuPasses == passes + 1);        // (nothing changed since, but it was never shown)
 		x->LumenHandle(); x->LumenDisplay(); CHECK(x->lx->gpuPasses == passes + 1);
 	}
@@ -431,6 +431,31 @@ int main() {
 	e.DetachLight(6); player.ho.x = 500; e.LumenHandle();
 	CHECK(e.LightX(6) == 105.0f);                              // detached lights stay where they are
 
+	{	// ---- errors in the Output window of Fusion's debugger: "Lumen: ...", each once per frame start; off = nothing
+		Frame fr; RunHeader r; r.rhFrame = &fr; EDITDATA edo; RunObject so;
+		{
+			Extension x(&r, &so, &edo); auto& sent = x.FusionDebugger.sent;
+			for (int i = 0; i < 100; ++i) { x.SetLightBrightness(12, 50); x.LumenHandle(); }
+			CHECK(sent.size() == 1 && sent[0] == L"Lumen: Brightness: no such light (light 12)");
+			x.SetLightBrightness(13, 50); x.LumenHandle();
+			CHECK(sent.size() == 2 && sent[1] == L"Lumen: Brightness: no such light (light 13)");
+			CHECK(std::wcscmp(x.LastErrorMessage(), L"Brightness: no such light (light 13)") == 0);
+			x.CreateLogFile((L"/no-such-folder/100%s%n" + std::wstring(3000, L'x')).c_str()); x.LumenHandle();   // (long, with percent signs)
+			CHECK(sent.size() == 3 && sent[2].size() < 1000 && sent[2].find(L"100%s%n") != std::wstring::npos);
+			for (int i = 0; i < 1000; ++i) x.RemoveLight(5000 + i);
+			x.LumenHandle();
+			CHECK(sent.size() == 201 && sent.back().find(L"Lumen: Many different errors") == 0);
+			CHECK(x.lx->sentErrors.size() == 201 && x.lx->toSend.empty());
+		}
+		g_props["Send errors to output window"] = L"0";
+		{
+			Extension x(&r, &so, &edo);
+			x.SetLightBrightness(12, 50); x.LumenHandle();
+			CHECK(x.FusionDebugger.sent.empty() && x.lx->sentErrors.empty() && std::wcsstr(x.LastErrorMessage(), L"no such light") != nullptr);
+		}
+		g_props = kDefaultProps;
+	}
+
 	// ---- not Direct3D 11: nothing drawn, and the reason in LastErrorMessage and DebugInformation; asked once only
 	{
 		g_noD3D11 = true; const int starts = g_rendererStarts;
@@ -439,7 +464,7 @@ int main() {
 		x.CreateLightAtPosition(1, 100, 100, 60, 100);
 		for (int i = 0; i < 3; ++i) { x.SetLightPosition(1, 100.0f + i, 100); x.LumenHandle(); x.LumenDisplay(); }
 		CHECK(!x.lx->gfx->gpu && g_rendererStarts == starts + 1);
-		CHECK(std::wcsstr(x.LastErrorMessage(), L"Lumen draws no lighting: Direct3D 9 display mode. Set the application's display mode to Direct3D 11") != nullptr);
+		CHECK(std::wcsstr(x.LastErrorMessage(), L"No lighting is drawn: Direct3D 9 display mode. Set the application's display mode to Direct3D 11") != nullptr);
 		CHECK(std::wcsstr(x.DebugInformation(), L"not drawing: Direct3D 9 display mode") != nullptr);
 		CHECK(x.NumberOfLights() == 1 && x.LightAmountAtPosition(100, 100) > 50);   // the rest still works (light amounts on the processor)
 		g_noD3D11 = false;
@@ -454,7 +479,7 @@ int main() {
 		CHECK(std::wcsstr(x.DebugInformation(), L"light drawn on the frame (") != nullptr);
 		x.SetBloom(100, 50, 64); g_gpu->showFail = true;
 		for (int i = 0; i < 70; ++i) { x.LumenHandle(); x.LumenDisplay(); }
-		CHECK(g_gpu->shows == 2 && g_gpu->blooms == 0 && std::wcsstr(x.LastErrorMessage(), L"Lumen's light is not drawn: no blending (test)") != nullptr);
+		CHECK(g_gpu->shows == 2 && g_gpu->blooms == 0 && std::wcsstr(x.LastErrorMessage(), L"The light is not drawn: no blending (test)") != nullptr);
 		CHECK(std::wcsstr(x.DebugInformation(), L"light not drawn on the frame: no blending (test)") != nullptr);
 		g_gpu->showFail = false; x.LumenHandle(); x.LumenDisplay(); CHECK(g_gpu->shows == 3 && g_gpu->blooms == 1);
 	}
@@ -465,7 +490,7 @@ int main() {
 		x.CreateLightAtPosition(1, 100, 100, 60, 100); x.LumenHandle(); x.LumenDisplay();
 		MockGpu* gpu = g_gpu; CHECK(gpu && gpu->renders == 1);
 		gpu->fail = true; x.SetLightPosition(1, 120, 100); x.LumenHandle(); const int shows = gpu->shows; x.LumenDisplay();
-		CHECK(gpu->shows == shows + 1 && std::wcsstr(x.LastErrorMessage(), L"the graphics card pass failed: device lost (test)") != nullptr);
+		CHECK(gpu->shows == shows + 1 && std::wcsstr(x.LastErrorMessage(), L"The graphics card pass failed: device lost (test)") != nullptr);
 		gpu->fail = false; x.SetLightPosition(1, 130, 100); x.LumenHandle(); x.LumenDisplay();
 		CHECK(gpu->renders == 2);
 	}

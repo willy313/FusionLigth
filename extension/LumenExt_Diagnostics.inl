@@ -11,6 +11,28 @@ static void crumb(const std::string& msg) {
 	if (g_recent.size() > 60) g_recent.pop_front();
 }
 
+// ------------------------------------------------------------------ error messages
+// Every error and warning goes through here: LastErrorMessage$ gives the last one, and with the property "Send errors to
+// output window" each goes to the Output window of Fusion 2.5+'s debugger too. There each message shows once per frame
+// start: an event that fails 60 times a second would bury everything else. (key: what counts as the same message, where
+// its text holds numbers that change.)
+static constexpr std::size_t kMostSent = 200;
+static void report(LumenState& S, const std::string& msg, const std::string& key = std::string()) {
+	S.lastError = msg;
+	if (!S.sendErrors || S.sentErrors.size() > kMostSent || !S.sentErrors.insert(key.empty() ? msg : key).second) return;
+	S.toSend.push_back(S.sentErrors.size() > kMostSent ? "Many different errors: no more are sent until the frame starts again" : msg);
+}
+
+// Sends what waits, from Handle: never in the middle of a drawing step. Fusion's debugger is only there with Run
+// application and Run frame: DarkEdif's CF25PlusLog does nothing in a built game, or without Fusion 2.5+.
+static void sendErrors(Extension& e, LumenState& S) {
+	for (const std::string& m : S.toSend) {
+		const std::string line = "Lumen: " + m.substr(0, 900);      // (DarkEdif's buffer holds 1023 characters)
+		e.FusionDebugger.CF25PlusLog(L"%s", (const TCHAR*)std::wstring(line.begin(), line.end()).c_str());
+	}
+	S.toSend.clear();
+}
+
 // ------------------------------------------------------------------ crash report and log file
 // "Create crash report" sets a path and asks Windows to call Lumen when the program crashes (any part of it: the report
 // says which DLL). Nothing is written before that. At the crash, the report text is already in memory (refreshed about

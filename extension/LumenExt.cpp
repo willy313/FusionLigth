@@ -25,6 +25,12 @@
 #include <vector>
 
 static_assert(sizeof(TCHAR) == sizeof(wchar_t), "Lumen is built for the Unicode configurations only");
+#ifdef _WIN32
+// Older .mfa files: DarkEdif moves an object to a new Extension::Version only when EDITDATA can copy what stands before its
+// properties (ci/assemble.py adds the function to Common.hpp). Without it those files fail with "EDITDATA upgrade failed".
+static_assert(std::is_invocable_r<bool, decltype(EDITDATA::MigrateMiddle), mv*, const EDITDATA* const, EDITDATA* const>::value,
+	"EDITDATA needs MigrateMiddle: see ci/assemble.py");
+#endif
 
 // Surface and BlitOptions live in the DarkEdif namespace in this SDK.
 using namespace DarkEdif;
@@ -51,7 +57,8 @@ static int lumenLayer(int n) { return (std::max)(0, (std::min)(1000, n)); }   //
 // Start of a frame: the editor properties (read by title in the generated LumenCtor.inc), the engine and the object size.
 void Extension::LumenInit(float ambientPercent, int ambientColor,
 	bool backdropObstacles, bool exactShapes,
-	float pixelSize, float maxRays, float shadowPrecision, bool coloredLights, float frameSkipping, float imageMemoryMB, int objW, int objH) {
+	float pixelSize, float maxRays, float shadowPrecision, bool coloredLights, float frameSkipping, float imageMemoryMB,
+	bool sendErrorsToOutput, int objW, int objH) {
 	crumb("init: begin");
 	lumen::Engine::Settings st;
 	const int ps = (int)std::lround(pixelSize);
@@ -68,8 +75,9 @@ void Extension::LumenInit(float ambientPercent, int ambientColor,
 	std::string precNote;
 	st.cell = cellFor(fw, fh, precReq, 2, &precNote);
 	lx = std::make_unique<LumenState>(fw, fh, st);
+	lx->sendErrors = sendErrorsToOutput;
 	lx->precisionRequested = precReq; lx->precisionNote = precNote;
-	if (precNote.find("requested") != std::string::npos) lx->lastError = "Shadow " + precNote.substr(7) + ": the finer size needs more memory than Lumen's 64 MB budget for walls on this frame size";
+	if (precNote.find("requested") != std::string::npos) report(*lx, "Shadow " + precNote.substr(7) + ": the finer size needs more memory than Lumen's 64 MB budget for walls on this frame size");
 	lx->backdropObstacles = backdropObstacles;
 	lx->engine.setAmbient((std::max)(0.0f, (std::min)(100.0f, ambientPercent)) / 100.0f);
 	lx->engine.setAmbientColor(fromColorRef((std::uint32_t)ambientColor));
@@ -105,23 +113,23 @@ static void hardwareFrame(LumenState& S) {
 	H.passesPerSec = H.passesWindow / secs;
 	H.cpuSum = H.cpuMax = 0; H.frames = 0; H.gpuWindow = 0; H.passesWindow = 0; H.windowStart = now;
 	++H.windows;
-	std::string w;
+	std::string w, kinds;            // (kinds: which warnings, without their numbers)
 	char t[256];
 	if (H.windows > 3) {                                     // the first seconds include start-up work (shapes, first rays)
 		if (H.gpuMBps > 500) {
 			std::snprintf(t, sizeof t, "WARNING graphics card: Lumen sends %.0f MB per second. A larger lightmap pixel size or frame skipping lowers it. ", H.gpuMBps);
-			w += t;
+			w += t; kinds += "WARNING graphics card ";
 		}
 		if (H.cpuAvg > 4.0) {
 			std::snprintf(t, sizeof t, "WARNING processor: Lumen takes %.1f ms per frame. Fewer shadow rays per light, a larger lightmap pixel size or frame skipping lowers it. ", H.cpuAvg);
-			w += t;
+			w += t; kinds += "WARNING processor ";
 		}
 	}
 	if (S.engine.stats().lightsVisible > lumen::kGpuMaxLights) {
 		std::snprintf(t, sizeof t, "WARNING lights: %d lights are on screen, the graphics card draws the first %d. ", S.engine.stats().lightsVisible, lumen::kGpuMaxLights);
-		w += t;
+		w += t; kinds += "WARNING lights ";
 	}
-	if (!w.empty() && w != H.warnings) S.lastError = w;
+	if (!w.empty() && w != H.warnings) report(S, w, kinds);
 	H.warnings = w;
 }
 
@@ -135,6 +143,7 @@ REFLAG Extension::LumenHandle() {
 		S.clockAt = now;
 	}
 	hardwareFrame(S);
+	sendErrors(*this, S);
 	while (!S.created.empty() && S.created.front().frame + 2 < S.handles) S.created.pop_front();   // (their event has run)
 	refreshCrashSnapshot(S, false);
 	if ((S.handles & 63) == 0) {   // what was set for objects that are gone by now

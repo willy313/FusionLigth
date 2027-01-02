@@ -79,6 +79,7 @@ def run(variant):
     if variant == "C":      # Display() defined in another file with another return type
         cpp = cpp[:cpp.index("REFLAG Extension::Display()")]
         extra_cpp = '#include "Common.hpp"\nshort Extension::Display( void )\n{\n\treturn 0;\n}\n'
+    put(t + "/Common.hpp", open(os.path.join(real, "Common.hpp"), encoding="utf-8").read())
     put(t + "/Extension.hpp", hpp); put(t + "/Extension.cpp", cpp)
     if extra_cpp:
         put(t + "/Runtime.cpp", extra_cpp)
@@ -101,6 +102,10 @@ def run(variant):
     hpp, cpp = rd("Extension.hpp"), rd("Extension.cpp")
     need('#include "LumenState.hpp"' in hpp and "void SetAmbientBrightness(float p0);" in hpp and "LumenMembers.inc" not in hpp, "hpp members inlined")
     need("static const int Version = %d;" % GEN.EXT_VERSION in hpp, "extension version set from EXT_VERSION")
+    com = rd("Common.hpp")
+    need(0 < com.find("DarkEdif::Properties Props;") < com.find("static bool MigrateMiddle(mv*, const EDITDATA* const from, EDITDATA* const to)") < com.find("#pragma pack (pop)")
+         and com.count("MigrateMiddle(mv*") == 1, "MigrateMiddle inside EDITDATA (older .mfa files)")
+    need("AddItemToDebugger" not in cpp and (variant != "A" or "FusionDebugger(this)" in cpp), "template example debugger item removed, the debugger itself kept")
     need("OEFLAGS::MANUAL_DISPLAY_EXT" in hpp and "OEPREFS::BACK_SAVE" in hpp and "VALUE_CAN_BE_PROTECTED" not in hpp and "OEFLAGS::NONE" not in hpp, "oeflags")
     need("LumenCtor.inc" not in cpp and "LinkAction(0, ActionExample)" not in cpp and "LinkExpression(1, HelloWorld)" not in cpp, "ctor include inlined")
     # the SDK's DarkEdifPreBuildTool scans Extension.cpp for literal Link* calls: emulate that scan

@@ -14,6 +14,15 @@ import argparse, os, re, shutil, subprocess, sys
 
 TEXT_EXT = {".vcxproj", ".vcxitems", ".filters", ".props", ".targets", ".json", ".ini", ".cpp", ".hpp",
             ".h", ".c", ".txt", ".sln", ".xml", ".rc", ".def", ".md", ".user", ".bat", ".ps1", ".py"}
+# what an older .mfa's object keeps when it moves to a new Extension::Version (besides its properties): see step 4a1
+MIGRATE = """
+	// Lumen (ci/assemble.py): called by DarkEdif when an older .mfa moves to this version
+	static bool MigrateMiddle(mv*, const EDITDATA* const from, EDITDATA* const to)
+	{
+		to->objSize = from->objSize;
+		return true;
+	}
+"""
 OEFLAGS = "OEFLAGS::MANUAL_DISPLAY_EXT | OEFLAGS::SPRITES | OEFLAGS::BACK_SAVE | OEFLAGS::NEVER_KILL | OEFLAGS::NEVER_SLEEP"
 OEPREFS = "OEPREFS::BACK_SAVE"
 NAME = "Lumen"
@@ -225,6 +234,23 @@ def main():
     write(hpp, t)
     print("patched", hpp)
 
+    # 4a1. Common.hpp: EDITDATA gets MigrateMiddle. DarkEdif copies the properties of an older .mfa itself, but what stands
+    # before them (the object's size) only through this function: its own check for objSize compares objSize's place with
+    # that of Props, which never matches, and the .mfa then fails with "EDITDATA upgrade failed". (LumenExt.cpp checks at
+    # compile time that the function is there and usable.)
+    com = find_one(proj, "Common.hpp") or die("Common.hpp not found in the template")
+    t = read(com)
+    # (only known fields may stand before Props: a new one would have to be copied too)
+    body = re.search(r"struct EDITDATA\b.*?\n\};", t, re.S) or die("struct EDITDATA not found in Common.hpp")
+    fields = re.findall(r"^\s*[\w:]+\s+(\w+)\s*;", strip_comments(body.group(0)), re.M)
+    if fields != ["eHeader", "objSize", "font", "Props"]:
+        die("EDITDATA's fields changed (%s): update MigrateMiddle in assemble.py" % fields)
+    t, n4 = re.subn(r"(\n\tDarkEdif::Properties Props;[^\n]*\n)", lambda m: m.group(1) + MIGRATE, t, count=1)
+    if not n4:
+        die("could not find 'DarkEdif::Properties Props;' in Common.hpp")
+    write(com, t)
+    print("patched", com)
+
     # 4a2. the extension icon (Ext.rc embeds Icon.png: the object list and the editor show it)
     icon_src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "extension", "Icon.png")
     icon_dst = find_one(proj, "Icon.png") or os.path.join(proj, "Icon.png")
@@ -241,6 +267,10 @@ def main():
     dropped = [ln for ln in lines if example_props.search(ln)]
     lines = [ln for ln in lines if not example_props.search(ln)]
     print("removed %d template example property line(s) from Extension.cpp" % len(dropped))
+    # ... and its example line in Fusion's debugger ("My text is:")
+    text, nd = re.subn(r"(?ms)^\tFusionDebugger\.AddItemToDebugger\(.*?^\t\);[^\n]*\n", "", "\n".join(lines))
+    lines = text.split("\n")
+    print("removed %d template example debugger item(s) from Extension.cpp" % nd)
     for ln in lines:
         if re.match(r"^\s*Link(Action|Condition|Expression)\s*\(.*\)\s*;", ln):
             if not first:

@@ -87,7 +87,7 @@ static bool gpuSetup(LumenState& S, cSurface* fs) {
 		// Tried once: the display mode does not change while the application runs.
 		G.failed = true;
 		G.note = "not drawing: " + why + ". Lumen needs the Direct3D 11 display mode";
-		S.lastError = "Lumen draws no lighting: " + why + ". Set the application's display mode to Direct3D 11";
+		report(S, "No lighting is drawn: " + why + ". Set the application's display mode to Direct3D 11");
 		crumb("gpu: " + G.note);
 		return false;
 	}
@@ -133,7 +133,7 @@ static bool drawLightmap(Extension& e, LumenState& S) {
 	const bool ok = G.gpu->render(f, err);
 	S.gpuMs = std::chrono::duration<double, std::milli>(clk::now() - t0).count();
 	if (logIt) crumb(ok ? "gpu: rendered" : "gpu: " + err);
-	if (!ok) { G.note = "the last pass failed: " + err; S.lastError = "Lumen: the graphics card pass failed: " + err; return false; }
+	if (!ok) { G.note = "the last pass failed: " + err; report(S, "The graphics card pass failed: " + err); return false; }
 	++S.gpuPasses;
 	{ const std::uint64_t b = G.gpu->lastPassBytes(); S.hw.gpuBytes += b; S.hw.gpuWindow += b; ++S.hw.passes; ++S.hw.passesWindow; }
 	G.mw = f.width; G.mh = f.height; G.pixel = (int)f.pixel; G.dots = f.ditherSteps > 0; G.texOriginX = (int)f.originX; G.texOriginY = (int)f.originY;
@@ -175,7 +175,7 @@ static void showBloom(LumenState& S, int camX, int camY) {
 	G.bloomOn = true;
 	if (G.gpu->bloom(b, err)) { G.bloomFails = 0; G.bloomNote = "drawn"; return; }
 	G.bloomNote = "not drawn: " + err;
-	if (++G.bloomFails == 60) { S.lastError = "Bloom is not drawn: " + err; crumb("bloom: " + G.bloomNote); }
+	if (++G.bloomFails == 60) { report(S, "Bloom is not drawn: " + err); crumb("bloom: " + G.bloomNote); }
 }
 
 // Puts the last lightmap over the window (camera read now, at draw time: no lag of a frame), then bloom. Lumen draws both
@@ -202,7 +202,7 @@ static void showLightmap(Extension& e, LumenState& S, Surface& D) {
 		ok = G.gpu->showLight(p, err);
 	}
 	if (ok) { G.showFails = 0; showBloom(S, camX, camY); }
-	else if (++G.showFails == 60) { S.lastError = "Lumen's light is not drawn: " + err; crumb("gpu: light not drawn: " + err); }
+	else if (++G.showFails == 60) { report(S, "The light is not drawn: " + err); crumb("gpu: light not drawn: " + err); }
 	G.showNote = ok ? "drawn on the frame" : "not drawn on the frame: " + err;
 	G.gpu->doneWithFrame();
 }
